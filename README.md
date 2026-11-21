@@ -1,6 +1,6 @@
 # ereader · 墨水屏小说阅读器
 
-ESP32-S3 + 华为拆机四色墨水屏（`SE0398NZ07-FNG-A1`）小说阅读器。
+ESP32-S3 + 华为拆机四色墨水屏（`SE0398NZ07-FNG-A1`）小说阅读器。传书走设备 SoftAP 自带网页（非 Flutter App）。
 
 ## 硬件（已确认）
 
@@ -16,7 +16,7 @@ ESP32-S3 + 华为拆机四色墨水屏（`SE0398NZ07-FNG-A1`）小说阅读器�
 
 ```
 firmware/   ESP-IDF 固件（建议在 Ubuntu 上开发）
-app/        Flutter 传书 App
+web/        传书网页（HTML/CSS/JS → LittleFS）
 tools/      字库 / .ebk 等脚本
 docs/       项目文档与实测记录
 ```
