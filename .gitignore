@@ -1,0 +1,37 @@
+# macOS
+.DS_Store
+
+# ESP-IDF / build
+firmware/build/
+firmware/sdkconfig
+firmware/sdkconfig.old
+firmware/dependencies.lock
+firmware/managed_components/
+**/build/
+**/.cache/
+
+# IDE
+.vscode/
+.idea/
+*.code-workspace
+.clangd
+compile_commands.json
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Flutter
+app/.dart_tool/
+app/.flutter-plugins
+app/.flutter-plugins-dependencies
+app/.packages
+app/build/
+app/.pub-cache/
+app/pubspec.lock
+
+# Secrets / local
+.env
+*.pem
