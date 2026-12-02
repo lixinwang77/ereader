@@ -1,12 +1,32 @@
-# firmware
+# firmware — M1 e-ink bring-up
 
-在 **Ubuntu + ESP-IDF** 下开发。
+ESP-IDF project for 合宙 **ESP32-S3 N16R8V** + Huawei panel `SE0398NZ07-FNG-A1` (JD79665AA).
 
-建议：
+## Build & flash (Ubuntu)
 
-1. 安装 ESP-IDF（与板子匹配的稳定版即可）
-2. 在本目录创建工程，或把现有 IDF 工程放到这里
-3. 目标板：合宙 ESP32-S3 N16R8V（OPI PSRAM；勿用 GPIO35/36/37）
-4. 屏幕：`SE0398NZ07-FNG-A1`，默认 A1 驱动；接线见仓库 `docs/项目文档.md` 第 3.2 节
+```bash
+source ~/.espressif/v6.1/esp-idf/export.sh   # or your IDF install
+cd firmware
+idf.py set-target esp32s3
+idf.py build
+idf.py -p /dev/ttyACM1 flash monitor
+```
 
-M1 目标：SPI 点亮 + 四色色块 + 串口打印全刷耗时（ms）。
+Serial port on this machine is usually the QinHeng CH343/CH9102 ACM device (`/dev/serial/by-id/usb-1a86_*`), not the Samsung phone ACM.
+
+## Defaults (Kconfig)
+
+| Signal | GPIO |
+|--------|------|
+| DIN/MOSI | 11 |
+| CLK/SCK  | 12 |
+| CS       | 10 |
+| DC       | 9 |
+| RST      | 8 |
+| BUSY     | 13 |
+
+Panel variant defaults to **A1**. Change under `Component config → eReader EPD driver`.
+
+## M1 test
+
+On boot the firmware draws four colour blocks (black / white / yellow / red) and prints full-refresh time in ms on the UART.

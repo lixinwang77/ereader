@@ -1,0 +1,52 @@
+menu "eReader EPD driver"
+
+    choice EPD_PANEL_VARIANT
+        prompt "Panel variant"
+        default EPD_PANEL_A1
+        help
+            A1 is the default for SE0398NZ07-FNG-A1 (this project's panel).
+            A0 is kept for cross-checking community interleaved-gate panels.
+
+        config EPD_PANEL_A1
+            bool "A1 (SE0398NZ07-FNG-A1, sequential gates)"
+        config EPD_PANEL_A0
+            bool "A0 (interleaved half-screen Y map)"
+    endchoice
+
+    config EPD_PIN_MOSI
+        int "GPIO: DIN / MOSI"
+        range 0 48
+        default 11
+
+    config EPD_PIN_SCK
+        int "GPIO: CLK / SCK"
+        range 0 48
+        default 12
+
+    config EPD_PIN_CS
+        int "GPIO: CS (active low)"
+        range 0 48
+        default 10
+
+    config EPD_PIN_DC
+        int "GPIO: DC (low=command)"
+        range 0 48
+        default 9
+
+    config EPD_PIN_RST
+        int "GPIO: RST (active low)"
+        range 0 48
+        default 8
+
+    config EPD_PIN_BUSY
+        int "GPIO: BUSY (active low)"
+        range 0 48
+        default 13
+
+    config EPD_SPI_HZ
+        int "SPI clock (Hz)"
+        default 4000000
+        help
+            Conservative 4 MHz; full frame write is ~0.25 s.
+
+endmenu
