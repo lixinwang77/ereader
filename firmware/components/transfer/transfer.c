@@ -489,18 +489,32 @@ static esp_err_t handle_info(httpd_req_t *req)
 static esp_err_t handle_books_list(httpd_req_t *req)
 {
     transfer_touch_activity();
-    storage_book_info_t books[64];
+    /* Heap, not stack: 64×storage_book_info_t is ~13KB and blows default httpd stack. */
+    enum { kMaxBooks = 64 };
+    storage_book_info_t *books = calloc(kMaxBooks, sizeof(*books));
+    if (!books) {
+        return send_err(req, 500, "no_mem", NULL);
+    }
     size_t count = 0;
-    storage_list_books(books, 64, &count);
+    storage_list_books(books, kMaxBooks, &count);
     cJSON *arr = cJSON_CreateArray();
+    if (!arr) {
+        free(books);
+        return send_err(req, 500, "no_mem", NULL);
+    }
     for (size_t i = 0; i < count; i++) {
         cJSON *b = cJSON_CreateObject();
+        if (!b) {
+            continue;
+        }
         cJSON_AddStringToObject(b, "id", books[i].id);
         cJSON_AddStringToObject(b, "title", books[i].title);
         cJSON_AddNumberToObject(b, "size", (double)books[i].size);
         cJSON_AddNumberToObject(b, "progress", (double)books[i].progress_pct);
         cJSON_AddItemToArray(arr, b);
     }
+    free(books);
+    ESP_LOGI(TAG, "GET /api/books count=%u", (unsigned)count);
     return send_json(req, 200, arr);
 }
 
@@ -563,6 +577,7 @@ static esp_err_t handle_begin(httpd_req_t *req, const char *id)
 
 static esp_err_t handle_chunk(httpd_req_t *req, const char *id)
 {
+    ESP_LOGI(TAG, "chunk id=%s content_len=%d", id, (int)req->content_len);
     char offset_s[16] = {0};
     char crc_s[16] = {0};
     char query[96] = {0};
@@ -616,6 +631,7 @@ static esp_err_t handle_chunk(httpd_req_t *req, const char *id)
 
 static esp_err_t handle_commit(httpd_req_t *req, const char *id)
 {
+    ESP_LOGI(TAG, "commit id=%s", id);
     if (xSemaphoreTake(s_lock, pdMS_TO_TICKS(15000)) != pdTRUE) {
         return send_err(req, 503, "busy", NULL);
     }
@@ -726,7 +742,7 @@ static httpd_handle_t start_httpd(void)
     config.send_wait_timeout = 10;
     config.max_uri_handlers = 16;
     config.max_open_sockets = 7;
-    config.stack_size = 10240;
+    config.stack_size = 16384;
     config.uri_match_fn = httpd_uri_match_wildcard;
 
     if (httpd_start(&s_httpd, &config) != ESP_OK) {

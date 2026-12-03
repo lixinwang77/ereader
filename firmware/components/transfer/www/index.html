@@ -262,7 +262,15 @@
       await yieldUI();
       await api("/api/books/" + encodeURIComponent(id) + "/commit", { method: "POST" });
       setStatus("上传成功：" + id + "（" + formatBytes(total) + "，" + totalChunks + " 块）");
-      await loadBooks();
+      /* Do not turn a shelf-refresh failure into 上传失败 after commit already succeeded. */
+      try {
+        await loadBooks();
+      } catch (e) {
+        setStatus(
+          "上传成功：" + id + "（书单刷新失败：" +
+          (e && e.message ? e.message : e) + "）"
+        );
+      }
     }
 
     function makeId(name) {
