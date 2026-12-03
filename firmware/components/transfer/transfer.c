@@ -567,15 +567,158 @@ static esp_err_t handle_books_list(httpd_req_t *req)
         if (!b) {
             continue;
         }
+        uint32_t off = 0;
+        (void)storage_load_progress(books[i].id, &off);
         cJSON_AddStringToObject(b, "id", books[i].id);
         cJSON_AddStringToObject(b, "title", books[i].title);
         cJSON_AddNumberToObject(b, "size", (double)books[i].size);
         cJSON_AddNumberToObject(b, "progress", (double)books[i].progress_pct);
+        cJSON_AddNumberToObject(b, "progress_offset", (double)off);
         cJSON_AddItemToArray(arr, b);
     }
     free(books);
     ESP_LOGI(TAG, "GET /api/books count=%u", (unsigned)count);
     return send_json(req, 200, arr);
+}
+
+/** EBK1 TOC + progress for replace remapping (chapter# + % within chapter). */
+static esp_err_t handle_book_meta(httpd_req_t *req, const char *id)
+{
+    char path[160];
+    if (storage_book_path(id, path, sizeof(path)) != ESP_OK) {
+        return send_err(req, 400, "bad_id", id);
+    }
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        return send_err(req, 404, "not_found", id);
+    }
+    char magic[4];
+    if (fread(magic, 1, 4, f) != 4 || memcmp(magic, "EBK1", 4) != 0) {
+        fclose(f);
+        return send_err(req, 400, "not_ebk", id);
+    }
+    uint16_t version = 0, flags = 0, title_len = 0, author_len = 0;
+    if (fread(&version, 2, 1, f) != 1 || fread(&flags, 2, 1, f) != 1 ||
+        fread(&title_len, 2, 1, f) != 1) {
+        fclose(f);
+        return send_err(req, 400, "bad_ebk", id);
+    }
+    (void)version;
+    (void)flags;
+    char title[STORAGE_TITLE_MAX];
+    memset(title, 0, sizeof(title));
+    size_t tn = title_len;
+    if (tn >= sizeof(title)) {
+        tn = sizeof(title) - 1;
+    }
+    if (tn && fread(title, 1, tn, f) != tn) {
+        fclose(f);
+        return send_err(req, 400, "bad_ebk", id);
+    }
+    if (title_len > tn) {
+        fseek(f, (long)(title_len - tn), SEEK_CUR);
+    }
+    if (fread(&author_len, 2, 1, f) != 1) {
+        fclose(f);
+        return send_err(req, 400, "bad_ebk", id);
+    }
+    fseek(f, author_len, SEEK_CUR);
+    uint32_t chapter_cnt = 0, toc_offset = 0, text_offset = 0, text_len = 0, text_crc = 0;
+    if (fread(&chapter_cnt, 4, 1, f) != 1 || fread(&toc_offset, 4, 1, f) != 1 ||
+        fread(&text_offset, 4, 1, f) != 1 || fread(&text_len, 4, 1, f) != 1 ||
+        fread(&text_crc, 4, 1, f) != 1) {
+        fclose(f);
+        return send_err(req, 400, "bad_ebk", id);
+    }
+    (void)text_crc;
+    (void)text_offset;
+    cJSON *chaps = cJSON_CreateArray();
+    if (!chaps) {
+        fclose(f);
+        return send_err(req, 500, "no_mem", NULL);
+    }
+    if (chapter_cnt > 500) {
+        chapter_cnt = 500;
+    }
+    if (fseek(f, (long)toc_offset, SEEK_SET) == 0) {
+        for (uint32_t i = 0; i < chapter_cnt; i++) {
+            uint32_t pos = 0;
+            uint16_t tlen = 0;
+            if (fread(&pos, 4, 1, f) != 1 || fread(&tlen, 2, 1, f) != 1) {
+                break;
+            }
+            char ctitle[96];
+            memset(ctitle, 0, sizeof(ctitle));
+            size_t n = tlen;
+            if (n >= sizeof(ctitle)) {
+                n = sizeof(ctitle) - 1;
+            }
+            if (n && fread(ctitle, 1, n, f) != n) {
+                break;
+            }
+            if (tlen > n) {
+                fseek(f, (long)(tlen - n), SEEK_CUR);
+            }
+            cJSON *c = cJSON_CreateObject();
+            if (!c) {
+                continue;
+            }
+            cJSON_AddStringToObject(c, "title", ctitle);
+            cJSON_AddNumberToObject(c, "offset", (double)pos);
+            cJSON_AddItemToArray(chaps, c);
+        }
+    }
+    fclose(f);
+
+    uint32_t prog = 0;
+    (void)storage_load_progress(id, &prog);
+    struct stat st;
+    size_t size = 0;
+    if (stat(path, &st) == 0) {
+        size = (size_t)st.st_size;
+    }
+
+    cJSON *o = cJSON_CreateObject();
+    if (!o) {
+        cJSON_Delete(chaps);
+        return send_err(req, 500, "no_mem", NULL);
+    }
+    cJSON_AddStringToObject(o, "id", id);
+    cJSON_AddStringToObject(o, "title", title[0] ? title : id);
+    cJSON_AddNumberToObject(o, "size", (double)size);
+    cJSON_AddNumberToObject(o, "text_len", (double)text_len);
+    cJSON_AddNumberToObject(o, "progress_offset", (double)prog);
+    cJSON_AddItemToObject(o, "chapters", chaps);
+    return send_json(req, 200, o);
+}
+
+static esp_err_t handle_book_progress(httpd_req_t *req, const char *id)
+{
+    cJSON *body = NULL;
+    esp_err_t err = read_body_json(req, &body);
+    if (err != ESP_OK) {
+        return send_err(req, 400, "bad_json", esp_err_to_name(err));
+    }
+    cJSON *off_j = cJSON_GetObjectItem(body, "offset");
+    if (!cJSON_IsNumber(off_j)) {
+        cJSON_Delete(body);
+        return send_err(req, 400, "missing_offset", NULL);
+    }
+    uint32_t offset = (uint32_t)off_j->valuedouble;
+    cJSON_Delete(body);
+    if (xSemaphoreTake(s_lock, pdMS_TO_TICKS(5000)) != pdTRUE) {
+        return send_err(req, 503, "busy", NULL);
+    }
+    err = storage_save_progress(id, offset);
+    xSemaphoreGive(s_lock);
+    if (err != ESP_OK) {
+        return send_err(req, 500, "progress_failed", esp_err_to_name(err));
+    }
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "ok", true);
+    cJSON_AddStringToObject(o, "id", id);
+    cJSON_AddNumberToObject(o, "offset", (double)offset);
+    return send_json(req, 200, o);
 }
 
 static esp_err_t handle_begin(httpd_req_t *req, const char *id)
@@ -788,8 +931,14 @@ static esp_err_t handle_books_dispatch(httpd_req_t *req)
     if (req->method == HTTP_GET && !strcmp(action, "status")) {
         return handle_status(req, id);
     }
+    if (req->method == HTTP_GET && !strcmp(action, "meta")) {
+        return handle_book_meta(req, id);
+    }
     if (req->method == HTTP_POST && !strcmp(action, "begin")) {
         return handle_begin(req, id);
+    }
+    if (req->method == HTTP_POST && !strcmp(action, "progress")) {
+        return handle_book_progress(req, id);
     }
     if (req->method == HTTP_PUT && !strcmp(action, "chunk")) {
         return handle_chunk(req, id);

@@ -2,106 +2,403 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>eReader 传书</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>我的书架</title>
   <style>
     :root {
-      --ink: #1c1a16;
-      --paper: #f2ebe0;
-      --line: #cbbfae;
-      --accent: #345e52;
-      --warn: #8a4b2a;
+      --bg: #f3eee4;
+      --ink: #1a1a1a;
+      --muted: #8a8580;
+      --muted2: #a39e97;
+      --card: #ffffff;
+      --line: #ebe6dc;
+      --bar-track: #e8e4dc;
+      --bar-fill: #2c2c2c;
+      --accent: #c62828;
+      --warn: #b33a2b;
+      --ok: #2e6b4f;
+      --note: #f5ecd4;
+      --note-ink: #5c5346;
+      --btn-muted: #d9d2c6;
+      --btn-muted-ink: #6e675c;
+      --radius: 14px;
+      --stripe-0: #8b1e1e;
+      --stripe-1: #c9a227;
+      --stripe-2: #1a1a1a;
     }
     * { box-sizing: border-box; }
     body {
       margin: 0;
       min-height: 100vh;
-      font-family: "Iowan Old Style", "Palatino Linotype", Palatino, "Songti SC", serif;
+      font-family: "PingFang SC", "Noto Sans SC", "Source Han Sans SC",
+        "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
       color: var(--ink);
+      background: var(--bg);
+      -webkit-font-smoothing: antialiased;
+    }
+    .screen { display: none; max-width: 26rem; margin: 0 auto; padding: 1.35rem 1.15rem 2.5rem; }
+    .screen.active { display: block; }
+    .screen.confirm, .screen.transfer { padding-bottom: 7.5rem; min-height: 100vh; }
+    .status {
+      display: flex; align-items: center; gap: 0.45rem;
+      font-size: 0.84rem; color: var(--muted); margin-bottom: 0.55rem;
+    }
+    .status-dot {
+      width: 0.45rem; height: 0.45rem; border-radius: 50%;
+      background: #2a2a2a; flex-shrink: 0;
+    }
+    .status.offline .status-dot { background: #b0aaa2; }
+    h1 {
+      margin: 0 0 1.15rem; font-size: 1.85rem; font-weight: 700;
+      letter-spacing: 0.02em; line-height: 1.15;
+    }
+    .card {
+      background: var(--card); border-radius: var(--radius);
+      padding: 1rem 1.05rem 0.95rem; margin-bottom: 1rem;
+      box-shadow: 0 1px 0 rgba(0,0,0,0.02);
+    }
+    .storage-head {
+      display: flex; justify-content: space-between; align-items: baseline;
+      gap: 0.75rem; margin-bottom: 0.7rem;
+    }
+    .storage-head .label { font-size: 0.95rem; font-weight: 500; }
+    .storage-head .usage { font-size: 0.95rem; font-weight: 700; }
+    .bar { height: 0.55rem; border-radius: 999px; background: var(--bar-track); overflow: hidden; }
+    .bar > i {
+      display: block; height: 100%; width: 0%; background: var(--bar-fill);
+      border-radius: inherit; transition: width 0.35s ease;
+    }
+    .storage-hint { margin: 0.65rem 0 0; font-size: 0.8rem; color: var(--muted2); }
+    .drop {
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+      text-align: center; min-height: 9.5rem; margin-bottom: 1.15rem;
+      padding: 1.35rem 1rem; border: 1.5px dashed #1a1a1a; border-radius: var(--radius);
+      background: transparent; cursor: pointer; -webkit-tap-highlight-color: transparent;
+      transition: background 0.15s ease;
+    }
+    .drop:hover, .drop:focus-visible { background: rgba(255,255,255,0.45); outline: none; }
+    .drop.busy { opacity: 0.65; pointer-events: none; cursor: wait; }
+    .drop-plus {
+      width: 3.1rem; height: 3.1rem; border-radius: 50%; background: var(--accent);
+      color: #fff; display: grid; place-items: center; margin-bottom: 0.85rem;
+      box-shadow: 0 2px 6px rgba(198,40,40,0.25);
+    }
+    .drop-plus svg { width: 1.35rem; height: 1.35rem; display: block; }
+    .drop-title { margin: 0; font-size: 1.05rem; font-weight: 700; }
+    .drop-sub {
+      margin: 0.35rem 0 0; font-size: 0.82rem; color: var(--muted); line-height: 1.45;
+    }
+    .drop-sub + .drop-sub { margin-top: 0.15rem; }
+    #file { position: absolute; width: 1px; height: 1px; opacity: 0; overflow: hidden; clip: rect(0,0,0,0); }
+    #shelfStatus {
+      min-height: 1.2rem; margin: -0.35rem 0 1rem; font-size: 0.86rem;
+      line-height: 1.4; color: var(--muted); text-align: center; white-space: pre-wrap;
+    }
+    #shelfStatus.err { color: var(--warn); }
+    #shelfStatus.ok { color: var(--ok); }
+    .list-head {
+      display: flex; justify-content: space-between; align-items: baseline;
+      margin: 0 0 0.65rem; padding: 0 0.15rem;
+    }
+    .list-head .title {
+      display: inline-flex; align-items: center; gap: 0.4rem;
+      font-size: 0.95rem; font-weight: 600;
+    }
+    .list-head .title svg {
+      width: 0.95rem; height: 0.95rem; flex-shrink: 0; color: var(--ink);
+    }
+    .list-head .count { font-size: 0.84rem; color: var(--muted2); }
+    .books { background: var(--card); border-radius: var(--radius); overflow: hidden; margin-bottom: 1.35rem; }
+    .book {
+      display: flex; align-items: center; gap: 0.75rem;
+      padding: 0.95rem 0.9rem 0.95rem 0.85rem;
+      border-bottom: 1px solid var(--line);
+      border-left: 5px solid var(--stripe-0);
+    }
+    .book.accent-0 { border-left-color: var(--stripe-0); }
+    .book.accent-1 { border-left-color: var(--stripe-1); }
+    .book.accent-2 { border-left-color: var(--stripe-2); }
+    .book:last-child { border-bottom: none; }
+    .book-body { flex: 1; min-width: 0; }
+    .book-title {
+      margin: 0; font-size: 0.98rem; font-weight: 700;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    .book-meta { margin: 0.28rem 0 0; font-size: 0.8rem; color: var(--muted); }
+    .del {
+      flex-shrink: 0; width: 2.2rem; height: 2.2rem; border: none; background: transparent;
+      color: #b0aaa2; padding: 0; cursor: pointer; display: grid; place-items: center; border-radius: 8px;
+    }
+    .del:hover { color: var(--accent); background: rgba(198,40,40,0.06); }
+    .del:disabled { opacity: 0.4; cursor: wait; }
+    .del svg { width: 1.15rem; height: 1.15rem; }
+    .empty { padding: 1.4rem 1rem; text-align: center; color: var(--muted2); font-size: 0.9rem; }
+    .footer-tip { margin: 0; text-align: center; font-size: 0.78rem; color: var(--muted2); line-height: 1.45; }
+
+    .topbar {
+      display: grid; grid-template-columns: 3.2rem 1fr 3.2rem;
+      align-items: center; margin-bottom: 0.85rem;
+    }
+    .topbar .cancel {
+      border: none; background: none; padding: 0.35rem 0; font: inherit;
+      font-size: 0.95rem; color: var(--ink); cursor: pointer; text-align: left;
+    }
+    .topbar h1 { margin: 0; font-size: 1.15rem; text-align: center; }
+    .lead { margin: 0 0 1rem; font-size: 0.88rem; color: var(--muted); line-height: 1.45; }
+    .import-card { padding: 1rem 1rem 0.95rem; }
+    .field-label { display: block; font-size: 0.78rem; color: var(--muted); margin-bottom: 0.4rem; }
+    .title-input {
+      width: 100%; border: 1px solid #e0dbd1; border-radius: 10px;
+      padding: 0.7rem 0.8rem; font: inherit; font-size: 1rem; font-weight: 600;
+      color: var(--ink); background: #fff; margin-bottom: 0.7rem;
+    }
+    .title-input:focus { outline: 2px solid rgba(26,26,26,0.15); border-color: #cfc8bb; }
+    .badges { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-bottom: 0.85rem; }
+    .badge {
+      display: inline-block; padding: 0.22rem 0.55rem; border-radius: 999px;
+      background: #efebe3; color: #6f695f; font-size: 0.76rem;
+    }
+    .chap-block { border-top: 1px solid var(--line); padding-top: 0.75rem; }
+    .chap-block .field-label { margin-bottom: 0.45rem; }
+    .chap-list { margin: 0; padding: 0; list-style: none; }
+    .chap-list li { font-size: 0.9rem; padding: 0.18rem 0; color: var(--ink); }
+    .chap-more { margin: 0.35rem 0 0; font-size: 0.8rem; color: var(--muted); }
+    .auto-note {
+      margin: 0; padding: 0.75rem 0.85rem; border-radius: 10px;
+      background: var(--note); color: var(--note-ink); font-size: 0.84rem; line-height: 1.45;
+    }
+    .dup-box {
+      margin: 0.75rem 0 0; padding: 0.85rem 0.85rem 0.75rem; border-radius: 12px;
+      background: var(--note); color: var(--note-ink);
+    }
+    .dup-head {
+      display: flex; align-items: flex-start; gap: 0.45rem;
+      font-size: 0.9rem; font-weight: 700; color: var(--ink); line-height: 1.35;
+    }
+    .dup-head .i {
+      flex-shrink: 0; width: 1.1rem; height: 1.1rem; margin-top: 0.12rem;
+      border-radius: 50%; border: 1.5px solid currentColor; display: grid; place-items: center;
+      font-size: 0.68rem; font-weight: 700; font-style: normal; color: var(--note-ink);
+    }
+    .dup-meta { margin: 0.35rem 0 0.7rem 1.55rem; font-size: 0.8rem; color: var(--muted); }
+    .dup-opts { display: flex; flex-direction: column; gap: 0.45rem; }
+    .dup-opt {
+      display: flex; gap: 0.65rem; align-items: flex-start;
+      width: 100%; text-align: left; border: 1.5px solid transparent;
+      background: #fff; border-radius: 12px; padding: 0.7rem 0.75rem;
+      font: inherit; color: var(--ink); cursor: pointer;
+    }
+    .dup-opt.selected { border-color: #1a1a1a; }
+    .dup-radio {
+      flex-shrink: 0; width: 1.1rem; height: 1.1rem; margin-top: 0.15rem;
+      border-radius: 50%; border: 1.6px solid #b0aaa2; display: grid; place-items: center;
+      background: #fff;
+    }
+    .dup-opt.selected .dup-radio { border-color: #1a1a1a; }
+    .dup-opt.selected .dup-radio::after {
+      content: ""; width: 0.55rem; height: 0.55rem; border-radius: 50%; background: #1a1a1a;
+    }
+    .dup-opt-title { margin: 0; font-size: 0.92rem; font-weight: 700; }
+    .dup-opt-sub { margin: 0.2rem 0 0; font-size: 0.78rem; color: var(--muted); line-height: 1.4; }
+    .import-card.skipped { opacity: 0.55; }
+    .dock {
+      position: fixed; left: 0; right: 0; bottom: 0;
+      padding: 0.85rem 1.15rem calc(0.95rem + env(safe-area-inset-bottom));
+      background: linear-gradient(180deg, rgba(243,238,228,0), var(--bg) 28%);
+      pointer-events: none;
+    }
+    .dock > * { pointer-events: auto; max-width: 26rem; margin-left: auto; margin-right: auto; }
+    .btn-primary {
+      display: block; width: 100%; border: none; border-radius: 999px;
+      padding: 0.95rem 1rem; font: inherit; font-size: 1rem; font-weight: 700;
+      background: #1a1a1a; color: #fff; cursor: pointer;
+    }
+    .btn-primary:disabled { background: var(--btn-muted); color: var(--btn-muted-ink); cursor: default; }
+    .btn-soft {
+      display: block; width: 100%; border: none; border-radius: 999px;
+      padding: 0.95rem 1rem; font: inherit; font-size: 1rem; font-weight: 700;
+      background: var(--btn-muted); color: var(--btn-muted-ink); cursor: pointer;
+    }
+    .btn-soft.ready { background: #1a1a1a; color: #fff; }
+    .link-cancel {
+      display: block; margin: 0.85rem auto 0; text-align: center;
+      font-size: 0.88rem; color: var(--muted); text-decoration: underline;
+      background: none; border: none; font: inherit; cursor: pointer; padding: 0;
+    }
+    .link-cancel:disabled { opacity: 0.45; cursor: default; text-decoration: none; }
+
+    .xfer-head h1 { margin: 0 0 0.35rem; }
+    .xfer-sub { margin: 0 0 1.15rem; font-size: 0.9rem; color: var(--muted); }
+    .xfer-card { padding: 0; overflow: hidden; border: 1px solid #e7e1d6; }
+    .xfer-row {
+      display: grid; grid-template-columns: 2.6rem 1fr; gap: 0.75rem;
+      padding: 1rem 1rem 0.95rem; border-bottom: 1px solid var(--line); align-items: start;
+    }
+    .xfer-row:last-child { border-bottom: none; }
+    .xfer-icon { width: 2.4rem; height: 2.4rem; margin-top: 0.1rem; }
+    .xfer-icon .done {
+      width: 2.4rem; height: 2.4rem; border-radius: 50%; background: #3a3a3a; color: #fff;
+      display: grid; place-items: center;
+    }
+    .xfer-icon .done svg { width: 1.15rem; height: 1.15rem; }
+    .xfer-icon .ring {
+      width: 2.4rem; height: 2.4rem; border-radius: 50%;
+      display: grid; place-items: center; position: relative;
       background:
-        radial-gradient(1000px 520px at 0% 0%, #fff7ea 0%, transparent 55%),
-        linear-gradient(160deg, #e8dfd0 0%, var(--paper) 50%, #ddd2c0 100%);
+        radial-gradient(circle at center, var(--card) 58%, transparent 59%),
+        conic-gradient(var(--accent) calc(var(--p, 0) * 1%), #e8e2d8 0);
     }
-    main { max-width: 32rem; margin: 0 auto; padding: 2.25rem 1.2rem 3rem; }
-    h1 { margin: 0 0 0.25rem; font-size: 1.9rem; }
-    .lead { margin: 0 0 1.25rem; color: #524b40; line-height: 1.45; }
-    section {
-      border: 1px solid var(--line);
-      background: rgba(255,252,246,0.75);
-      padding: 1rem;
-      margin-bottom: 1rem;
+    .xfer-icon .ring span {
+      font-size: 0.62rem; font-weight: 700; color: var(--accent); line-height: 1;
     }
-    h2 { margin: 0 0 0.6rem; font-size: 1.05rem; }
-    label { display: block; margin-bottom: 0.4rem; }
-    input[type="file"] { width: 100%; margin-bottom: 0.75rem; }
-    button {
-      border: 1px solid var(--accent);
-      background: var(--accent);
-      color: #f7f4ee;
-      padding: 0.55rem 0.95rem;
-      font: inherit;
-      cursor: pointer;
+    .xfer-icon .wait {
+      width: 2.4rem; height: 2.4rem; border-radius: 50%; border: 2px solid #ddd6c9;
+      color: var(--muted2); display: grid; place-items: center; font-size: 0.7rem; font-weight: 600;
     }
-    button.secondary { background: transparent; color: var(--accent); margin-left: 0.4rem; }
-    button:disabled { opacity: 0.55; cursor: wait; }
-    #status, #info { white-space: pre-wrap; line-height: 1.4; margin-top: 0.75rem; }
-    #status.err { color: var(--warn); }
-    ul { margin: 0.4rem 0 0; padding-left: 1.1rem; }
-    li { margin: 0.25rem 0; }
-    .hint { font-size: 0.9rem; color: #5a5348; line-height: 1.45; }
-    code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.85em; }
+    .xfer-icon .fail {
+      width: 2.4rem; height: 2.4rem; border-radius: 50%; background: #f3e0dc; color: var(--warn);
+      display: grid; place-items: center; font-size: 0.85rem; font-weight: 700;
+    }
+    .xfer-title { margin: 0; font-size: 0.98rem; font-weight: 700; }
+    .xfer-meta { margin: 0.28rem 0 0; font-size: 0.8rem; color: var(--muted); line-height: 1.4; }
+    .xfer-bar {
+      margin-top: 0.55rem; height: 0.4rem; border-radius: 999px;
+      background: #ece6da; overflow: hidden;
+    }
+    .xfer-bar > i { display: block; height: 100%; width: 0%; background: var(--accent); border-radius: inherit; }
+    .info-tip {
+      display: flex; gap: 0.55rem; align-items: flex-start;
+      padding: 0.85rem 0.9rem; border-radius: 12px; background: var(--note);
+      color: var(--note-ink); font-size: 0.82rem; line-height: 1.45; margin-bottom: 1rem;
+    }
+    .info-tip .i {
+      flex-shrink: 0; width: 1.15rem; height: 1.15rem; margin-top: 0.1rem;
+      border-radius: 50%; border: 1.5px solid currentColor; display: grid; place-items: center;
+      font-size: 0.7rem; font-weight: 700; font-style: normal;
+    }
   </style>
 </head>
 <body>
-  <main>
-    <h1>eReader</h1>
-    <p class="lead">连上设备热点后打开本页。上传期间请保持连接，勿切回蜂窝网络。不做手机 App。</p>
+  <section id="screen-shelf" class="screen active" aria-label="我的书架">
+    <div id="conn" class="status offline" aria-live="polite">
+      <span class="status-dot" aria-hidden="true"></span>
+      <span id="connText">未连接</span>
+    </div>
+    <h1>我的书架</h1>
 
-    <section>
-      <h2>设备</h2>
-      <div id="info">加载 /api/info…</div>
-      <p class="hint">协议须与固件 <code>protocol_version</code> 一致。网页源码：仓库 <code>web/</code>（构建后进 LittleFS）。</p>
+    <section class="card" aria-label="存储空间">
+      <div class="storage-head">
+        <span class="label">存储空间</span>
+        <span class="usage" id="usage">— / —</span>
+      </div>
+      <div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="barWrap">
+        <i id="barFill"></i>
+      </div>
+      <p class="storage-hint" id="storageHint">连接设备后显示可用空间</p>
     </section>
 
-    <section>
-      <h2>上传 .ebk</h2>
-      <p class="hint">M6：分块 API（begin / chunk / commit）。TXT→.ebk 转换在 M7 补全；当前请上传已是 <code>EBK1</code> 的文件，或用下方开发用最小打包。</p>
-      <form id="form">
-        <label for="file">选择文件</label>
-        <input id="file" type="file" required />
-        <button id="btn" type="submit">分块上传</button>
-        <button id="btnTxt" class="secondary" type="button">TXT 临时打成最小 .ebk</button>
-      </form>
-      <div id="status" aria-live="polite"></div>
-    </section>
+    <label class="drop" id="drop" for="file">
+      <span class="drop-plus" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+      </span>
+      <p class="drop-title">添加小说</p>
+      <p class="drop-sub">支持 .txt 格式</p>
+      <p class="drop-sub">可多选 · 自动转换编码、识别章节</p>
+    </label>
+    <input id="file" type="file" accept=".txt,.ebk,text/plain,application/octet-stream" multiple />
+    <div id="shelfStatus" aria-live="polite"></div>
 
-    <section>
-      <h2>书单</h2>
-      <button id="refresh" type="button">刷新</button>
-      <ul id="books"></ul>
-    </section>
-  </main>
+    <div class="list-head">
+      <span class="title">
+        <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+          <rect x="3" y="5" width="18" height="2.2" rx="1.1"/>
+          <rect x="3" y="11" width="12" height="2.2" rx="1.1"/>
+          <rect x="3" y="17" width="7" height="2.2" rx="1.1"/>
+        </svg>
+        阅读器里的书
+      </span>
+      <span class="count" id="bookCount">共 0 本</span>
+    </div>
+    <div class="books" id="books" role="list"></div>
+    <p class="footer-tip">阅读器 5 分钟无操作会自动关闭热点</p>
+  </section>
+
+  <section id="screen-confirm" class="screen confirm" aria-label="确认导入">
+    <div class="topbar">
+      <button type="button" class="cancel" id="confirmCancel">取消</button>
+      <h1>确认导入</h1>
+      <span></span>
+    </div>
+    <p class="lead">确认书名和章节后，即可上传到阅读器。</p>
+    <div id="confirmList"></div>
+    <div class="dock">
+      <button type="button" class="btn-primary" id="confirmUpload">上传到阅读器</button>
+    </div>
+  </section>
+
+  <section id="screen-transfer" class="screen transfer" aria-label="正在传书">
+    <div class="xfer-head">
+      <h1>正在传书</h1>
+      <p class="xfer-sub" id="xferSub">准备中…</p>
+    </div>
+    <div class="card xfer-card" id="xferList"></div>
+    <div class="info-tip" role="note">
+      <i class="i" aria-hidden="true">i</i>
+      <span>上传时请不要锁屏或离开本页。万一中断了，回到本页点“继续上传”，会从断开的地方接着传。</span>
+    </div>
+    <div class="dock">
+      <button type="button" class="btn-soft" id="xferDone" disabled>传完后返回书架</button>
+      <button type="button" class="link-cancel" id="xferCancel">取消剩余的上传</button>
+    </div>
+  </section>
+
   <script>
     const PROTOCOL = 1;
     const CHUNK = 48 * 1024;
-    const statusEl = document.getElementById("status");
-    const infoEl = document.getElementById("info");
-    const booksEl = document.getElementById("books");
-    const btn = document.getElementById("btn");
-    const fileInput = document.getElementById("file");
+    const LONG_NOVEL_BYTES = 1.2 * 1024 * 1024;
+    const AUTO_SPLIT = 5000;
+    const CHAPTER_RE = /(?:^|\n)[ \t\u3000]*(第[零〇一二三四五六七八九十百千万两0-9０-９]+[章节回部卷集]|Chapter\s+\d+|CHAPTER\s+\d+)[^\n]{0,40}/g;
 
-    function setStatus(msg, isErr) {
-      statusEl.textContent = msg;
-      statusEl.className = isErr ? "err" : "";
+    const shelfStatusEl = document.getElementById("shelfStatus");
+    const booksEl = document.getElementById("books");
+    const fileInput = document.getElementById("file");
+    const dropEl = document.getElementById("drop");
+    const connEl = document.getElementById("conn");
+    const connText = document.getElementById("connText");
+    const confirmList = document.getElementById("confirmList");
+    const confirmUpload = document.getElementById("confirmUpload");
+    const xferList = document.getElementById("xferList");
+    const xferSub = document.getElementById("xferSub");
+    const xferDone = document.getElementById("xferDone");
+    const xferCancel = document.getElementById("xferCancel");
+
+    let busy = false;
+    let pending = [];
+    let jobs = [];
+    let cancelFlag = false;
+    let idSeq = 0;
+    let shelfBooks = [];
+
+    function showScreen(name) {
+      document.querySelectorAll(".screen").forEach((el) => el.classList.remove("active"));
+      document.getElementById("screen-" + name).classList.add("active");
+      window.scrollTo(0, 0);
     }
 
-    /** Let the browser paint status before heavy CRC / network work. */
+    function setShelfStatus(msg, kind) {
+      shelfStatusEl.textContent = msg || "";
+      shelfStatusEl.className = kind === "err" ? "err" : kind === "ok" ? "ok" : "";
+    }
+
     function yieldUI() {
       return new Promise((resolve) => setTimeout(resolve, 0));
     }
 
-    function formatBytes(n) {
-      return String(n) + " bytes";
+    function formatSize(n) {
+      if (n == null || isNaN(n)) return "—";
+      if (n >= 1024 * 1024) return (n / (1024 * 1024)).toFixed(1) + " MB";
+      if (n >= 1024) return (n / 1024).toFixed(1) + " KB";
+      return Math.max(0, Math.round(n)) + " B";
     }
 
     function crc32(buf) {
@@ -112,11 +409,7 @@
       }
       return (~c) >>> 0;
     }
-
-    function hex8(n) {
-      return (n >>> 0).toString(16).padStart(8, "0");
-    }
-
+    function hex8(n) { return (n >>> 0).toString(16).padStart(8, "0"); }
     function u16(n) {
       const b = new Uint8Array(2);
       new DataView(b.buffer).setUint16(0, n, true);
@@ -134,30 +427,222 @@
       for (const p of parts) { out.set(p, o); o += p.length; }
       return out;
     }
+    function isEbkMagic(bytes) {
+      return bytes && bytes.length >= 4 &&
+        bytes[0] === 0x45 && bytes[1] === 0x42 &&
+        bytes[2] === 0x4b && bytes[3] === 0x31;
+    }
 
-    /** Minimal EBK1 packer (M7 will replace with full TXT pipeline). */
-    function packMinimalEbk(title, textUtf8) {
+    function u16le(buf, off) {
+      return buf[off] | (buf[off + 1] << 8);
+    }
+    function u32le(buf, off) {
+      return (buf[off] | (buf[off + 1] << 8) | (buf[off + 2] << 16) | (buf[off + 3] << 24)) >>> 0;
+    }
+
+    /** Read EBK1 title + TOC chapter titles when present. */
+    function parseEbkMeta(buf) {
+      if (!isEbkMagic(buf) || buf.length < 16) return null;
+      try {
+        let o = 4;
+        o += 2 + 2; /* version + flags */
+        const titleLen = u16le(buf, o); o += 2;
+        if (o + titleLen > buf.length) return null;
+        const title = new TextDecoder("utf-8", { fatal: false }).decode(buf.subarray(o, o + titleLen)).trim();
+        o += titleLen;
+        const authorLen = u16le(buf, o); o += 2;
+        if (o + authorLen + 20 > buf.length) return null;
+        o += authorLen;
+        const chapterCnt = u32le(buf, o); o += 4;
+        const tocOffset = u32le(buf, o); o += 4;
+        const textOffset = u32le(buf, o); o += 4;
+        const textLen = u32le(buf, o); o += 4;
+        o += 4; /* text_crc */
+        const titles = [];
+        const offsets = [];
+        let p = tocOffset;
+        const max = Math.min(chapterCnt, 500);
+        for (let i = 0; i < max; i++) {
+          if (p + 6 > buf.length) break;
+          const pos = u32le(buf, p); p += 4;
+          const tlen = u16le(buf, p); p += 2;
+          if (p + tlen > buf.length) break;
+          const ct = new TextDecoder("utf-8", { fatal: false }).decode(buf.subarray(p, p + tlen)).trim();
+          p += tlen;
+          if (ct) {
+            titles.push(ct.slice(0, 40));
+            offsets.push(pos);
+          }
+        }
+        return {
+          title: title || "",
+          chapters: { titles, offsets },
+          textOffset,
+          textLen,
+          tocOffset,
+          chapterCnt,
+        };
+      } catch (_) {
+        return null;
+      }
+    }
+
+    /** Rebuild EBK1 with a new title; keeps TOC + text (shelf reads title from file). */
+    function rewriteEbkTitle(buf, newTitle) {
+      if (!isEbkMagic(buf) || buf.length < 16) return buf;
+      let o = 4;
+      const version = u16le(buf, o); o += 2;
+      const flags = u16le(buf, o); o += 2;
+      const titleLen = u16le(buf, o); o += 2;
+      if (o + titleLen > buf.length) return buf;
+      o += titleLen;
+      const authorLen = u16le(buf, o); o += 2;
+      if (o + authorLen + 20 > buf.length) return buf;
+      const author = buf.subarray(o, o + authorLen);
+      o += authorLen;
+      const chapterCnt = u32le(buf, o); o += 4;
+      const tocOffset = u32le(buf, o); o += 4;
+      const textOffset = u32le(buf, o); o += 4;
+      const textLen = u32le(buf, o); o += 4;
+      const textCrc = u32le(buf, o); o += 4;
+      if (tocOffset > textOffset || textOffset + textLen > buf.length) return buf;
+      const toc = buf.subarray(tocOffset, textOffset);
+      const textBytes = buf.subarray(textOffset, textOffset + textLen);
+      const titleBytes = new TextEncoder().encode(newTitle);
+      const headerLen = 4 + 2 + 2 + 2 + titleBytes.length + 2 + author.length + 4 + 4 + 4 + 4 + 4;
+      const newTocOffset = headerLen;
+      const newTextOffset = newTocOffset + toc.length;
+      const header = cat([
+        new TextEncoder().encode("EBK1"),
+        u16(version), u16(flags),
+        u16(titleBytes.length), titleBytes,
+        u16(author.length), author,
+        u32(chapterCnt),
+        u32(newTocOffset),
+        u32(newTextOffset),
+        u32(textLen),
+        u32(textCrc),
+      ]);
+      return cat([header, toc, textBytes]);
+    }
+
+    /** Ensure payload EBK title matches job title before begin/chunk/commit. */
+    function ensurePayloadTitle(job) {
+      if (job.kind === "txt") {
+        job.payload = packEbk(job.title, job.text, job.chapters);
+        job.bytes = job.payload.length;
+        return;
+      }
+      if (job.payload && isEbkMagic(job.payload)) {
+        const meta = parseEbkMeta(job.payload);
+        if (!meta || normTitle(meta.title) !== normTitle(job.title)) {
+          job.payload = rewriteEbkTitle(job.payload, job.title);
+        }
+        job.bytes = job.payload.length;
+      }
+    }
+    function extOf(name) {
+      const m = /\.([^.]+)$/.exec(name || "");
+      return m ? m[1].toLowerCase() : "";
+    }
+    function escapeHtml(s) {
+      return String(s)
+        .replace(/&/g, "&amp;").replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    }
+    function progressLabel(pct) {
+      const p = Number(pct) || 0;
+      if (p <= 0) return "未读";
+      if (p >= 100) return "已读完";
+      return "读到 " + p + "%";
+    }
+    function makeId(name) {
+      const base = (name || "book").replace(/\.[^.]+$/, "").replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 24);
+      idSeq = (idSeq + 1) & 0xffff;
+      return base + "-" + hex8(((Date.now() & 0xffff) << 16 | idSeq) >>> 0).slice(0, 6);
+    }
+
+    function decodeText(buf) {
+      const utf8 = new TextDecoder("utf-8", { fatal: false }).decode(buf);
+      const bad = (utf8.match(/\uFFFD/g) || []).length;
+      if (bad === 0 || bad / Math.max(1, utf8.length) < 0.01) return utf8;
+      try {
+        const gbk = new TextDecoder("gb18030", { fatal: false }).decode(buf);
+        const bad2 = (gbk.match(/\uFFFD/g) || []).length;
+        if (bad2 < bad) return gbk;
+      } catch (_) {}
+      return utf8;
+    }
+
+    function detectChapters(text) {
+      const titles = [];
+      const offsets = [];
+      CHAPTER_RE.lastIndex = 0;
+      let m;
+      while ((m = CHAPTER_RE.exec(text)) !== null) {
+        let start = m.index;
+        if (text[start] === "\n") start += 1;
+        while (start < text.length && (text[start] === " " || text[start] === "\t" || text[start] === "\u3000")) start++;
+        const lineEnd = text.indexOf("\n", start);
+        const title = text.slice(start, lineEnd < 0 ? start + 40 : lineEnd).trim().slice(0, 40);
+        if (!title) continue;
+        if (offsets.length && start <= offsets[offsets.length - 1]) continue;
+        offsets.push(start);
+        titles.push(title);
+        if (titles.length >= 500) break;
+      }
+      return { titles, offsets };
+    }
+
+    function autoSplitChapters(text) {
+      const titles = [];
+      const offsets = [];
+      if (!text.length) {
+        titles.push("第1章");
+        offsets.push(0);
+        return { titles, offsets };
+      }
+      let i = 0, n = 1;
+      while (i < text.length) {
+        titles.push("第" + n + "章");
+        offsets.push(i);
+        i += AUTO_SPLIT;
+        n++;
+        if (n > 500) break;
+      }
+      return { titles, offsets };
+    }
+
+    function packEbk(title, text, chapters) {
       const titleBytes = new TextEncoder().encode(title);
       const author = new TextEncoder().encode("");
-      const text = typeof textUtf8 === "string" ? new TextEncoder().encode(textUtf8) : textUtf8;
-      const textCrc = crc32(text);
+      const textBytes = new TextEncoder().encode(text);
+      const textCrc = crc32(textBytes);
+      const chap = chapters && chapters.titles.length
+        ? chapters
+        : { titles: [title], offsets: [0] };
+      const tocParts = [];
+      for (let i = 0; i < chap.titles.length; i++) {
+        const tb = new TextEncoder().encode(chap.titles[i]);
+        const byteOff = new TextEncoder().encode(text.slice(0, chap.offsets[i] || 0)).length;
+        tocParts.push(u32(byteOff), u16(tb.length), tb);
+      }
+      const toc = cat(tocParts);
       const headerFixed = 4 + 2 + 2 + 2 + titleBytes.length + 2 + author.length + 4 + 4 + 4 + 4 + 4;
       const tocOffset = headerFixed;
-      const chapTitle = new TextEncoder().encode(title);
-      const toc = cat([u32(0), u16(chapTitle.length), chapTitle]);
       const textOffset = tocOffset + toc.length;
       const header = cat([
         new TextEncoder().encode("EBK1"),
         u16(1), u16(0),
         u16(titleBytes.length), titleBytes,
         u16(author.length), author,
-        u32(1),
+        u32(chap.titles.length),
         u32(tocOffset),
         u32(textOffset),
-        u32(text.length),
+        u32(textBytes.length),
         u32(textCrc),
       ]);
-      return cat([header, toc, text]);
+      return cat([header, toc, textBytes]);
     }
 
     async function api(path, opts) {
@@ -177,164 +662,624 @@
         }
         return json;
       } catch (e) {
-        if (e && e.name === "AbortError") {
-          throw new Error("timeout " + ms + "ms " + path);
-        }
+        if (e && e.name === "AbortError") throw new Error("连接超时，请保持热点连接后重试");
         throw e;
       } finally {
         clearTimeout(timer);
       }
     }
 
-    function setBusy(busy) {
-      btn.disabled = busy;
-      document.getElementById("btnTxt").disabled = busy;
+    function setBusy(on) {
+      busy = on;
+      fileInput.disabled = on;
+      dropEl.classList.toggle("busy", on);
+      booksEl.querySelectorAll(".del").forEach((btn) => { btn.disabled = on; });
+    }
+
+    function updateStorage(info) {
+      const total = Number(info && info.total_bytes) || 0;
+      const free = Number(info && info.free_bytes) || 0;
+      const used = total > 0 ? Math.max(0, total - free) : 0;
+      document.getElementById("usage").textContent = formatSize(used) + " / " + formatSize(total || free);
+      const pct = total > 0 ? Math.min(100, Math.round((used / total) * 100)) : 0;
+      document.getElementById("barFill").style.width = pct + "%";
+      document.getElementById("barWrap").setAttribute("aria-valuenow", String(pct));
+      const left = Math.max(0, Math.floor(free / LONG_NOVEL_BYTES));
+      document.getElementById("storageHint").textContent = "大约还能放 " + left + " 本长篇";
     }
 
     async function loadInfo() {
       const info = await api("/api/info");
       if (info.protocol_version !== PROTOCOL) {
-        infoEl.textContent = "协议不兼容：页=" + PROTOCOL + " 固件=" + info.protocol_version;
+        connEl.classList.add("offline");
+        connText.textContent = "设备协议不兼容，请更新固件";
         return;
       }
-      infoEl.textContent =
-        "SSID: " + info.ssid + "\n" +
-        "IP: " + info.ip + "\n" +
-        "固件: " + info.firmware_version + "  协议: " + info.protocol_version + "\n" +
-        "存储: " + info.storage + (info.sd_mounted ? " (SD)" : " (fallback)") + "\n" +
-        "剩余: " + info.free_bytes + " / " + info.total_bytes + " bytes";
+      connEl.classList.remove("offline");
+      connText.textContent = "已连接 " + (info.ssid || "EReader");
+      updateStorage(info);
     }
 
     async function loadBooks() {
       const books = await api("/api/books");
+      shelfBooks = Array.isArray(books) ? books : [];
       booksEl.innerHTML = "";
+      document.getElementById("bookCount").textContent = "共 " + books.length + " 本";
       if (!books.length) {
-        booksEl.innerHTML = "<li>（空）</li>";
+        booksEl.innerHTML = '<div class="empty">还没有书，点上方添加</div>';
         return;
       }
-      for (const b of books) {
-        const li = document.createElement("li");
-        li.textContent = b.title + " [" + b.id + "] " + b.size + "B ";
+      books.forEach((b, i) => {
+        const row = document.createElement("div");
+        row.className = "book accent-" + (i % 3);
+        row.setAttribute("role", "listitem");
+        const body = document.createElement("div");
+        body.className = "book-body";
+        body.innerHTML =
+          '<p class="book-title">' + escapeHtml(b.title || b.id || "未命名") + "</p>" +
+          '<p class="book-meta">' + escapeHtml(formatSize(b.size)) +
+          " · " + escapeHtml(progressLabel(b.progress)) + "</p>";
         const del = document.createElement("button");
-        del.textContent = "删除";
-        del.className = "secondary";
+        del.type = "button";
+        del.className = "del";
+        del.title = "删除";
+        del.setAttribute("aria-label", "删除 " + (b.title || ""));
+        del.disabled = busy;
+        del.innerHTML =
+          '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+          '<path d="M9 4.8h6"/><path d="M10.2 4.8V3.7c0-.4.3-.7.7-.7h2.2c.4 0 .7.3.7.7v1.1"/>' +
+          '<path d="M5.5 6.2h13"/><path d="M7.2 6.2v12.1c0 .9.7 1.6 1.6 1.6h6.4c.9 0 1.6-.7 1.6-1.6V6.2"/>' +
+          '<path d="M10 10v6M12 10v6M14 10v6"/></svg>';
         del.onclick = async () => {
-          await api("/api/books/" + encodeURIComponent(b.id), { method: "DELETE" });
-          await loadBooks();
+          if (busy) return;
+          setBusy(true);
+          try {
+            await api("/api/books/" + encodeURIComponent(b.id), { method: "DELETE" });
+            await loadBooks();
+            try { await loadInfo(); } catch (_) {}
+            setShelfStatus("已删除", "ok");
+          } catch (e) {
+            setShelfStatus("删除失败：" + (e && e.message ? e.message : e), "err");
+          } finally {
+            setBusy(false);
+          }
         };
-        li.appendChild(del);
-        booksEl.appendChild(li);
+        row.appendChild(body);
+        row.appendChild(del);
+        booksEl.appendChild(row);
+      });
+    }
+
+
+    function normTitle(t) {
+      return String(t || "").trim().replace(/\s+/g, " ");
+    }
+
+    function findShelfConflict(title, exceptId) {
+      const key = normTitle(title);
+      if (!key) return null;
+      return shelfBooks.find((b) => normTitle(b.title) === key && b.id !== exceptId) || null;
+    }
+
+    function nextKeepBothTitle(base, selfDraft, extraTaken) {
+      const root = normTitle(base) || "未命名";
+      const taken = new Set(shelfBooks.map((b) => normTitle(b.title)));
+      pending.forEach((d) => {
+        if (d === selfDraft) return;
+        if (d.conflictMode === "skip") return;
+        if (d.conflictMode === "keep" && d.keepBothTitle) {
+          taken.add(normTitle(d.keepBothTitle));
+        } else {
+          taken.add(normTitle(d.title));
+        }
+      });
+      (extraTaken || []).forEach((t) => taken.add(normTitle(t)));
+      /* Root name is occupied by shelf conflict — always suffix for keep-both. */
+      for (let n = 2; n < 100; n++) {
+        const cand = root + " (" + n + ")";
+        if (!taken.has(cand)) return cand;
+      }
+      return root + " (" + Date.now().toString().slice(-4) + ")";
+    }
+
+    function progressAnchorFromMeta(meta) {
+      const off = Number(meta && meta.progress_offset) || 0;
+      const chaps = (meta && meta.chapters) || [];
+      const textLen = Number(meta && meta.text_len) || 0;
+      if (!chaps.length) {
+        const pct = textLen > 0 ? Math.min(1, off / textLen) : 0;
+        return { chapterIndex: 0, frac: pct, hasChapters: false };
+      }
+      let idx = 0;
+      for (let i = 0; i < chaps.length; i++) {
+        if ((Number(chaps[i].offset) || 0) <= off) idx = i;
+        else break;
+      }
+      const start = Number(chaps[idx].offset) || 0;
+      const end = idx + 1 < chaps.length ? (Number(chaps[idx + 1].offset) || textLen) : textLen;
+      const span = Math.max(1, end - start);
+      const frac = Math.min(1, Math.max(0, (off - start) / span));
+      return { chapterIndex: idx, frac, hasChapters: true };
+    }
+
+    function progressOffsetFromAnchor(chapters, textLen, anchor) {
+      const chaps = chapters || [];
+      if (!chaps.length || !anchor) {
+        return Math.floor((Number(textLen) || 0) * (anchor && anchor.frac ? anchor.frac : 0));
+      }
+      let idx = Math.min(Math.max(0, anchor.chapterIndex || 0), chaps.length - 1);
+      const start = Number(chaps[idx].offset) || 0;
+      const end = idx + 1 < chaps.length ? (Number(chaps[idx + 1].offset) || textLen) : (Number(textLen) || start);
+      const span = Math.max(0, end - start);
+      return Math.min(Number(textLen) || 0, Math.floor(start + span * (anchor.frac || 0)));
+    }
+
+    function chapterByteOffsets(text, chapters) {
+      if (!chapters || !chapters.titles || !chapters.titles.length) {
+        return { titles: [""], offsets: [0], textLen: new TextEncoder().encode(text || "").length };
+      }
+      const enc = new TextEncoder();
+      const offsets = chapters.offsets.map((cOff) => enc.encode((text || "").slice(0, cOff || 0)).length);
+      return {
+        titles: chapters.titles.slice(),
+        offsets,
+        textLen: enc.encode(text || "").length,
+      };
+    }
+
+    function ebkTextLenAndChapters(buf) {
+      const meta = parseEbkMeta(buf);
+      if (!meta) return { textLen: buf.length, chapters: { titles: [], offsets: [] } };
+      return { textLen: null, chapters: meta.chapters || { titles: [], offsets: [] }, title: meta.title };
+    }
+
+    async function prepareDrafts(fileList) {
+      const files = Array.prototype.slice.call(fileList || [], 0);
+      const drafts = [];
+      for (const file of files) {
+        const ext = extOf(file.name);
+        if (ext && ext !== "txt" && ext !== "ebk") {
+          throw new Error("请选择 .txt 或 .ebk 文件（跳过 " + file.name + "）");
+        }
+        const buf = new Uint8Array(await file.arrayBuffer());
+        const defaultTitle = file.name.replace(/\.[^.]+$/, "") || "未命名";
+        if (ext === "ebk" || isEbkMagic(buf)) {
+          if (ext === "ebk" && !isEbkMagic(buf)) throw new Error("不是有效的 .ebk 文件：" + file.name);
+          const meta = parseEbkMeta(buf);
+          const chapters = meta && meta.chapters && meta.chapters.titles.length
+            ? meta.chapters
+            : { titles: [], offsets: [] };
+          drafts.push({
+            kind: "ebk",
+            fileName: file.name,
+            title: (meta && meta.title) || defaultTitle,
+            size: buf.length,
+            payload: buf,
+            chapters,
+            autoSplit: false,
+            conflictMode: null,
+            conflict: null,
+          });
+        } else {
+          const text = decodeText(buf);
+          let detected = detectChapters(text);
+          let auto = false;
+          if (!detected.titles.length) {
+            detected = autoSplitChapters(text);
+            auto = true;
+          }
+          drafts.push({
+            kind: "txt",
+            fileName: file.name,
+            title: defaultTitle,
+            size: buf.length,
+            text,
+            chapters: detected,
+            autoSplit: auto,
+            payload: null,
+            conflictMode: null,
+            conflict: null,
+          });
+        }
+      }
+      return drafts;
+    }
+
+    function updateConfirmUploadBtn() {
+      const active = pending.filter((d) => d.conflictMode !== "skip");
+      confirmUpload.textContent = active.length
+        ? ("上传 " + active.length + " 本到阅读器")
+        : "上传到阅读器";
+      confirmUpload.disabled = active.length === 0;
+    }
+
+    function renderDupBox(d, idx) {
+      const conflict = findShelfConflict(d.title);
+      if (!conflict) {
+        d.conflict = null;
+        d.conflictMode = null;
+        return "";
+      }
+      d.conflict = conflict;
+      if (!d.conflictMode) d.conflictMode = "replace";
+      const keepName = nextKeepBothTitle(d.title, d);
+      d.keepBothTitle = keepName;
+      const metaLine = formatSize(conflict.size) + " · " + progressLabel(conflict.progress);
+      const opts = [
+        {
+          mode: "replace",
+          title: "替换旧书",
+          sub: "保留阅读进度，尽量停在原来的章节",
+        },
+        {
+          mode: "keep",
+          title: "两本都保留",
+          sub: "新书改名为《" + keepName + "》",
+        },
+        {
+          mode: "skip",
+          title: "不传这本",
+          sub: "从本次导入中移除",
+        },
+      ];
+      return (
+        '<div class="dup-box" data-dup="' + idx + '">' +
+        '<div class="dup-head"><i class="i" aria-hidden="true">i</i>' +
+        "<span>阅读器里已经有《" + escapeHtml(conflict.title || d.title) + "》</span></div>" +
+        '<p class="dup-meta">' + escapeHtml(metaLine) + "</p>" +
+        '<div class="dup-opts">' +
+        opts.map((o) => {
+          const sel = d.conflictMode === o.mode ? " selected" : "";
+          return (
+            '<button type="button" class="dup-opt' + sel + '" data-mode="' + o.mode + '">' +
+            '<span class="dup-radio" aria-hidden="true"></span>' +
+            "<span><p class=\"dup-opt-title\">" + o.title + "</p>" +
+            '<p class="dup-opt-sub">' + escapeHtml(o.sub) + "</p></span></button>"
+          );
+        }).join("") +
+        "</div></div>"
+      );
+    }
+
+    function renderConfirm() {
+      confirmList.innerHTML = "";
+      pending.forEach((d, idx) => {
+        if (d.conflictMode === "skip") {
+          /* still show card so user can change mind via re-select — keep visible */
+        }
+        const card = document.createElement("section");
+        card.className = "card import-card" + (d.conflictMode === "skip" ? " skipped" : "");
+        card.dataset.idx = String(idx);
+        const chapTitles = (d.chapters && d.chapters.titles) || [];
+        let badges = '<div class="badges">';
+        if (!d.autoSplit && chapTitles.length) {
+          const unit = /回/.test(chapTitles[0] || "") ? "回" : "章";
+          badges += '<span class="badge">识别到 ' + chapTitles.length + " " + unit + "</span>";
+        }
+        badges += '<span class="badge">' + escapeHtml(formatSize(d.size)) + "</span></div>";
+
+        let body = "";
+        if (d.autoSplit) {
+          body =
+            '<p class="auto-note">没有识别到章节标题，将按每 ' + AUTO_SPLIT +
+            " 字自动分成 " + chapTitles.length + " 章。</p>";
+        } else if (chapTitles.length) {
+          const preview = chapTitles.slice(0, 3);
+          const rest = Math.max(0, chapTitles.length - preview.length);
+          const unit = /回/.test(chapTitles[0] || "") ? "回" : "章";
+          body =
+            '<div class="chap-block"><span class="field-label">章节预览</span><ul class="chap-list">' +
+            preview.map((t) => "<li>" + escapeHtml(t) + "</li>").join("") +
+            "</ul>" +
+            (rest ? '<p class="chap-more">还有 ' + rest + " " + unit + "</p>" : "") +
+            "</div>";
+        }
+
+        const dup = renderDupBox(d, idx);
+        /* warning sits under title (before badges) per mock */
+        card.innerHTML =
+          '<label class="field-label" for="title-' + idx + '">书名</label>' +
+          '<input class="title-input" id="title-' + idx + '" type="text" value="' +
+          escapeHtml(d.title) + '" />' +
+          dup + badges + body;
+        confirmList.appendChild(card);
+
+        card.querySelector(".title-input").addEventListener("input", (e) => {
+          d.title = e.target.value.trim() || "未命名";
+          if (!findShelfConflict(d.title)) {
+            d.conflict = null;
+            d.conflictMode = null;
+          } else if (!d.conflictMode || d.conflictMode === "skip") {
+            d.conflictMode = "replace";
+          }
+          renderConfirm();
+        });
+        card.querySelectorAll(".dup-opt").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            d.conflictMode = btn.getAttribute("data-mode");
+            renderConfirm();
+          });
+        });
+      });
+      updateConfirmUploadBtn();
+    }
+
+    function jobIconHtml(job) {
+      if (job.state === "done") {
+        return '<div class="done" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5L19 7"/></svg></div>';
+      }
+      if (job.state === "error" || job.state === "cancelled") {
+        return '<div class="fail" aria-hidden="true">!</div>';
+      }
+      if (job.state === "uploading") {
+        const p = Math.max(0, Math.min(100, job.pct || 0));
+        return '<div class="ring" style="--p:' + p + '"><span>' + p + "%</span></div>";
+      }
+      return '<div class="wait">…</div>';
+    }
+
+    function jobMeta(job) {
+      if (job.state === "done") {
+        return "已上传 · " + formatSize(job.bytes) + " · 校验通过";
+      }
+      if (job.state === "error") return "上传失败 · " + (job.error || "请重试");
+      if (job.state === "cancelled") return "已取消";
+      if (job.state === "uploading") {
+        const sent = job.sent || 0;
+        const total = job.bytes || 0;
+        const left = total > sent && job.bps > 0 ? Math.max(1, Math.round((total - sent) / job.bps)) : 0;
+        const eta = left ? (" · 约 " + left + " 秒") : "";
+        return "正在上传 · " + formatSize(sent) + " / " + formatSize(total) + eta;
+      }
+      return "等待上传 · " + formatSize(job.bytes);
+    }
+
+    function renderTransfer() {
+      const done = jobs.filter((j) => j.state === "done").length;
+      xferSub.textContent = "已完成 " + done + " / " + jobs.length + " 本";
+      xferList.innerHTML = "";
+      jobs.forEach((job) => {
+        const row = document.createElement("div");
+        row.className = "xfer-row";
+        const showBar = job.state === "uploading";
+        row.innerHTML =
+          '<div class="xfer-icon">' + jobIconHtml(job) + "</div>" +
+          '<div><p class="xfer-title">' + escapeHtml(job.title) + "</p>" +
+          '<p class="xfer-meta">' + escapeHtml(jobMeta(job)) + "</p>" +
+          (showBar ? '<div class="xfer-bar"><i style="width:' + (job.pct || 0) + '%"></i></div>' : "") +
+          "</div>";
+        xferList.appendChild(row);
+      });
+      const allDone = jobs.every((j) => j.state === "done" || j.state === "error" || j.state === "cancelled");
+      const anyLeft = jobs.some((j) => j.state === "pending" || j.state === "uploading");
+      xferDone.disabled = !allDone;
+      xferDone.classList.toggle("ready", allDone);
+      xferDone.textContent = allDone ? "返回书架" : "传完后返回书架";
+      xferCancel.disabled = !anyLeft && !jobs.some((j) => j.state === "error" || j.state === "cancelled");
+      if (!anyLeft && jobs.some((j) => j.state === "error" || j.state === "cancelled")) {
+        xferCancel.disabled = false;
+        xferCancel.textContent = "继续上传";
+        xferCancel.dataset.mode = "resume";
+      } else {
+        xferCancel.textContent = "取消剩余的上传";
+        xferCancel.dataset.mode = "cancel";
+        if (!anyLeft) xferCancel.disabled = true;
       }
     }
 
-    async function uploadBytes(id, title, bytes) {
+    async function uploadBytes(job, onProgress) {
+      const bytes = job.payload;
       const total = bytes.length;
-      const totalChunks = Math.max(1, Math.ceil(total / CHUNK));
-      setStatus("开始上传：" + id + "（" + formatBytes(total) + "，共 " + totalChunks + " 块）");
-      await yieldUI();
-
-      setStatus("计算校验… " + id);
-      await yieldUI();
       const fileCrc = crc32(bytes);
-
-      setStatus("建立会话… begin");
-      await yieldUI();
-      await api("/api/books/" + encodeURIComponent(id) + "/begin", {
+      const t0 = Date.now();
+      await api("/api/books/" + encodeURIComponent(job.id) + "/begin", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ size: total, crc32: hex8(fileCrc), title }),
+        body: JSON.stringify({ size: total, crc32: hex8(fileCrc), title: job.title }),
       });
-
-      for (let offset = 0, chunkIdx = 0; offset < total; offset += CHUNK, chunkIdx++) {
+      for (let offset = 0; offset < total; offset += CHUNK) {
+        if (cancelFlag) throw new Error("__cancelled__");
         const end = Math.min(offset + CHUNK, total);
         const slice = bytes.subarray(offset, end);
         const ccrc = crc32(slice);
-        const pct = Math.floor((end / total) * 100);
-        setStatus(
-          "上传中 " + pct + "% · " + end + "/" + total + " bytes · 第 " +
-          (chunkIdx + 1) + "/" + totalChunks + " 块"
-        );
-        await yieldUI();
         await api(
-          "/api/books/" + encodeURIComponent(id) + "/chunk?offset=" + offset + "&crc32=" + hex8(ccrc),
+          "/api/books/" + encodeURIComponent(job.id) + "/chunk?offset=" + offset + "&crc32=" + hex8(ccrc),
           {
             method: "PUT",
             headers: { "Content-Type": "application/octet-stream", "X-CRC32": hex8(ccrc) },
             body: slice,
           }
         );
+        const elapsed = Math.max(0.001, (Date.now() - t0) / 1000);
+        onProgress({
+          sent: end,
+          pct: Math.max(1, Math.floor((end / total) * 100)),
+          bps: end / elapsed,
+        });
       }
-
-      setStatus("提交中… commit");
-      await yieldUI();
-      /* Commit CRC over LittleFS can exceed the default 20s chunk timeout. */
-      await api("/api/books/" + encodeURIComponent(id) + "/commit", {
+      await api("/api/books/" + encodeURIComponent(job.id) + "/commit", {
         method: "POST",
         timeoutMs: 60000,
       });
-      setStatus("上传成功：" + id + "（" + formatBytes(total) + "，" + totalChunks + " 块）");
-      /* Do not turn a shelf-refresh failure into 上传失败 after commit already succeeded. */
-      try {
-        await loadBooks();
-      } catch (e) {
-        setStatus(
-          "上传成功：" + id + "（书单刷新失败：" +
-          (e && e.message ? e.message : e) + "）"
-        );
-      }
     }
 
-    function makeId(name) {
-      const base = (name || "book").replace(/\.[^.]+$/, "").replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 24);
-      return base + "-" + hex8((Date.now() & 0xffffffff) >>> 0).slice(0, 6);
-    }
-
-    document.getElementById("form").addEventListener("submit", async (ev) => {
-      ev.preventDefault();
-      const file = fileInput.files && fileInput.files[0];
-      if (!file) return;
+    async function runTransfers() {
+      cancelFlag = false;
       setBusy(true);
-      setStatus("开始上传");
-      await yieldUI();
-      try {
-        setStatus("读取文件… " + file.name);
+      renderTransfer();
+      for (const job of jobs) {
+        if (job.state === "done") continue;
+        if (cancelFlag) {
+          if (job.state === "pending" || job.state === "error") job.state = "cancelled";
+          continue;
+        }
+        if (job.state !== "pending" && job.state !== "error") continue;
+        job.state = "uploading";
+        job.pct = 0;
+        job.sent = 0;
+        job.error = "";
+        renderTransfer();
+        try {
+          let progressAnchor = null;
+          if (job.replaceId) {
+            try {
+              const meta = await api("/api/books/" + encodeURIComponent(job.replaceId) + "/meta");
+              progressAnchor = progressAnchorFromMeta(meta);
+            } catch (_) {
+              progressAnchor = null;
+            }
+            try {
+              await api("/api/books/" + encodeURIComponent(job.replaceId), { method: "DELETE" });
+            } catch (_) {
+              /* continue upload even if delete fails (may already be gone) */
+            }
+          }
+          ensurePayloadTitle(job);
+          await uploadBytes(job, (p) => {
+            job.sent = p.sent;
+            job.pct = p.pct;
+            job.bps = p.bps;
+            renderTransfer();
+          });
+          if (progressAnchor) {
+            try {
+              let newChapters;
+              let textLen;
+              if (job.kind === "txt") {
+                const mapped = chapterByteOffsets(job.text, job.chapters);
+                newChapters = mapped.titles.map((t, i) => ({ title: t, offset: mapped.offsets[i] }));
+                textLen = mapped.textLen;
+              } else {
+                const metaNew = parseEbkMeta(job.payload);
+                newChapters = ((metaNew && metaNew.chapters && metaNew.chapters.titles) || []).map((t, i) => ({
+                  title: t,
+                  offset: metaNew.chapters.offsets[i] || 0,
+                }));
+                textLen = (metaNew && metaNew.textLen) || job.payload.length;
+                try {
+                  const m2 = await api("/api/books/" + encodeURIComponent(job.id) + "/meta");
+                  if (m2 && m2.text_len) textLen = m2.text_len;
+                  if (m2 && m2.chapters && m2.chapters.length) newChapters = m2.chapters;
+                } catch (_) {}
+              }
+              const newOff = progressOffsetFromAnchor(newChapters, textLen, progressAnchor);
+              await api("/api/books/" + encodeURIComponent(job.id) + "/progress", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ offset: newOff }),
+              });
+            } catch (_) {
+              /* progress remap is best-effort */
+            }
+          }
+          job.state = "done";
+          job.pct = 100;
+          job.sent = job.bytes;
+        } catch (e) {
+          if (e && e.message === "__cancelled__") {
+            job.state = "cancelled";
+          } else {
+            job.state = "error";
+            job.error = e && e.message ? e.message : String(e);
+          }
+        }
+        renderTransfer();
         await yieldUI();
-        const buf = new Uint8Array(await file.arrayBuffer());
-        const id = makeId(file.name);
-        const title = file.name.replace(/\.[^.]+$/, "");
-        await uploadBytes(id, title, buf);
+      }
+      setBusy(false);
+      renderTransfer();
+      try { await loadBooks(); } catch (_) {}
+      try { await loadInfo(); } catch (_) {}
+    }
+
+    fileInput.addEventListener("change", async () => {
+      if (!fileInput.files || !fileInput.files.length || busy) return;
+      setBusy(true);
+      setShelfStatus("正在识别…");
+      try {
+        try { await loadBooks(); } catch (_) {}
+        pending = await prepareDrafts(fileInput.files);
+        renderConfirm();
+        setShelfStatus("");
+        showScreen("confirm");
       } catch (e) {
-        setStatus("上传失败：" + (e && e.message ? e.message : e), true);
+        setShelfStatus(e && e.message ? e.message : String(e), "err");
       } finally {
         setBusy(false);
+        fileInput.value = "";
       }
     });
 
-    document.getElementById("btnTxt").addEventListener("click", async () => {
-      const file = fileInput.files && fileInput.files[0];
-      if (!file) { setStatus("先选一个 .txt", true); return; }
-      setBusy(true);
-      setStatus("开始上传");
-      await yieldUI();
-      try {
-        setStatus("读取并打包 TXT… " + file.name);
-        await yieldUI();
-        const text = await file.text();
-        const title = file.name.replace(/\.[^.]+$/, "");
-        const ebk = packMinimalEbk(title, text);
-        const id = makeId(file.name);
-        await uploadBytes(id, title, ebk);
-      } catch (e) {
-        setStatus("上传失败：" + (e && e.message ? e.message : e), true);
-      } finally {
-        setBusy(false);
-      }
+    document.getElementById("confirmCancel").addEventListener("click", () => {
+      pending = [];
+      showScreen("shelf");
     });
 
-    document.getElementById("refresh").addEventListener("click", () => loadBooks().catch(e => setStatus(String(e), true)));
+    confirmUpload.addEventListener("click", () => {
+      if (!pending.length || busy) return;
+      const active = pending.filter((d) => d.conflictMode !== "skip");
+      if (!active.length) return;
+      jobs = [];
+      const reservedTitles = [];
+      active.forEach((d) => {
+        let title = (d.title || "未命名").trim() || "未命名";
+        if (d.conflictMode === "keep") {
+          title = nextKeepBothTitle(d.title || title, d, reservedTitles);
+          d.keepBothTitle = title;
+        }
+        reservedTitles.push(title);
+        jobs.push({
+          kind: d.kind,
+          title,
+          id: makeId(title || d.fileName),
+          text: d.text || null,
+          chapters: d.chapters,
+          payload: d.payload,
+          bytes: d.payload ? d.payload.length : d.size,
+          replaceId: d.conflictMode === "replace" && d.conflict ? d.conflict.id : null,
+          state: "pending",
+          pct: 0,
+          sent: 0,
+          bps: 0,
+          error: "",
+        });
+      });
+      pending = [];
+      showScreen("transfer");
+      runTransfers();
+    });
 
-    loadInfo().catch(e => { infoEl.textContent = "无法读取 /api/info：" + e; });
-    loadBooks().catch(() => {});
+    xferDone.addEventListener("click", () => {
+      if (xferDone.disabled) return;
+      jobs = [];
+      showScreen("shelf");
+      setShelfStatus("上传完成", "ok");
+    });
+
+    xferCancel.addEventListener("click", () => {
+      if (xferCancel.disabled) return;
+      if (xferCancel.dataset.mode === "resume") {
+        if (busy) return;
+        jobs.forEach((j) => {
+          if (j.state === "error" || j.state === "cancelled") j.state = "pending";
+        });
+        runTransfers();
+        return;
+      }
+      cancelFlag = true;
+      jobs.forEach((j) => {
+        if (j.state === "pending") j.state = "cancelled";
+      });
+      renderTransfer();
+    });
+
+    loadInfo().catch(() => {
+      connEl.classList.add("offline");
+      connText.textContent = "未连接，请先加入阅读器热点";
+    });
+    loadBooks().catch(() => {
+      booksEl.innerHTML = '<div class="empty">无法读取书单</div>';
+    });
   </script>
 </body>
 </html>
