@@ -599,16 +599,16 @@ static void render_bookshelf(ui_state_t *ui)
     font_style_default(&title_st);
     title_st.scale = 2;
     font_style_default(&meta_st);
-    meta_st.scale = 1;
+    meta_st.scale = 2; /* match 书架 / titles — scale 1 was too small on glass */
     font_style_default(&item_st);
     item_st.scale = 2;
     font_style_default(&prog_st);
-    prog_st.scale = 1;
+    prog_st.scale = 2;
 
     font_draw_text(g, UI_MARGIN_X, 20, "书架", &title_st, 0);
     char count_buf[32];
     snprintf(count_buf, sizeof(count_buf), "共 %u 本", (unsigned)ui->book_count);
-    font_draw_text_right(g, GFX_W - UI_MARGIN_X, 28, count_buf, &meta_st);
+    font_draw_text_right(g, GFX_W - UI_MARGIN_X, 20, count_buf, &meta_st);
     gfx_draw_hline(g, UI_MARGIN_X, UI_HEADER_H - 2, GFX_W - 2 * UI_MARGIN_X, EPD_COLOR_BLACK);
     gfx_draw_hline(g, UI_MARGIN_X, UI_HEADER_H - 1, GFX_W - 2 * UI_MARGIN_X, EPD_COLOR_BLACK);
 
@@ -642,15 +642,15 @@ static void render_bookshelf(ui_state_t *ui)
         } else {
             const storage_book_info_t *b = &ui->books[row_index - 1];
             font_draw_text(g, UI_MARGIN_X, text_y, b->title[0] ? b->title : b->id, &item_st,
-                           GFX_W - UI_MARGIN_X - 80);
+                           GFX_W - UI_MARGIN_X - 100);
             char prog[16];
             if (b->progress_pct == 0) {
                 snprintf(prog, sizeof(prog), "未读");
             } else {
                 snprintf(prog, sizeof(prog), "%u%%", (unsigned)b->progress_pct);
             }
-            prog_st.scale = 1;
-            font_draw_text_right(g, GFX_W - UI_MARGIN_X, text_y + 8, prog, &prog_st);
+            prog_st.scale = 2;
+            font_draw_text_right(g, GFX_W - UI_MARGIN_X, text_y, prog, &prog_st);
         }
     }
 
