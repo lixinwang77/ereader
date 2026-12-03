@@ -215,6 +215,11 @@ static void seed_demo_book_if_empty(void)
 
 esp_err_t storage_init(void)
 {
+    /* Idempotent: transfer_start re-calls after app already mounted FS. */
+    if (s_web_ok && (s_sd_ok || s_lfs_books_ok)) {
+        return ESP_OK;
+    }
+
     ESP_RETURN_ON_ERROR(mount_web_littlefs(), TAG, "web");
 
 #if CONFIG_EREADER_SD_ENABLE
