@@ -17,12 +17,10 @@
 #include "esp_http_server.h"
 #include "esp_log.h"
 #include "esp_netif.h"
-#include "esp_random.h"
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "lwip/ip4_addr.h"
-#include "nvs.h"
 #include "storage.h"
 
 static const char *TAG = "transfer";
@@ -38,39 +36,6 @@ static char s_password[17];
 static SemaphoreHandle_t s_lock;
 
 /* ---- SoftAP ---- */
-
-static void gen_password(char *out, size_t out_len)
-{
-    static const char alphabet[] =
-        "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
-    const size_t n = sizeof(alphabet) - 1;
-    size_t len = 12;
-    if (len + 1 > out_len) {
-        len = out_len - 1;
-    }
-    for (size_t i = 0; i < len; i++) {
-        out[i] = alphabet[esp_random() % n];
-    }
-    out[len] = '\0';
-}
-
-static esp_err_t load_or_create_password(char *out, size_t out_len)
-{
-    nvs_handle_t h;
-    ESP_RETURN_ON_ERROR(nvs_open("xfer", NVS_READWRITE, &h), TAG, "nvs");
-    size_t len = out_len;
-    esp_err_t err = nvs_get_str(h, "ap_pass", out, &len);
-    if (err == ESP_ERR_NVS_NOT_FOUND) {
-        gen_password(out, out_len);
-        err = nvs_set_str(h, "ap_pass", out);
-        if (err == ESP_OK) {
-            err = nvs_commit(h);
-        }
-        ESP_LOGI(TAG, "generated SoftAP password (NVS)");
-    }
-    nvs_close(h);
-    return err;
-}
 
 static esp_err_t softap_set_ip(esp_netif_t *ap_netif)
 {
@@ -107,7 +72,8 @@ static esp_err_t wifi_softap_start(void)
 
     strncpy(s_ssid, TRANSFER_AP_SSID, sizeof(s_ssid) - 1);
     s_ssid[sizeof(s_ssid) - 1] = '\0';
-    ESP_RETURN_ON_ERROR(load_or_create_password(s_password, sizeof(s_password)), TAG, "password");
+    strncpy(s_password, TRANSFER_AP_PASSWORD, sizeof(s_password) - 1);
+    s_password[sizeof(s_password) - 1] = '\0';
 
     wifi_config_t ap = {0};
     strncpy((char *)ap.ap.ssid, s_ssid, sizeof(ap.ap.ssid));

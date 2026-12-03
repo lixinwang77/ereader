@@ -29,8 +29,8 @@ Serial is usually the QinHeng CH343/CH9102 ACM device (`/dev/serial/by-id/usb-1a
 ## How to test SoftAP transfer
 
 1. Flash and open serial monitor. Note lines like:
-   - `SoftAP SSID=EReader-DBG password=........ URL=http://192.168.7.1/`
-2. On phone/laptop: join that SSID (WPA2). Keep using this Wi-Fi (do not fall back to cellular).
+   - `SoftAP SSID=EReader-DBG password=33355555 URL=http://192.168.7.1/`
+2. On phone/laptop: join **EReader-DBG** / **33355555** (WPA2). Keep using this Wi-Fi (do not fall back to cellular).
 3. Browser: open **http://192.168.7.1/**
 4. Optional curl checks (from a host on the SoftAP):
 
