@@ -33,7 +33,7 @@
     }
     h2 { margin: 0 0 0.6rem; font-size: 1.05rem; }
     label { display: block; margin-bottom: 0.4rem; }
-    input[type="file"] { width: 100%; margin-bottom: 0.75rem; }
+    input[type="file"] { width: 100%; margin-bottom: 0.5rem; }
     button {
       border: 1px solid var(--accent);
       background: var(--accent);
@@ -46,32 +46,29 @@
     button:disabled { opacity: 0.55; cursor: wait; }
     #status, #info { white-space: pre-wrap; line-height: 1.4; margin-top: 0.75rem; }
     #status.err { color: var(--warn); }
+    #status.ok { color: var(--accent); }
     ul { margin: 0.4rem 0 0; padding-left: 1.1rem; }
     li { margin: 0.25rem 0; }
-    .hint { font-size: 0.9rem; color: #5a5348; line-height: 1.45; }
-    code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.85em; }
+    .hint { font-size: 0.9rem; color: #5a5348; line-height: 1.45; margin: 0 0 0.75rem; }
+    .creds { margin: 0; line-height: 1.55; }
+    .creds span { display: inline-block; min-width: 3.2rem; color: #5a5348; }
   </style>
 </head>
 <body>
   <main>
     <h1>eReader</h1>
-    <p class="lead">连上设备热点后打开本页。上传期间请保持连接，勿切回蜂窝网络。不做手机 App。</p>
+    <p class="lead">连上设备热点后打开本页。上传时请保持连接，勿切回蜂窝网络。</p>
 
     <section>
-      <h2>设备</h2>
-      <div id="info">加载 /api/info…</div>
-      <p class="hint">协议须与固件 <code>protocol_version</code> 一致。网页源码：仓库 <code>web/</code>（构建后进 LittleFS）。</p>
+      <h2>连接信息</h2>
+      <div id="info" class="creds">加载中…</div>
     </section>
 
     <section>
-      <h2>上传 .ebk</h2>
-      <p class="hint">M6：分块 API（begin / chunk / commit）。TXT→.ebk 转换在 M7 补全；当前请上传已是 <code>EBK1</code> 的文件，或用下方开发用最小打包。</p>
-      <form id="form">
-        <label for="file">选择文件</label>
-        <input id="file" type="file" required />
-        <button id="btn" type="submit">分块上传</button>
-        <button id="btnTxt" class="secondary" type="button">TXT 临时打成最小 .ebk</button>
-      </form>
+      <h2>传书</h2>
+      <p class="hint">选择 <code>.txt</code> 或 <code>.ebk</code> 即可上传；TXT 会自动打包。</p>
+      <label for="file">选择文件</label>
+      <input id="file" type="file" accept=".txt,.ebk,text/plain,application/octet-stream" />
       <div id="status" aria-live="polite"></div>
     </section>
 
@@ -84,24 +81,27 @@
   <script>
     const PROTOCOL = 1;
     const CHUNK = 48 * 1024;
+    const AP_PASSWORD = "33355555";
     const statusEl = document.getElementById("status");
     const infoEl = document.getElementById("info");
     const booksEl = document.getElementById("books");
-    const btn = document.getElementById("btn");
     const fileInput = document.getElementById("file");
+    let busy = false;
 
-    function setStatus(msg, isErr) {
+    function setStatus(msg, kind) {
       statusEl.textContent = msg;
-      statusEl.className = isErr ? "err" : "";
+      statusEl.className = kind === "err" ? "err" : kind === "ok" ? "ok" : "";
     }
 
-    /** Let the browser paint status before heavy CRC / network work. */
+    /** Let the browser paint status before heavy work / network. */
     function yieldUI() {
       return new Promise((resolve) => setTimeout(resolve, 0));
     }
 
-    function formatBytes(n) {
-      return String(n) + " bytes";
+    function formatSize(n) {
+      if (n >= 1024 * 1024) return (n / (1024 * 1024)).toFixed(1) + " MB";
+      if (n >= 1024) return (n / 1024).toFixed(1) + " KB";
+      return n + " B";
     }
 
     function crc32(buf) {
@@ -135,7 +135,18 @@
       return out;
     }
 
-    /** Minimal EBK1 packer (M7 will replace with full TXT pipeline). */
+    function isEbkMagic(bytes) {
+      return bytes && bytes.length >= 4 &&
+        bytes[0] === 0x45 && bytes[1] === 0x42 &&
+        bytes[2] === 0x4b && bytes[3] === 0x31;
+    }
+
+    function extOf(name) {
+      const m = /\.([^.]+)$/.exec(name || "");
+      return m ? m[1].toLowerCase() : "";
+    }
+
+    /** Minimal EBK1 packer for plain TXT. */
     function packMinimalEbk(title, textUtf8) {
       const titleBytes = new TextEncoder().encode(title);
       const author = new TextEncoder().encode("");
@@ -178,7 +189,7 @@
         return json;
       } catch (e) {
         if (e && e.name === "AbortError") {
-          throw new Error("timeout " + ms + "ms " + path);
+          throw new Error("连接超时，请保持热点连接后重试");
         }
         throw e;
       } finally {
@@ -186,23 +197,32 @@
       }
     }
 
-    function setBusy(busy) {
-      btn.disabled = busy;
-      document.getElementById("btnTxt").disabled = busy;
+    function setBusy(on) {
+      busy = on;
+      fileInput.disabled = on;
+      document.getElementById("refresh").disabled = on;
     }
 
     async function loadInfo() {
       const info = await api("/api/info");
       if (info.protocol_version !== PROTOCOL) {
-        infoEl.textContent = "协议不兼容：页=" + PROTOCOL + " 固件=" + info.protocol_version;
+        infoEl.textContent = "设备协议不兼容，请更新固件后再试。";
         return;
       }
-      infoEl.textContent =
-        "SSID: " + info.ssid + "\n" +
-        "IP: " + info.ip + "\n" +
-        "固件: " + info.firmware_version + "  协议: " + info.protocol_version + "\n" +
-        "存储: " + info.storage + (info.sd_mounted ? " (SD)" : " (fallback)") + "\n" +
-        "剩余: " + info.free_bytes + " / " + info.total_bytes + " bytes";
+      const url = "http://" + info.ip + "/";
+      infoEl.innerHTML =
+        "<span>热点</span> " + escapeHtml(info.ssid) + "<br>" +
+        "<span>密码</span> " + escapeHtml(AP_PASSWORD) + "<br>" +
+        "<span>网址</span> " + escapeHtml(url) + "<br>" +
+        "<span>剩余</span> " + escapeHtml(formatSize(info.free_bytes));
+    }
+
+    function escapeHtml(s) {
+      return String(s)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
     }
 
     async function loadBooks() {
@@ -214,13 +234,22 @@
       }
       for (const b of books) {
         const li = document.createElement("li");
-        li.textContent = b.title + " [" + b.id + "] " + b.size + "B ";
+        li.textContent = b.title + " · " + formatSize(b.size) + " ";
         const del = document.createElement("button");
         del.textContent = "删除";
         del.className = "secondary";
+        del.disabled = busy;
         del.onclick = async () => {
-          await api("/api/books/" + encodeURIComponent(b.id), { method: "DELETE" });
-          await loadBooks();
+          if (busy) return;
+          setBusy(true);
+          try {
+            await api("/api/books/" + encodeURIComponent(b.id), { method: "DELETE" });
+            await loadBooks();
+          } catch (e) {
+            setStatus("删除失败：" + (e && e.message ? e.message : e), "err");
+          } finally {
+            setBusy(false);
+          }
         };
         li.appendChild(del);
         booksEl.appendChild(li);
@@ -229,31 +258,22 @@
 
     async function uploadBytes(id, title, bytes) {
       const total = bytes.length;
-      const totalChunks = Math.max(1, Math.ceil(total / CHUNK));
-      setStatus("开始上传：" + id + "（" + formatBytes(total) + "，共 " + totalChunks + " 块）");
-      await yieldUI();
-
-      setStatus("计算校验… " + id);
+      setStatus("准备上传…");
       await yieldUI();
       const fileCrc = crc32(bytes);
 
-      setStatus("建立会话… begin");
-      await yieldUI();
       await api("/api/books/" + encodeURIComponent(id) + "/begin", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ size: total, crc32: hex8(fileCrc), title }),
       });
 
-      for (let offset = 0, chunkIdx = 0; offset < total; offset += CHUNK, chunkIdx++) {
+      for (let offset = 0; offset < total; offset += CHUNK) {
         const end = Math.min(offset + CHUNK, total);
         const slice = bytes.subarray(offset, end);
         const ccrc = crc32(slice);
-        const pct = Math.floor((end / total) * 100);
-        setStatus(
-          "上传中 " + pct + "% · " + end + "/" + total + " bytes · 第 " +
-          (chunkIdx + 1) + "/" + totalChunks + " 块"
-        );
+        const pct = Math.max(1, Math.floor((end / total) * 100));
+        setStatus("上传中 " + pct + "%");
         await yieldUI();
         await api(
           "/api/books/" + encodeURIComponent(id) + "/chunk?offset=" + offset + "&crc32=" + hex8(ccrc),
@@ -265,22 +285,17 @@
         );
       }
 
-      setStatus("提交中… commit");
+      setStatus("正在保存…");
       await yieldUI();
-      /* Commit CRC over LittleFS can exceed the default 20s chunk timeout. */
       await api("/api/books/" + encodeURIComponent(id) + "/commit", {
         method: "POST",
         timeoutMs: 60000,
       });
-      setStatus("上传成功：" + id + "（" + formatBytes(total) + "，" + totalChunks + " 块）");
-      /* Do not turn a shelf-refresh failure into 上传失败 after commit already succeeded. */
+      setStatus("上传成功：" + title, "ok");
       try {
         await loadBooks();
-      } catch (e) {
-        setStatus(
-          "上传成功：" + id + "（书单刷新失败：" +
-          (e && e.message ? e.message : e) + "）"
-        );
+      } catch (_) {
+        /* Commit already succeeded; shelf refresh is secondary. */
       }
     }
 
@@ -289,51 +304,65 @@
       return base + "-" + hex8((Date.now() & 0xffffffff) >>> 0).slice(0, 6);
     }
 
-    document.getElementById("form").addEventListener("submit", async (ev) => {
-      ev.preventDefault();
-      const file = fileInput.files && fileInput.files[0];
-      if (!file) return;
+    async function handleSelectedFile(file) {
+      if (!file || busy) return;
+      const ext = extOf(file.name);
+      if (ext && ext !== "txt" && ext !== "ebk") {
+        setStatus("请选择 .txt 或 .ebk 文件", "err");
+        fileInput.value = "";
+        return;
+      }
+
       setBusy(true);
       setStatus("开始上传");
       await yieldUI();
       try {
-        setStatus("读取文件… " + file.name);
+        setStatus("读取文件…");
         await yieldUI();
         const buf = new Uint8Array(await file.arrayBuffer());
+        const title = file.name.replace(/\.[^.]+$/, "") || "未命名";
         const id = makeId(file.name);
-        const title = file.name.replace(/\.[^.]+$/, "");
-        await uploadBytes(id, title, buf);
+        const looksEbk = isEbkMagic(buf);
+
+        let payload;
+        if (ext === "txt") {
+          setStatus("正在打包…");
+          await yieldUI();
+          const text = new TextDecoder("utf-8", { fatal: false }).decode(buf);
+          payload = packMinimalEbk(title, text);
+        } else if (ext === "ebk") {
+          if (!looksEbk) throw new Error("不是有效的 .ebk 文件");
+          payload = buf;
+        } else if (looksEbk) {
+          payload = buf;
+        } else {
+          setStatus("正在打包…");
+          await yieldUI();
+          const text = new TextDecoder("utf-8", { fatal: false }).decode(buf);
+          payload = packMinimalEbk(title, text);
+        }
+
+        await uploadBytes(id, title, payload);
       } catch (e) {
-        setStatus("上传失败：" + (e && e.message ? e.message : e), true);
+        setStatus("上传失败：" + (e && e.message ? e.message : e), "err");
       } finally {
         setBusy(false);
+        fileInput.value = "";
       }
-    });
+    }
 
-    document.getElementById("btnTxt").addEventListener("click", async () => {
+    fileInput.addEventListener("change", () => {
       const file = fileInput.files && fileInput.files[0];
-      if (!file) { setStatus("先选一个 .txt", true); return; }
-      setBusy(true);
-      setStatus("开始上传");
-      await yieldUI();
-      try {
-        setStatus("读取并打包 TXT… " + file.name);
-        await yieldUI();
-        const text = await file.text();
-        const title = file.name.replace(/\.[^.]+$/, "");
-        const ebk = packMinimalEbk(title, text);
-        const id = makeId(file.name);
-        await uploadBytes(id, title, ebk);
-      } catch (e) {
-        setStatus("上传失败：" + (e && e.message ? e.message : e), true);
-      } finally {
-        setBusy(false);
-      }
+      handleSelectedFile(file);
     });
 
-    document.getElementById("refresh").addEventListener("click", () => loadBooks().catch(e => setStatus(String(e), true)));
+    document.getElementById("refresh").addEventListener("click", () => {
+      loadBooks().catch((e) => setStatus(String(e && e.message ? e.message : e), "err"));
+    });
 
-    loadInfo().catch(e => { infoEl.textContent = "无法读取 /api/info：" + e; });
+    loadInfo().catch(() => {
+      infoEl.textContent = "无法读取设备信息，请确认已连接热点并打开本页。";
+    });
     loadBooks().catch(() => {});
   </script>
 </body>
