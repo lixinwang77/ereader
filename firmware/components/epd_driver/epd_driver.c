@@ -64,6 +64,8 @@ static epd_config_t s_cfg;
 static spi_device_handle_t s_spi;
 static bool s_spi_hw; /* false when candidate 13 bit-bangs MOSI/SCK */
 static bool s_ready;
+/* When set, A1 refresh skips the soft 14 s false-BUSY fallback (custom LUT). */
+static bool s_fast_lut_active;
 static epd_info_t s_info = {
     .name = "A1",
     .width = EPD_VISIBLE_W,
@@ -71,6 +73,45 @@ static epd_info_t s_info = {
     .frame_bytes = EPD_FRAME_BYTES,
     .variant = EPD_VARIANT_A1,
 };
+
+/*
+ * Short R20 LUTs for SE0398 A1 (Natsuki jd79665aa-driver encoding).
+ * Wire bytes: logical → permute+XOR (host/lut_codec.py). Table is 2048 B
+ * of 0xFF (logical zero / terminate) with sparse overrides below.
+ * Layout: 7 B header + H0..H5 at 7+88*H; H1=pixel00 black, H2=pixel01 white.
+ */
+typedef struct {
+    uint16_t off;
+    uint8_t val;
+} epd_lut_patch_t;
+
+#ifndef EPD_FAST_LUT_P3N3
+#define EPD_FAST_LUT_P3N3 0 /* 1 = use P3/N3 instead of P12/N24 */
+#endif
+
+#if EPD_FAST_LUT_P3N3
+/* P3/N3 ~25 ms @120 Hz — proof / ultra-fast; more ghosting. */
+static const epd_lut_patch_t k_lut_fast[] = {
+    {6, 0xEF}, {7, 0xEF}, {10, 0x6F}, {13, 0xEF},
+    {95, 0xEF}, {96, 0xFB}, {98, 0x6F}, {101, 0xEF},
+    {183, 0xEF}, {184, 0xDF}, {186, 0x6F}, {189, 0xEF},
+    {271, 0xEF}, {272, 0xDF}, {274, 0x6F}, {277, 0xEF},
+    {359, 0xEF}, {360, 0xFB}, {362, 0x6F}, {365, 0xEF},
+    {447, 0xEF}, {450, 0x6F}, {453, 0xEF},
+};
+static const char *const k_lut_fast_name = "P3N3";
+#else
+/* P12/N24 ~200 ms @120 Hz — default paging-oriented DU. */
+static const epd_lut_patch_t k_lut_fast[] = {
+    {6, 0xEF}, {7, 0xEF}, {10, 0xFC}, {13, 0xEF},
+    {95, 0xEF}, {96, 0xFB}, {98, 0xBD}, {101, 0xEF},
+    {183, 0xEF}, {184, 0xDF}, {186, 0xFC}, {189, 0xEF},
+    {271, 0xEF}, {272, 0xDF}, {274, 0xFC}, {277, 0xEF},
+    {359, 0xEF}, {360, 0xFB}, {362, 0xBD}, {365, 0xEF},
+    {447, 0xEF}, {450, 0xFC}, {453, 0xEF},
+};
+static const char *const k_lut_fast_name = "P12N24";
+#endif
 
 static int64_t now_ms(void)
 {
@@ -302,16 +343,22 @@ static int epd_busy_poll_low(uint32_t window_ms)
     return saw;
 }
 
-static void epd_set_window(int width, int ys, int ye)
+/* R83 partial-window register: xs..xe, ys..ye inclusive, PMODE=1. */
+static void epd_set_rect(int xs, int xe, int ys, int ye)
 {
     uint8_t d[9] = {
-        0x00, 0x00,
-        (uint8_t)(((width - 1) >> 8) & 0xFF), (uint8_t)((width - 1) & 0xFF),
+        (uint8_t)((xs >> 8) & 0xFF), (uint8_t)(xs & 0xFF),
+        (uint8_t)((xe >> 8) & 0xFF), (uint8_t)(xe & 0xFF),
         (uint8_t)((ys >> 8) & 0xFF), (uint8_t)(ys & 0xFF),
         (uint8_t)((ye >> 8) & 0xFF), (uint8_t)(ye & 0xFF),
         0x01,
     };
     epd_cmd(0x83, d, sizeof(d));
+}
+
+static void epd_set_window(int width, int ys, int ye)
+{
+    epd_set_rect(0, width - 1, ys, ye);
 }
 
 #define C1(c, a) do { uint8_t _d[1] = {(a)}; epd_cmd((c), _d, 1); } while (0)
@@ -419,9 +466,66 @@ static void epd_probe_cs_dc_rst_swaps(void)
 }
 #endif /* EPD_INIT_CANDIDATE == 12 */
 
-static esp_err_t panel_init_a1(void)
+/*
+ * Build a 2048 B R20 payload (FF base + sparse patches) and write it with a
+ * single CS envelope for the data phase — CS-per-byte would be needlessly slow.
+ */
+static esp_err_t epd_write_r20(const epd_lut_patch_t *patches, size_t npatches)
 {
-    ESP_LOGW(TAG, "=== INIT CANDIDATE %d ===", EPD_INIT_CANDIDATE);
+    static uint8_t lut[2048];
+    memset(lut, 0xFF, sizeof(lut));
+    for (size_t i = 0; i < npatches; i++) {
+        if (patches[i].off < sizeof(lut)) {
+            lut[patches[i].off] = patches[i].val;
+        }
+    }
+
+#if EPD_INIT_CANDIDATE == 8
+    const int dc_cmd = 1;
+    const int dc_data = 0;
+#else
+    const int dc_cmd = 0;
+    const int dc_data = 1;
+#endif
+    const uint8_t cmd = 0x20;
+    esp_err_t err;
+
+    gpio_set_level(s_cfg.dc, dc_cmd);
+    gpio_set_level(s_cfg.cs, 0);
+    cs_setup_delay();
+    err = spi_tx(&cmd, 1);
+    gpio_set_level(s_cfg.cs, 1);
+    cs_setup_delay();
+    if (err != ESP_OK) {
+        return err;
+    }
+
+    gpio_set_level(s_cfg.dc, dc_data);
+    gpio_set_level(s_cfg.cs, 0);
+    cs_setup_delay();
+    /* Chunk to stay under SPI max_transfer_sz (4096 bits worth is fine; 256 B). */
+    for (size_t off = 0; off < sizeof(lut) && err == ESP_OK; off += 256) {
+        size_t n = sizeof(lut) - off;
+        if (n > 256) {
+            n = 256;
+        }
+        err = spi_tx(lut + off, n);
+    }
+    gpio_set_level(s_cfg.cs, 1);
+    cs_setup_delay();
+#if (EPD_INIT_CANDIDATE == 9) || (EPD_INIT_CANDIDATE == 10)
+    gpio_set_level(s_cfg.dc, 1);
+#endif
+    ESP_LOGI(TAG, "R20 wrote 2048 B patches=%u err=%s",
+             (unsigned)npatches, esp_err_to_name(err));
+    return err;
+}
+
+/* fast_lut: PSR 4B F9 + PLL 07 + R01 6-byte (Natsuki short-waveform stack). */
+static esp_err_t panel_init_a1(bool fast_lut)
+{
+    ESP_LOGW(TAG, "=== INIT CANDIDATE %d fast_lut=%d ===",
+             EPD_INIT_CANDIDATE, (int)fast_lut);
 #if EPD_INIT_CANDIDATE == 12
     epd_probe_cs_dc_rst_swaps();
 #endif
@@ -438,15 +542,30 @@ static esp_err_t panel_init_a1(void)
         epd_cmd(0x01, pwr, sizeof(pwr));
     }
 #else
-    C1(0x01, 0x3F); /* community MoInk/FrameFilm/Natsuki */
+    if (fast_lut) {
+        /* Natsuki short-wave R01: Mode0/Mode1 rails for custom DU. */
+        uint8_t pwr[6] = {0x3F, 0x00, 0x14, 0x00, 0x50, 0x14};
+        epd_cmd(0x01, pwr, sizeof(pwr));
+    } else {
+        C1(0x01, 0x3F); /* community MoInk/FrameFilm/Natsuki OTP path */
+    }
 #endif
-    C2(0x00, 0x4B, 0x69);
+    if (fast_lut) {
+        /* Register LUT + VCMZ (docs/04-lut.md / 06-refresh-experiments.md). */
+        C2(0x00, 0x4B, 0xF9);
+    } else {
+        C2(0x00, 0x4B, 0x69);
+    }
     C4(0x05, 0x40, 0x1F, 0x1F, 0x2C);
     C4(0x08, 0x6F, 0x1F, 0x1F, 0x22);
     C4(0x06, 0x6F, 0x1F, 0x14, 0x14);
     C4(0x03, 0x00, 0x54, 0x00, 0x44);
     C2(0x60, 0x02, 0x00);
-    C1(0x30, 0x08); /* PLL dynamic */
+    if (fast_lut) {
+        C1(0x30, 0x07); /* PLL nominal 120 Hz for short custom LUT */
+    } else {
+        C1(0x30, 0x08); /* PLL dynamic (OTP) */
+    }
     C1(0x50, 0x3F);
 
 #if (EPD_INIT_CANDIDATE == 3) || (EPD_INIT_CANDIDATE == 6) || (EPD_INIT_CANDIDATE == 9)
@@ -513,13 +632,31 @@ static esp_err_t panel_init_a0(void)
 }
 
 /* Mirror row for 180° panel orientation (byte reverse + 2bit nibble reverse). */
-static void row_pack_mirrored(uint8_t *dst, const uint8_t *src)
+static void row_pack_mirrored_n(uint8_t *dst, const uint8_t *src, int nbytes)
 {
-    for (int i = 0; i < ROW_BYTES; i++) {
-        uint8_t s = src[ROW_BYTES - 1 - i];
+    for (int i = 0; i < nbytes; i++) {
+        uint8_t s = src[nbytes - 1 - i];
         dst[i] = (uint8_t)(((s & 0x03) << 6) | ((s & 0x0C) << 2) |
                            ((s & 0x30) >> 2) | ((s & 0xC0) >> 6));
     }
+}
+
+static void row_pack_mirrored(uint8_t *dst, const uint8_t *src)
+{
+    row_pack_mirrored_n(dst, src, ROW_BYTES);
+}
+
+/*
+ * Map a logical visible window to R83 panel coords under the same 180° /
+ * mirror convention used by write_frame_a1 (row flip + byte reverse).
+ */
+static void logical_window_to_panel(int x, int y, int w, int h,
+                                   int *xs, int *xe, int *ys, int *ye)
+{
+    *xs = EPD_VISIBLE_W - (x + w);
+    *xe = EPD_VISIBLE_W - 1 - x;
+    *ys = EPD_VISIBLE_H - (y + h);
+    *ye = EPD_VISIBLE_H - 1 - y;
 }
 
 static esp_err_t write_frame_a1(const uint8_t *buf)
@@ -587,8 +724,8 @@ static esp_err_t write_frame_a0(const uint8_t *buf)
 static esp_err_t epd_refresh(void)
 {
     uint8_t z = 0x00;
-    ESP_LOGI(TAG, "DISPLAY 0x12; BUSY=%d (GDR is COG pin P1.2, not MCU GPIO — cannot log directly)",
-             gpio_get_level(s_cfg.busy));
+    ESP_LOGI(TAG, "DISPLAY 0x12; BUSY=%d fast_lut=%d (GDR is COG pin P1.2, not MCU GPIO — cannot log directly)",
+             gpio_get_level(s_cfg.busy), (int)s_fast_lut_active);
     epd_cmd(0x12, &z, 1);
 
     if (s_cfg.variant == EPD_VARIANT_A1) {
@@ -601,15 +738,22 @@ static esp_err_t epd_refresh(void)
             ESP_LOGE(TAG, "A1 refresh BUSY timeout after %lld ms", (long long)elapsed);
             return err;
         }
-        /* Some A1 units release BUSY early (~tens of ms); wait out the real cycle. */
-        if (elapsed < A1_FALSE_BUSY_MS) {
+        /*
+         * OTP path: some A1 units release BUSY early (~tens of ms); wait out
+         * the real ~15 s cycle. Custom short LUT legitimately finishes in
+         * <250 ms — never apply the 14 s soft fallback there.
+         */
+        if (!s_fast_lut_active && elapsed < A1_FALSE_BUSY_MS) {
             ESP_LOGW(TAG, "A1 BUSY released after %lld ms (early_low=%d); polling %d ms more",
                      (long long)elapsed, early_low, A1_FALLBACK_WAIT_MS);
             int late_low = epd_busy_poll_low(A1_FALLBACK_WAIT_MS);
             ESP_LOGW(TAG, "A1 fallback poll: saw_active_low=%d cumulative_saw_low=%d BUSY=%d",
                      late_low, s_busy_saw_low, gpio_get_level(s_cfg.busy));
-        } else {
+        } else if (!s_fast_lut_active) {
             vTaskDelay(pdMS_TO_TICKS(500));
+        } else {
+            ESP_LOGI(TAG, "A1 fast LUT BUSY done in %lld ms early_low=%d",
+                     (long long)elapsed, early_low);
         }
         ESP_LOGI(TAG, "A1 refresh done; BUSY_ever_active_low=%d BUSY_now=%d",
                  s_busy_saw_low, gpio_get_level(s_cfg.busy));
@@ -739,9 +883,10 @@ esp_err_t epd_display_full(const uint8_t *frame)
 
     for (int attempt = 0; attempt < 3; attempt++) {
         s_busy_saw_low = 0;
+        s_fast_lut_active = false;
         ESP_LOGI(TAG, "display attempt %d/3 BUSY=%d", attempt + 1, gpio_get_level(s_cfg.busy));
 
-        esp_err_t err = (s_cfg.variant == EPD_VARIANT_A1) ? panel_init_a1() : panel_init_a0();
+        esp_err_t err = (s_cfg.variant == EPD_VARIANT_A1) ? panel_init_a1(false) : panel_init_a0();
         if (err != ESP_OK) {
             continue;
         }
@@ -771,5 +916,146 @@ esp_err_t epd_display_full(const uint8_t *frame)
         return ESP_OK;
     }
 
+    return ESP_ERR_TIMEOUT;
+}
+
+static esp_err_t write_partial_a1(int x, int y, int w, int h, const uint8_t *data)
+{
+    static uint8_t row[ROW_BYTES];
+    const int row_bytes = w / 4;
+    int xs, xe, ys, ye;
+    uint8_t z = 0x00;
+
+    logical_window_to_panel(x, y, w, h, &xs, &xe, &ys, &ye);
+
+    ESP_LOGI(TAG, "A1 partial PON; logical=%d,%d %dx%d panel=%d..%d,%d..%d BUSY=%d",
+             x, y, w, h, xs, xe, ys, ye, gpio_get_level(s_cfg.busy));
+    ESP_RETURN_ON_ERROR(epd_cmd_when_idle(0x04, &z, 0), TAG, "pon partial");
+    (void)epd_busy_poll_low(200);
+    ESP_RETURN_ON_ERROR(epd_wait_busy(BUSY_TIMEOUT_REFRESH_MS), TAG, "pwr partial");
+
+    epd_set_rect(xs, xe, ys, ye);
+    epd_cmd(0x10, NULL, 0);
+
+    gpio_set_level(s_cfg.dc, 1);
+    gpio_set_level(s_cfg.cs, 0);
+    esp_err_t err = ESP_OK;
+    for (int j = 0; j < h && err == ESP_OK; j++) {
+        /* Logical top of window → panel bottom of window (180°). */
+        const uint8_t *src = data + (size_t)(h - 1 - j) * (size_t)row_bytes;
+        row_pack_mirrored_n(row, src, row_bytes);
+        err = spi_tx(row, (size_t)row_bytes);
+    }
+    gpio_set_level(s_cfg.cs, 1);
+    return err;
+}
+
+esp_err_t epd_display_partial(int x, int y, int w, int h, const uint8_t *data)
+{
+    if (!s_ready || !data) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (s_cfg.variant != EPD_VARIANT_A1) {
+        return ESP_ERR_NOT_SUPPORTED;
+    }
+    if (w <= 0 || h <= 0 || (w & 3) != 0) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (x < 0 || y < 0 || x > EPD_VISIBLE_W - w || y > EPD_VISIBLE_H - h) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    int xs, xe, ys, ye;
+    logical_window_to_panel(x, y, w, h, &xs, &xe, &ys, &ye);
+
+    for (int attempt = 0; attempt < 3; attempt++) {
+        s_busy_saw_low = 0;
+        ESP_LOGI(TAG, "partial attempt %d/3 win=%d,%d %dx%d BUSY=%d",
+                 attempt + 1, x, y, w, h, gpio_get_level(s_cfg.busy));
+
+        s_fast_lut_active = false;
+        esp_err_t err = panel_init_a1(false);
+        if (err != ESP_OK) {
+            continue;
+        }
+
+        int64_t t0 = now_ms();
+        err = write_partial_a1(x, y, w, h, data);
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "partial write: %s", esp_err_to_name(err));
+            continue;
+        }
+        ESP_LOGI(TAG, "partial written in %lld ms", (long long)(now_ms() - t0));
+
+        /* Re-arm the same window for DRF (OTP waveform; PMODE already 1). */
+        epd_set_rect(xs, xe, ys, ye);
+
+        t0 = now_ms();
+        err = epd_refresh();
+        if (err != ESP_OK) {
+            continue;
+        }
+        ESP_LOGI(TAG, "panel refresh phase %lld ms", (long long)(now_ms() - t0));
+
+        (void)epd_power_off();
+        return ESP_OK;
+    }
+
+    return ESP_ERR_TIMEOUT;
+}
+
+esp_err_t epd_display_fast(const uint8_t *frame)
+{
+    if (!s_ready || !frame) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (s_cfg.variant != EPD_VARIANT_A1) {
+        return ESP_ERR_NOT_SUPPORTED;
+    }
+
+    const epd_lut_patch_t *patches = k_lut_fast;
+    const size_t npatches = sizeof(k_lut_fast) / sizeof(k_lut_fast[0]);
+
+    for (int attempt = 0; attempt < 3; attempt++) {
+        s_busy_saw_low = 0;
+        s_fast_lut_active = true;
+        ESP_LOGI(TAG, "fast display attempt %d/3 lut=%s BUSY=%d",
+                 attempt + 1, k_lut_fast_name, gpio_get_level(s_cfg.busy));
+
+        esp_err_t err = panel_init_a1(true);
+        if (err != ESP_OK) {
+            continue;
+        }
+
+        int64_t t0 = now_ms();
+        err = epd_write_r20(patches, npatches);
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "R20: %s", esp_err_to_name(err));
+            continue;
+        }
+        ESP_LOGI(TAG, "R20 loaded in %lld ms", (long long)(now_ms() - t0));
+
+        t0 = now_ms();
+        err = write_frame_a1(frame);
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "fast frame write: %s", esp_err_to_name(err));
+            continue;
+        }
+        ESP_LOGI(TAG, "fast frame written in %lld ms", (long long)(now_ms() - t0));
+
+        epd_set_window(EPD_VISIBLE_W, 0, EPD_A1_GATES - 1);
+
+        t0 = now_ms();
+        err = epd_refresh();
+        if (err != ESP_OK) {
+            continue;
+        }
+        ESP_LOGI(TAG, "panel refresh phase %lld ms", (long long)(now_ms() - t0));
+
+        (void)epd_power_off();
+        return ESP_OK;
+    }
+
+    s_fast_lut_active = false;
     return ESP_ERR_TIMEOUT;
 }

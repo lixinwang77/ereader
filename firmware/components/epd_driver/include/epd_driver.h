@@ -70,6 +70,37 @@ int epd_busy_level(void);
  */
 esp_err_t epd_display_full(const uint8_t *frame);
 
+/**
+ * Windowed (partial) refresh via R83 PMODE — for page/UI region updates.
+ *
+ * `x,y,w,h` are visible-glass coordinates (origin top-left of the logical
+ * buffer). `w` must be a multiple of 4 (2bpp byte boundary). `data` is a
+ * tightly packed `w*h/4` byte buffer (same colour codes as full); row stride
+ * is `w/4`, not the full-frame stride.
+ *
+ * Flow mirrors full refresh (init → PON → R83+DTM → R83+DRF → POF) but only
+ * transfers the window. OTP waveform still drives DRF, so BUSY time stays
+ * near full-refresh scale until a short custom LUT is loaded.
+ *
+ * Returns ESP_ERR_INVALID_ARG for a bad window, ESP_ERR_NOT_SUPPORTED on A0,
+ * ESP_ERR_TIMEOUT on BUSY stuck.
+ */
+esp_err_t epd_display_partial(int x, int y, int w, int h, const uint8_t *data);
+
+/**
+ * Full-screen fast refresh via a short custom R20 LUT (register waveform).
+ *
+ * Same frame format as epd_display_full(). Uses PSR register-LUT select
+ * (4B F9), PLL 120 Hz, and a Natsuki-style P12/N24 direct-update table
+ * (black→L01×12, white/yellow→L10×24). Expected DRF is hundreds of ms,
+ * not OTP's ~15 s — quality/ghosting trade off vs OTP four-colour.
+ *
+ * Does not program MTP. After this call the COG's runtime LUT may still
+ * be the custom table until the next hard reset + OTP init (see Natsuki
+ * docs/06-refresh-experiments.md).
+ */
+esp_err_t epd_display_fast(const uint8_t *frame);
+
 #ifdef __cplusplus
 }
 #endif
