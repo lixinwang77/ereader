@@ -39,7 +39,10 @@ static const char *TAG = "ui";
 
 #define READ_MARGIN_X 24
 #define READ_TOP      28
-#define UI_CHAPTERS_MAX 512
+/* Long web novels often have 1000–3000+ chapters. 10000 × sizeof(ui_chapter_t) ≈ 520 KB,
+ * allocated from PSRAM (see alloc_chapters). Keep in sync with web CHAPTERS_MAX and
+ * TRANSFER_META_CHAPTERS_MAX in transfer.c. */
+#define UI_CHAPTERS_MAX 10000
 #define UI_MENU_ROWS  6
 #define UI_LIST_ROWS  10
 
@@ -309,7 +312,9 @@ static esp_err_t alloc_chapters(ui_state_t *ui, size_t n)
 
 static esp_err_t load_toc_from_ebk(ui_state_t *ui, FILE *f, const ebk_info_t *info)
 {
-    if (info->chapter_cnt == 0 || info->chapter_cnt > UI_CHAPTERS_MAX) {
+    /* More than UI_CHAPTERS_MAX: keep the first UI_CHAPTERS_MAX (alloc_chapters clamps)
+     * instead of rejecting the whole TOC and falling back to the heuristic scan. */
+    if (info->chapter_cnt == 0) {
         return ESP_ERR_INVALID_SIZE;
     }
     ESP_RETURN_ON_ERROR(alloc_chapters(ui, info->chapter_cnt), TAG, "chapters");

@@ -357,6 +357,9 @@
     const CHUNK = 48 * 1024;
     const LONG_NOVEL_BYTES = 1.2 * 1024 * 1024;
     const AUTO_SPLIT = 5000;
+    /* Long web novels run to thousands of chapters. Keep in sync with UI_CHAPTERS_MAX (ui.c)
+       and TRANSFER_META_CHAPTERS_MAX (transfer.c). */
+    const CHAPTERS_MAX = 10000;
     const CHAPTER_RE = /(?:^|\n)[ \t\u3000]*(第[零〇一二三四五六七八九十百千万两0-9０-９]+[章节回部卷集]|Chapter\s+\d+|CHAPTER\s+\d+)[^\n]{0,40}/g;
 
     const shelfStatusEl = document.getElementById("shelfStatus");
@@ -487,7 +490,7 @@
         const titles = [];
         const offsets = [];
         let p = tocOffset;
-        const max = Math.min(chapterCnt, 500);
+        const max = Math.min(chapterCnt, CHAPTERS_MAX);
         for (let i = 0; i < max; i++) {
           if (p + 6 > buf.length) break;
           const pos = u32le(buf, p); p += 4;
@@ -615,7 +618,7 @@
         if (offsets.length && start <= offsets[offsets.length - 1]) continue;
         offsets.push(start);
         titles.push(title);
-        if (titles.length >= 500) break;
+        if (titles.length >= CHAPTERS_MAX) break;
       }
       return { titles, offsets };
     }
@@ -636,7 +639,7 @@
         /* never split a UTF-16 surrogate pair (byte offsets would drift) */
         if (i < text.length && /[\uDC00-\uDFFF]/.test(text[i])) i++;
         n++;
-        if (n > 500) break;
+        if (n > CHAPTERS_MAX) break;
       }
       return { titles, offsets };
     }
@@ -686,7 +689,9 @@
         try { json = JSON.parse(text); } catch (_) {}
         if (!res.ok) {
           const detail = (json && (json.error || json.message)) || text || res.statusText;
-          throw new Error(detail);
+          const err = new Error(detail);
+          err.status = res.status;
+          throw err;
         }
         return json;
       } catch (e) {
@@ -1070,11 +1075,27 @@
       return '<div class="wait">…</div>';
     }
 
+    /** Device error codes → wording a reader understands. */
+    const ERROR_TEXT = {
+      insufficient_space: "阅读器空间不足，请先删掉几本书",
+      file_crc_mismatch: "传输出错，请点“继续上传”重试",
+      chunk_crc_mismatch: "传输出错，请点“继续上传”重试",
+      size_mismatch: "传输不完整，请点“继续上传”重试",
+      not_ebk: "文件格式不对",
+      busy: "阅读器正忙，请稍后重试",
+    };
+    function friendlyError(msg) {
+      if (!msg) return "请重试";
+      if (ERROR_TEXT[msg]) return ERROR_TEXT[msg];
+      if (/Failed to fetch|NetworkError|Load failed/i.test(msg)) return "连接断开了，请确认手机还连着阅读器热点";
+      return msg;
+    }
+
     function jobMeta(job) {
       if (job.state === "done") {
         return "已上传 · " + formatSize(job.bytes) + " · 校验通过";
       }
-      if (job.state === "error") return "上传失败 · " + (job.error || "请重试");
+      if (job.state === "error") return "上传失败 · " + friendlyError(job.error);
       if (job.state === "cancelled") return "已取消";
       if (job.state === "uploading") {
         const sent = job.sent || 0;
@@ -1224,7 +1245,7 @@
         }));
         textLen = (metaNew && metaNew.textLen) || job.payload.length;
         try {
-          const m2 = await api("/api/books/" + encodeURIComponent(job.id) + "/meta");
+          const m2 = await api("/api/books/" + encodeURIComponent(job.id) + "/meta", { timeoutMs: 60000 });
           if (m2 && m2.text_len) textLen = m2.text_len;
           if (m2 && m2.chapters && m2.chapters.length) newChapters = m2.chapters;
         } catch (_) {}
@@ -1260,7 +1281,7 @@
           if (job.replaceId && job.anchor === undefined) {
             try {
               const meta = await withRetry(() =>
-                api("/api/books/" + encodeURIComponent(job.replaceId) + "/meta"));
+                api("/api/books/" + encodeURIComponent(job.replaceId) + "/meta", { timeoutMs: 60000 }));
               job.anchor = progressAnchorFromMeta(meta);
             } catch (e) {
               if (e && e.message === "__cancelled__") throw e;

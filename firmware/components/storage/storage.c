@@ -592,7 +592,13 @@ esp_err_t storage_upload_begin(const char *id, size_t total_size, uint32_t crc32
 
     storage_status_t st;
     storage_get_status(&st);
-    if (st.free_bytes > 0 && total_size + 4096 > st.free_bytes) {
+    /*
+     * total_bytes > 0 means the filesystem reported its size, so free_bytes is real —
+     * including 0 when the card/partition is full. (The old `free_bytes > 0` guard
+     * skipped the check exactly when storage was full.) If the size is unknown,
+     * let the upload proceed and fail at write time.
+     */
+    if (st.total_bytes > 0 && total_size + 4096 > st.free_bytes) {
         return ESP_ERR_NO_MEM; /* mapped to insufficient_space by API */
     }
 

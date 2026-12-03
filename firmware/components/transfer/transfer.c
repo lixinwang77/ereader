@@ -608,7 +608,18 @@ static esp_err_t handle_books_list(httpd_req_t *req)
     return send_json(req, 200, arr);
 }
 
-/** EBK1 TOC + progress for replace remapping (chapter# + % within chapter). */
+/* Upper bound on TOC entries served by /meta (matches UI_CHAPTERS_MAX and web CHAPTERS_MAX). */
+#define TRANSFER_META_CHAPTERS_MAX 10000
+
+/**
+ * EBK1 TOC offsets + progress for replace remapping (chapter# + % within chapter).
+ *
+ * Streams the chapter list instead of building it with cJSON: a long web novel can
+ * have thousands of chapters, and one cJSON node per entry would need hundreds of KB
+ * of heap. Titles are omitted — the page only needs offsets to remap progress.
+ * Shape: {"id","title","size","text_len","progress_offset","chapter_count",
+ *         "chapters":[{"offset":N},...]}
+ */
 static esp_err_t handle_book_meta(httpd_req_t *req, const char *id)
 {
     char path[160];
@@ -659,43 +670,9 @@ static esp_err_t handle_book_meta(httpd_req_t *req, const char *id)
     }
     (void)text_crc;
     (void)text_offset;
-    cJSON *chaps = cJSON_CreateArray();
-    if (!chaps) {
-        fclose(f);
-        return send_err(req, 500, "no_mem", NULL);
+    if (chapter_cnt > TRANSFER_META_CHAPTERS_MAX) {
+        chapter_cnt = TRANSFER_META_CHAPTERS_MAX;
     }
-    if (chapter_cnt > 500) {
-        chapter_cnt = 500;
-    }
-    if (fseek(f, (long)toc_offset, SEEK_SET) == 0) {
-        for (uint32_t i = 0; i < chapter_cnt; i++) {
-            uint32_t pos = 0;
-            uint16_t tlen = 0;
-            if (fread(&pos, 4, 1, f) != 1 || fread(&tlen, 2, 1, f) != 1) {
-                break;
-            }
-            char ctitle[96];
-            memset(ctitle, 0, sizeof(ctitle));
-            size_t n = tlen;
-            if (n >= sizeof(ctitle)) {
-                n = sizeof(ctitle) - 1;
-            }
-            if (n && fread(ctitle, 1, n, f) != n) {
-                break;
-            }
-            if (tlen > n) {
-                fseek(f, (long)(tlen - n), SEEK_CUR);
-            }
-            cJSON *c = cJSON_CreateObject();
-            if (!c) {
-                continue;
-            }
-            cJSON_AddStringToObject(c, "title", ctitle);
-            cJSON_AddNumberToObject(c, "offset", (double)pos);
-            cJSON_AddItemToArray(chaps, c);
-        }
-    }
-    fclose(f);
 
     uint32_t prog = 0;
     (void)storage_load_progress(id, &prog);
@@ -705,9 +682,10 @@ static esp_err_t handle_book_meta(httpd_req_t *req, const char *id)
         size = (size_t)st.st_size;
     }
 
+    /* Scalar head via cJSON (handles title escaping); chapters streamed after it. */
     cJSON *o = cJSON_CreateObject();
     if (!o) {
-        cJSON_Delete(chaps);
+        fclose(f);
         return send_err(req, 500, "no_mem", NULL);
     }
     cJSON_AddStringToObject(o, "id", id);
@@ -715,8 +693,67 @@ static esp_err_t handle_book_meta(httpd_req_t *req, const char *id)
     cJSON_AddNumberToObject(o, "size", (double)size);
     cJSON_AddNumberToObject(o, "text_len", (double)text_len);
     cJSON_AddNumberToObject(o, "progress_offset", (double)prog);
-    cJSON_AddItemToObject(o, "chapters", chaps);
-    return send_json(req, 200, o);
+    char *head = cJSON_PrintUnformatted(o);
+    cJSON_Delete(o);
+    if (!head) {
+        fclose(f);
+        return send_err(req, 500, "no_mem", NULL);
+    }
+    size_t head_len = strlen(head);
+    if (head_len > 0 && head[head_len - 1] == '}') {
+        head[--head_len] = '\0'; /* reopen the object to append chapters */
+    }
+
+    httpd_resp_set_type(req, "application/json; charset=utf-8");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    esp_err_t err = httpd_resp_send_chunk(req, head, (ssize_t)head_len);
+    free(head);
+
+    /* Read TOC entries; count only those actually readable so chapter_count stays honest. */
+    char buf[512];
+    size_t used = 0;
+    uint32_t sent = 0;
+    if (err == ESP_OK) {
+        used = (size_t)snprintf(buf, sizeof(buf), ",\"chapters\":[");
+    }
+    if (err == ESP_OK && fseek(f, (long)toc_offset, SEEK_SET) == 0) {
+        for (uint32_t i = 0; i < chapter_cnt; i++) {
+            uint32_t pos = 0;
+            uint16_t tlen = 0;
+            if (fread(&pos, 4, 1, f) != 1 || fread(&tlen, 2, 1, f) != 1) {
+                break;
+            }
+            if (tlen && fseek(f, (long)tlen, SEEK_CUR) != 0) {
+                break;
+            }
+            if (used + 32 > sizeof(buf)) {
+                err = httpd_resp_send_chunk(req, buf, (ssize_t)used);
+                used = 0;
+                if (err != ESP_OK) {
+                    break;
+                }
+            }
+            used += (size_t)snprintf(buf + used, sizeof(buf) - used, "%s{\"offset\":%lu}",
+                                     sent ? "," : "", (unsigned long)pos);
+            sent++;
+        }
+    }
+    fclose(f);
+    if (err == ESP_OK && used + 40 > sizeof(buf)) {
+        err = httpd_resp_send_chunk(req, buf, (ssize_t)used);
+        used = 0;
+    }
+    if (err == ESP_OK) {
+        used += (size_t)snprintf(buf + used, sizeof(buf) - used, "],\"chapter_count\":%lu}",
+                                 (unsigned long)sent);
+        err = httpd_resp_send_chunk(req, buf, (ssize_t)used);
+    }
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "meta stream aborted id=%s after %lu chapters", id, (unsigned long)sent);
+        httpd_resp_send_chunk(req, NULL, 0);
+        return ESP_FAIL;
+    }
+    return httpd_resp_send_chunk(req, NULL, 0);
 }
 
 static esp_err_t handle_book_progress(httpd_req_t *req, const char *id)
