@@ -11,6 +11,10 @@ extern "C" {
 #define TRANSFER_PROTOCOL_VERSION 1
 #define TRANSFER_FIRMWARE_VERSION "0.6.0-m6"
 
+/** Debug SoftAP identity (fixed SSID / AP IP for lab bring-up). */
+#define TRANSFER_AP_SSID "EReader-DBG"
+#define TRANSFER_AP_IP   "192.168.7.1"
+
 typedef struct {
     char ssid[32];
     char password[17];
@@ -25,7 +29,7 @@ typedef struct {
 } transfer_config_t;
 
 /**
- * SoftAP EReader-XXXX + HTTP at http://192.168.4.1/
+ * SoftAP TRANSFER_AP_SSID + HTTP at http://TRANSFER_AP_IP/
  * Serves LittleFS static page and docs §6 /api/* routes.
  */
 esp_err_t transfer_start(const transfer_config_t *cfg);

@@ -25,4 +25,4 @@ docs/       项目文档与实测记录
 
 固件目标环境为 **Ubuntu + ESP-IDF**。详见 [`firmware/README.md`](firmware/README.md)。
 
-当前软件主线：**M6 SoftAP 传书**（`EReader-XXXX` → `http://192.168.4.1/`，LittleFS 静态页 + `/api/*`）；面板驱动（CS-per-byte init）已在 `main`。
+当前软件主线：**M6 SoftAP 传书**（`EReader-DBG` → `http://192.168.7.1/`，LittleFS 静态页 + `/api/*`）；面板驱动（CS-per-byte init）已在 `main`。

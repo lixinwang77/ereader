@@ -1,5 +1,5 @@
 /*
- * M6 SoftAP transfer bring-up: EReader-XXXX + http://192.168.4.1/
+ * M6 SoftAP transfer bring-up: EReader-DBG + http://192.168.7.1/
  * Panel shows SSID / password / URL; refresh again after a successful commit.
  */
 #include <stdio.h>
@@ -24,7 +24,7 @@ static void on_committed(const char *book_id, const char *title, size_t bytes, v
     char l1[40], l2[40], l3[40];
     snprintf(l1, sizeof(l1), "OK %s", book_id);
     snprintf(l2, sizeof(l2), "%u bytes", (unsigned)bytes);
-    snprintf(l3, sizeof(l3), "http://192.168.4.1");
+    snprintf(l3, sizeof(l3), "http://%s", TRANSFER_AP_IP);
     /* Full refresh is slow — only after commit, not per chunk. */
     (void)panel_status_show(l1, l2, l3);
 }
@@ -62,11 +62,13 @@ void app_main(void)
              ap.ssid, ap.password, ap.ip);
 
     char line2[40];
+    char line3[40];
     snprintf(line2, sizeof(line2), "PWD %s", ap.password);
-    (void)panel_status_show(ap.ssid, line2, "http://192.168.4.1");
+    snprintf(line3, sizeof(line3), "http://%s", TRANSFER_AP_IP);
+    (void)panel_status_show(ap.ssid, line2, line3);
 
     while (1) {
-        ESP_LOGI(TAG, "transfer idle SSID=%s URL=http://192.168.4.1/", ap.ssid);
+        ESP_LOGI(TAG, "transfer idle SSID=%s URL=http://%s/", ap.ssid, TRANSFER_AP_IP);
         vTaskDelay(pdMS_TO_TICKS(30000));
     }
 }

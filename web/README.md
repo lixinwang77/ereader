@@ -2,7 +2,7 @@
 
 Canonical source for the device-hosted transfer UI (docs §8).
 
-- **Served at:** `http://192.168.4.1/` over device SoftAP (`EReader-XXXX`)
+- **Served at:** `http://192.168.7.1/` over device SoftAP (`EReader-DBG`)
 - **Deploy:** copied/seeded into LittleFS partition `web` (V1 also embeds `index.html` in firmware as seed)
 - **No Flutter / native app**
 - **Offline only:** no CDN

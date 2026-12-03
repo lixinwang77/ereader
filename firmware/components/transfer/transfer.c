@@ -1,6 +1,6 @@
 /*
  * SoftAP transfer — docs §6 M6 device side.
- * SSID EReader-XXXX, http://192.168.4.1/, LittleFS static page + /api/*.
+ * SSID EReader-DBG, http://192.168.7.1/, LittleFS static page + /api/*.
  */
 #include "transfer.h"
 
@@ -16,12 +16,12 @@
 #include "esp_event.h"
 #include "esp_http_server.h"
 #include "esp_log.h"
-#include "esp_mac.h"
 #include "esp_netif.h"
 #include "esp_random.h"
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
+#include "lwip/ip4_addr.h"
 #include "nvs.h"
 #include "storage.h"
 
@@ -72,11 +72,20 @@ static esp_err_t load_or_create_password(char *out, size_t out_len)
     return err;
 }
 
-static void build_ssid(char *out, size_t out_len)
+static esp_err_t softap_set_ip(esp_netif_t *ap_netif)
 {
-    uint8_t mac[6] = {0};
-    esp_read_mac(mac, ESP_MAC_WIFI_SOFTAP);
-    snprintf(out, out_len, "EReader-%02X%02X", mac[4], mac[5]);
+    ESP_RETURN_ON_ERROR(esp_netif_dhcps_stop(ap_netif), TAG, "dhcps stop");
+
+    esp_netif_ip_info_t ip_info;
+    memset(&ip_info, 0, sizeof(ip_info));
+    IP4_ADDR(&ip_info.ip, 192, 168, 7, 1);
+    IP4_ADDR(&ip_info.gw, 192, 168, 7, 1);
+    IP4_ADDR(&ip_info.netmask, 255, 255, 255, 0);
+    ESP_RETURN_ON_ERROR(esp_netif_set_ip_info(ap_netif, &ip_info), TAG, "set ip");
+
+    /* DHCP pool stays on 192.168.7.0/24 after IP change (IDF refreshes from netif). */
+    ESP_RETURN_ON_ERROR(esp_netif_dhcps_start(ap_netif), TAG, "dhcps start");
+    return ESP_OK;
 }
 
 static esp_err_t wifi_softap_start(void)
@@ -86,14 +95,18 @@ static esp_err_t wifi_softap_start(void)
     if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
         return err;
     }
-    esp_netif_create_default_wifi_ap();
+    esp_netif_t *ap_netif = esp_netif_create_default_wifi_ap();
+    if (!ap_netif) {
+        return ESP_FAIL;
+    }
 
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
     ESP_RETURN_ON_ERROR(esp_wifi_init(&cfg), TAG, "wifi init");
     ESP_RETURN_ON_ERROR(esp_wifi_set_storage(WIFI_STORAGE_RAM), TAG, "wifi storage");
     ESP_RETURN_ON_ERROR(esp_wifi_set_mode(WIFI_MODE_AP), TAG, "wifi mode");
 
-    build_ssid(s_ssid, sizeof(s_ssid));
+    strncpy(s_ssid, TRANSFER_AP_SSID, sizeof(s_ssid) - 1);
+    s_ssid[sizeof(s_ssid) - 1] = '\0';
     ESP_RETURN_ON_ERROR(load_or_create_password(s_password, sizeof(s_password)), TAG, "password");
 
     wifi_config_t ap = {0};
@@ -107,8 +120,9 @@ static esp_err_t wifi_softap_start(void)
 
     ESP_RETURN_ON_ERROR(esp_wifi_set_config(WIFI_IF_AP, &ap), TAG, "ap config");
     ESP_RETURN_ON_ERROR(esp_wifi_start(), TAG, "wifi start");
+    ESP_RETURN_ON_ERROR(softap_set_ip(ap_netif), TAG, "ap ip 192.168.7.1");
     s_wifi_ready = true;
-    ESP_LOGI(TAG, "SoftAP SSID=%s password=%s URL=http://192.168.4.1/", s_ssid, s_password);
+    ESP_LOGI(TAG, "SoftAP SSID=%s password=%s URL=http://%s/", s_ssid, s_password, TRANSFER_AP_IP);
     return ESP_OK;
 }
 
@@ -361,7 +375,7 @@ static esp_err_t handle_info(httpd_req_t *req)
     cJSON_AddStringToObject(o, "firmware_version", TRANSFER_FIRMWARE_VERSION);
     cJSON_AddStringToObject(o, "device", "ereader");
     cJSON_AddStringToObject(o, "ssid", s_ssid);
-    cJSON_AddStringToObject(o, "ip", "192.168.4.1");
+    cJSON_AddStringToObject(o, "ip", TRANSFER_AP_IP);
     cJSON_AddStringToObject(o, "storage", st.backend);
     cJSON_AddBoolToObject(o, "sd_mounted", st.sd_mounted);
     cJSON_AddNumberToObject(o, "free_bytes", (double)st.free_bytes);
@@ -679,6 +693,6 @@ esp_err_t transfer_get_ap_info(transfer_ap_info_t *out)
     memset(out, 0, sizeof(*out));
     strncpy(out->ssid, s_ssid, sizeof(out->ssid) - 1);
     strncpy(out->password, s_password, sizeof(out->password) - 1);
-    strncpy(out->ip, "192.168.4.1", sizeof(out->ip) - 1);
+    strncpy(out->ip, TRANSFER_AP_IP, sizeof(out->ip) - 1);
     return ESP_OK;
 }
