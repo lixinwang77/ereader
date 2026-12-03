@@ -48,6 +48,15 @@ void gfx_clear(gfx_t *g, uint8_t color)
     memset(g->buf, b, GFX_FRAME_BYTES);
 }
 
+esp_err_t gfx_blit_frame(gfx_t *g, const uint8_t *src, size_t len)
+{
+    if (!g || !g->buf || !src || len != GFX_FRAME_BYTES) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    memcpy(g->buf, src, GFX_FRAME_BYTES);
+    return ESP_OK;
+}
+
 void gfx_set_pixel(gfx_t *g, int x, int y, uint8_t color)
 {
     if (!g || !g->buf || x < 0 || y < 0 || x >= g->w || y >= g->h) {
