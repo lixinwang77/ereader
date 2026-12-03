@@ -87,6 +87,20 @@ esp_err_t epd_display_full(const uint8_t *frame);
  */
 esp_err_t epd_display_partial(int x, int y, int w, int h, const uint8_t *data);
 
+/**
+ * Full-screen fast refresh via a short custom R20 LUT (register waveform).
+ *
+ * Same frame format as epd_display_full(). Uses PSR register-LUT select
+ * (4B F9), PLL 120 Hz, and a Natsuki-style P12/N24 direct-update table
+ * (black→L01×12, white/yellow→L10×24). Expected DRF is hundreds of ms,
+ * not OTP's ~15 s — quality/ghosting trade off vs OTP four-colour.
+ *
+ * Does not program MTP. After this call the COG's runtime LUT may still
+ * be the custom table until the next hard reset + OTP init (see Natsuki
+ * docs/06-refresh-experiments.md).
+ */
+esp_err_t epd_display_fast(const uint8_t *frame);
+
 #ifdef __cplusplus
 }
 #endif
