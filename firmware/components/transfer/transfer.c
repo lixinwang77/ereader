@@ -33,6 +33,11 @@ extern const char index_html_end[] asm("_binary_index_html_end");
 static httpd_handle_t s_httpd;
 static transfer_config_t s_cfg;
 static bool s_wifi_ready;
+/* Per SoftAP session: create in wifi_softap_start(), destroy in transfer_stop()
+ * *before* esp_wifi_deinit(). Destroying after deinit leaves if_driver/handlers
+ * inconsistent so the next "传书" entry in the same boot fails. */
+static esp_netif_t *s_ap_netif;
+static bool s_wifi_inited;
 static char s_ssid[32];
 static char s_password[17];
 static SemaphoreHandle_t s_lock;
@@ -146,18 +151,32 @@ static esp_err_t softap_set_ip(esp_netif_t *ap_netif)
 
 static esp_err_t wifi_softap_start(void)
 {
-    ESP_RETURN_ON_ERROR(esp_netif_init(), TAG, "netif");
-    esp_err_t err = esp_event_loop_create_default();
+    esp_err_t err = esp_netif_init();
     if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
+        ESP_LOGE(TAG, "esp_netif_init: %s", esp_err_to_name(err));
         return err;
     }
-    esp_netif_t *ap_netif = esp_netif_create_default_wifi_ap();
+    err = esp_event_loop_create_default();
+    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
+        ESP_LOGE(TAG, "esp_event_loop_create_default: %s", esp_err_to_name(err));
+        return err;
+    }
+    if (!s_ap_netif) {
+        s_ap_netif = esp_netif_create_default_wifi_ap();
+    }
+    esp_netif_t *ap_netif = s_ap_netif;
     if (!ap_netif) {
+        ESP_LOGE(TAG, "esp_netif_create_default_wifi_ap failed");
         return ESP_FAIL;
     }
 
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
-    ESP_RETURN_ON_ERROR(esp_wifi_init(&cfg), TAG, "wifi init");
+    err = esp_wifi_init(&cfg);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "esp_wifi_init: %s", esp_err_to_name(err));
+        return err;
+    }
+    s_wifi_inited = true;
     ESP_RETURN_ON_ERROR(esp_wifi_set_storage(WIFI_STORAGE_RAM), TAG, "wifi storage");
     ESP_RETURN_ON_ERROR(esp_wifi_set_mode(WIFI_MODE_AP), TAG, "wifi mode");
 
@@ -187,8 +206,16 @@ static esp_err_t wifi_softap_start(void)
         s_wifi_events_registered = true;
     }
 
-    ESP_RETURN_ON_ERROR(esp_wifi_start(), TAG, "wifi start");
-    ESP_RETURN_ON_ERROR(softap_set_ip(ap_netif), TAG, "ap ip 192.168.7.1");
+    err = esp_wifi_start();
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "esp_wifi_start: %s", esp_err_to_name(err));
+        return err;
+    }
+    err = softap_set_ip(ap_netif);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "softap_set_ip: %s", esp_err_to_name(err));
+        return err;
+    }
     s_wifi_ready = true;
     s_sta_count = 0;
     transfer_touch_activity();
@@ -1015,9 +1042,15 @@ esp_err_t transfer_start(const transfer_config_t *cfg)
         ESP_LOGW(TAG, "index.html seed failed (%s); embed fallback enabled for GET /",
                  esp_err_to_name(seed_err));
     }
-    ESP_RETURN_ON_ERROR(wifi_softap_start(), TAG, "softap");
+    esp_err_t err = wifi_softap_start();
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "softap start failed: %s", esp_err_to_name(err));
+        transfer_stop(); /* unwind half-started Wi-Fi so the next attempt can succeed */
+        return err;
+    }
     if (!start_httpd()) {
         ESP_LOGE(TAG, "httpd_start failed");
+        transfer_stop();
         return ESP_FAIL;
     }
     ESP_LOGI(TAG, "transfer_start OK SoftAP+HTTP ready");
@@ -1026,15 +1059,32 @@ esp_err_t transfer_start(const transfer_config_t *cfg)
 
 esp_err_t transfer_stop(void)
 {
+    ESP_LOGI(TAG, "transfer_stop wifi_inited=%d netif=%p", (int)s_wifi_inited,
+             (void *)s_ap_netif);
     if (s_httpd) {
         httpd_stop(s_httpd);
         s_httpd = NULL;
     }
-    if (s_wifi_ready) {
-        esp_wifi_stop();
-        esp_wifi_deinit();
-        s_wifi_ready = false;
+    if (s_wifi_inited) {
+        esp_err_t stop_err = esp_wifi_stop();
+        if (stop_err != ESP_OK && stop_err != ESP_ERR_WIFI_NOT_STARTED) {
+            ESP_LOGW(TAG, "esp_wifi_stop: %s", esp_err_to_name(stop_err));
+        }
+        /* Must destroy default AP netif while Wi-Fi is still initialized. */
+        if (s_ap_netif) {
+            esp_netif_destroy_default_wifi(s_ap_netif);
+            s_ap_netif = NULL;
+        }
+        esp_err_t deinit_err = esp_wifi_deinit();
+        if (deinit_err != ESP_OK) {
+            ESP_LOGW(TAG, "esp_wifi_deinit: %s", esp_err_to_name(deinit_err));
+        }
+        s_wifi_inited = false;
+    } else if (s_ap_netif) {
+        esp_netif_destroy_default_wifi(s_ap_netif);
+        s_ap_netif = NULL;
     }
+    s_wifi_ready = false;
     s_sta_count = 0;
     return ESP_OK;
 }
