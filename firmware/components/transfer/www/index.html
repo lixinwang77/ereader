@@ -401,13 +401,39 @@
       return Math.max(0, Math.round(n)) + " B";
     }
 
+    const CRC_TABLE = (() => {
+      const t = new Uint32Array(256);
+      for (let n = 0; n < 256; n++) {
+        let c = n;
+        for (let k = 0; k < 8; k++) c = (c >>> 1) ^ (0xedb88320 & -(c & 1));
+        t[n] = c >>> 0;
+      }
+      return t;
+    })();
     function crc32(buf) {
       let c = ~0;
-      for (let i = 0; i < buf.length; i++) {
-        c ^= buf[i];
-        for (let k = 0; k < 8; k++) c = (c >>> 1) ^ (0xedb88320 & -(c & 1));
-      }
+      for (let i = 0; i < buf.length; i++) c = CRC_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
       return (~c) >>> 0;
+    }
+
+    /**
+     * Map ascending char offsets in `text` to UTF-8 byte offsets in one pass
+     * (encoding text.slice(0, off) per chapter is O(n × chapters) and freezes phones).
+     */
+    function charToByteOffsets(text, charOffsets) {
+      const enc = new TextEncoder();
+      const out = new Array(charOffsets.length);
+      let prevChar = 0;
+      let prevByte = 0;
+      for (let i = 0; i < charOffsets.length; i++) {
+        const c = Math.max(prevChar, Math.min(text.length, charOffsets[i] || 0));
+        if (c > prevChar) {
+          prevByte += enc.encode(text.slice(prevChar, c)).length;
+          prevChar = c;
+        }
+        out[i] = prevByte;
+      }
+      return out;
     }
     function hex8(n) { return (n >>> 0).toString(16).padStart(8, "0"); }
     function u16(n) {
@@ -607,6 +633,8 @@
         titles.push("第" + n + "章");
         offsets.push(i);
         i += AUTO_SPLIT;
+        /* never split a UTF-16 surrogate pair (byte offsets would drift) */
+        if (i < text.length && /[\uDC00-\uDFFF]/.test(text[i])) i++;
         n++;
         if (n > 500) break;
       }
@@ -621,11 +649,11 @@
       const chap = chapters && chapters.titles.length
         ? chapters
         : { titles: [title], offsets: [0] };
+      const byteOffs = charToByteOffsets(text, chap.offsets);
       const tocParts = [];
       for (let i = 0; i < chap.titles.length; i++) {
         const tb = new TextEncoder().encode(chap.titles[i]);
-        const byteOff = new TextEncoder().encode(text.slice(0, chap.offsets[i] || 0)).length;
-        tocParts.push(u32(byteOff), u16(tb.length), tb);
+        tocParts.push(u32(byteOffs[i]), u16(tb.length), tb);
       }
       const toc = cat(tocParts);
       const headerFixed = 4 + 2 + 2 + 2 + titleBytes.length + 2 + author.length + 4 + 4 + 4 + 4 + 4;
@@ -818,12 +846,11 @@
       if (!chapters || !chapters.titles || !chapters.titles.length) {
         return { titles: [""], offsets: [0], textLen: new TextEncoder().encode(text || "").length };
       }
-      const enc = new TextEncoder();
-      const offsets = chapters.offsets.map((cOff) => enc.encode((text || "").slice(0, cOff || 0)).length);
+      const t = text || "";
       return {
         titles: chapters.titles.slice(),
-        offsets,
-        textLen: enc.encode(text || "").length,
+        offsets: charToByteOffsets(t, chapters.offsets),
+        textLen: new TextEncoder().encode(t).length,
       };
     }
 
@@ -981,27 +1008,52 @@
           '<label class="field-label" for="title-' + idx + '">书名</label>' +
           '<input class="title-input" id="title-' + idx + '" type="text" value="' +
           escapeHtml(d.title) + '" />' +
-          dup + badges + body;
+          '<div class="dup-slot">' + dup + "</div>" + badges + body;
         confirmList.appendChild(card);
 
-        card.querySelector(".title-input").addEventListener("input", (e) => {
-          d.title = e.target.value.trim() || "未命名";
-          if (!findShelfConflict(d.title)) {
-            d.conflict = null;
-            d.conflictMode = null;
-          } else if (!d.conflictMode || d.conflictMode === "skip") {
+        const input = card.querySelector(".title-input");
+        /*
+         * Only refresh the duplicate box — rebuilding the whole card on every keystroke
+         * drops focus (mobile keyboard closes) and breaks pinyin IME composition.
+         */
+        const onTitleChange = () => {
+          d.title = input.value;
+          const hadConflict = !!d.conflict;
+          if (findShelfConflict(d.title) && (!hadConflict || d.conflictMode === "skip")) {
             d.conflictMode = "replace";
           }
-          renderConfirm();
+          refreshDupSlot(card, d, idx);
+        };
+        input.addEventListener("input", (e) => {
+          if (e.isComposing) return;
+          onTitleChange();
         });
-        card.querySelectorAll(".dup-opt").forEach((btn) => {
-          btn.addEventListener("click", () => {
-            d.conflictMode = btn.getAttribute("data-mode");
-            renderConfirm();
-          });
+        input.addEventListener("compositionend", onTitleChange);
+        input.addEventListener("blur", () => {
+          const clean = normTitle(input.value);
+          if (clean !== input.value) input.value = clean;
+          onTitleChange();
         });
+        bindDupOptions(card, d, idx);
       });
       updateConfirmUploadBtn();
+    }
+
+    function refreshDupSlot(card, d, idx) {
+      const slot = card.querySelector(".dup-slot");
+      slot.innerHTML = renderDupBox(d, idx);
+      card.classList.toggle("skipped", d.conflictMode === "skip");
+      bindDupOptions(card, d, idx);
+      updateConfirmUploadBtn();
+    }
+
+    function bindDupOptions(card, d, idx) {
+      card.querySelectorAll(".dup-opt").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          d.conflictMode = btn.getAttribute("data-mode");
+          refreshDupSlot(card, d, idx);
+        });
+      });
     }
 
     function jobIconHtml(job) {
@@ -1067,40 +1119,122 @@
       }
     }
 
+    const NO_RETRY = /^(insufficient_space|not_ebk|begin_failed|bad_book_path|missing_fields|bad_crc32|bad_json)$/;
+
+    function sleep(ms) {
+      return new Promise((resolve) => setTimeout(resolve, ms));
+    }
+
+    /** Retry transient failures (SoftAP hiccups, phone radio naps) before giving up on a book. */
+    async function withRetry(fn, tries) {
+      const n = tries || 3;
+      let lastErr;
+      for (let attempt = 1; attempt <= n; attempt++) {
+        if (cancelFlag) throw new Error("__cancelled__");
+        try {
+          return await fn();
+        } catch (e) {
+          lastErr = e;
+          const msg = e && e.message ? e.message : "";
+          if (NO_RETRY.test(msg) || attempt === n) break;
+          await sleep(800 * attempt);
+        }
+      }
+      throw lastErr;
+    }
+
+    /**
+     * Upload job.payload as job.id. Resumable: after the first successful begin,
+     * a retry asks /status how much the device already has and continues from there
+     * instead of calling begin again (begin wipes the device-side .part file).
+     */
     async function uploadBytes(job, onProgress) {
       const bytes = job.payload;
       const total = bytes.length;
-      const fileCrc = crc32(bytes);
+      const base = "/api/books/" + encodeURIComponent(job.id);
+      if (job.fileCrc == null) job.fileCrc = crc32(bytes);
+
+      let start = 0;
+      if (job.begun) {
+        try {
+          const st = await withRetry(() => api(base + "/status"));
+          if (st && st.complete) return; /* commit landed but its reply was lost */
+          if (st && Number(st.size) === total) {
+            start = Math.floor(Math.min(Number(st.received) || 0, total) / CHUNK) * CHUNK;
+          } else {
+            job.begun = false;
+          }
+        } catch (e) {
+          if (e && e.message === "__cancelled__") throw e;
+          job.begun = false; /* device lost the partial (e.g. rebooted) — start over */
+        }
+      }
+      if (!job.begun) {
+        await withRetry(() => api(base + "/begin", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ size: total, crc32: hex8(job.fileCrc), title: job.title }),
+        }));
+        job.begun = true;
+        start = 0;
+      }
+
       const t0 = Date.now();
-      await api("/api/books/" + encodeURIComponent(job.id) + "/begin", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ size: total, crc32: hex8(fileCrc), title: job.title }),
-      });
-      for (let offset = 0; offset < total; offset += CHUNK) {
+      if (start > 0) onProgress({ sent: start, pct: Math.floor((start / total) * 100), bps: 0 });
+      for (let offset = start; offset < total; offset += CHUNK) {
         if (cancelFlag) throw new Error("__cancelled__");
         const end = Math.min(offset + CHUNK, total);
         const slice = bytes.subarray(offset, end);
-        const ccrc = crc32(slice);
-        await api(
-          "/api/books/" + encodeURIComponent(job.id) + "/chunk?offset=" + offset + "&crc32=" + hex8(ccrc),
-          {
-            method: "PUT",
-            headers: { "Content-Type": "application/octet-stream", "X-CRC32": hex8(ccrc) },
-            body: slice,
-          }
-        );
+        const ccrc = hex8(crc32(slice));
+        await withRetry(() => api(base + "/chunk?offset=" + offset + "&crc32=" + ccrc, {
+          method: "PUT",
+          headers: { "Content-Type": "application/octet-stream", "X-CRC32": ccrc },
+          body: slice,
+        }));
         const elapsed = Math.max(0.001, (Date.now() - t0) / 1000);
         onProgress({
           sent: end,
           pct: Math.max(1, Math.floor((end / total) * 100)),
-          bps: end / elapsed,
+          bps: (end - start) / elapsed,
         });
       }
-      await api("/api/books/" + encodeURIComponent(job.id) + "/commit", {
+      try {
+        await withRetry(() => api(base + "/commit", { method: "POST", timeoutMs: 60000 }), 2);
+      } catch (e) {
+        const msg = e && e.message ? e.message : "";
+        /* Corrupt or short partial on the device: next attempt must begin from scratch. */
+        if (/crc_mismatch|size_mismatch/.test(msg)) job.begun = false;
+        throw e;
+      }
+    }
+
+    /** Move the old book's reading position onto the freshly uploaded copy (best effort). */
+    async function remapProgress(job) {
+      let newChapters;
+      let textLen;
+      if (job.kind === "txt") {
+        const mapped = chapterByteOffsets(job.text, job.chapters);
+        newChapters = mapped.titles.map((t, i) => ({ title: t, offset: mapped.offsets[i] }));
+        textLen = mapped.textLen;
+      } else {
+        const metaNew = parseEbkMeta(job.payload);
+        newChapters = ((metaNew && metaNew.chapters && metaNew.chapters.titles) || []).map((t, i) => ({
+          title: t,
+          offset: metaNew.chapters.offsets[i] || 0,
+        }));
+        textLen = (metaNew && metaNew.textLen) || job.payload.length;
+        try {
+          const m2 = await api("/api/books/" + encodeURIComponent(job.id) + "/meta");
+          if (m2 && m2.text_len) textLen = m2.text_len;
+          if (m2 && m2.chapters && m2.chapters.length) newChapters = m2.chapters;
+        } catch (_) {}
+      }
+      const newOff = progressOffsetFromAnchor(newChapters, textLen, job.anchor);
+      await withRetry(() => api("/api/books/" + encodeURIComponent(job.id) + "/progress", {
         method: "POST",
-        timeoutMs: 60000,
-      });
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ offset: newOff }),
+      }));
     }
 
     async function runTransfers() {
@@ -1115,62 +1249,48 @@
         }
         if (job.state !== "pending" && job.state !== "error") continue;
         job.state = "uploading";
-        job.pct = 0;
-        job.sent = 0;
         job.error = "";
         renderTransfer();
         try {
-          let progressAnchor = null;
-          if (job.replaceId) {
+          /*
+           * Replace order matters: read the old position, upload + commit the new copy,
+           * move the position over, and only then delete the old book. A failed or
+           * cancelled upload therefore never costs the user the book they already had.
+           */
+          if (job.replaceId && job.anchor === undefined) {
             try {
-              const meta = await api("/api/books/" + encodeURIComponent(job.replaceId) + "/meta");
-              progressAnchor = progressAnchorFromMeta(meta);
-            } catch (_) {
-              progressAnchor = null;
-            }
-            try {
-              await api("/api/books/" + encodeURIComponent(job.replaceId), { method: "DELETE" });
-            } catch (_) {
-              /* continue upload even if delete fails (may already be gone) */
+              const meta = await withRetry(() =>
+                api("/api/books/" + encodeURIComponent(job.replaceId) + "/meta"));
+              job.anchor = progressAnchorFromMeta(meta);
+            } catch (e) {
+              if (e && e.message === "__cancelled__") throw e;
+              job.anchor = null;
             }
           }
-          ensurePayloadTitle(job);
-          await uploadBytes(job, (p) => {
-            job.sent = p.sent;
-            job.pct = p.pct;
-            job.bps = p.bps;
-            renderTransfer();
-          });
-          if (progressAnchor) {
+          if (!job.prepared) {
+            ensurePayloadTitle(job);
+            job.prepared = true;
+          }
+          if (!job.committed) {
+            await uploadBytes(job, (p) => {
+              job.sent = p.sent;
+              job.pct = p.pct;
+              job.bps = p.bps;
+              renderTransfer();
+            });
+            job.committed = true;
+          }
+          if (job.anchor && !job.progressDone) {
+            try { await remapProgress(job); } catch (_) { /* best effort */ }
+            job.progressDone = true;
+          }
+          if (job.replaceId && !job.oldDeleted) {
             try {
-              let newChapters;
-              let textLen;
-              if (job.kind === "txt") {
-                const mapped = chapterByteOffsets(job.text, job.chapters);
-                newChapters = mapped.titles.map((t, i) => ({ title: t, offset: mapped.offsets[i] }));
-                textLen = mapped.textLen;
-              } else {
-                const metaNew = parseEbkMeta(job.payload);
-                newChapters = ((metaNew && metaNew.chapters && metaNew.chapters.titles) || []).map((t, i) => ({
-                  title: t,
-                  offset: metaNew.chapters.offsets[i] || 0,
-                }));
-                textLen = (metaNew && metaNew.textLen) || job.payload.length;
-                try {
-                  const m2 = await api("/api/books/" + encodeURIComponent(job.id) + "/meta");
-                  if (m2 && m2.text_len) textLen = m2.text_len;
-                  if (m2 && m2.chapters && m2.chapters.length) newChapters = m2.chapters;
-                } catch (_) {}
-              }
-              const newOff = progressOffsetFromAnchor(newChapters, textLen, progressAnchor);
-              await api("/api/books/" + encodeURIComponent(job.id) + "/progress", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ offset: newOff }),
-              });
+              await withRetry(() => api("/api/books/" + encodeURIComponent(job.replaceId), { method: "DELETE" }));
             } catch (_) {
-              /* progress remap is best-effort */
+              /* old copy may already be gone; worst case the shelf briefly shows both */
             }
+            job.oldDeleted = true;
           }
           job.state = "done";
           job.pct = 100;
@@ -1222,7 +1342,7 @@
       jobs = [];
       const reservedTitles = [];
       active.forEach((d) => {
-        let title = (d.title || "未命名").trim() || "未命名";
+        let title = normTitle(d.title) || "未命名";
         if (d.conflictMode === "keep") {
           title = nextKeepBothTitle(d.title || title, d, reservedTitles);
           d.keepBothTitle = title;
@@ -1237,6 +1357,14 @@
           payload: d.payload,
           bytes: d.payload ? d.payload.length : d.size,
           replaceId: d.conflictMode === "replace" && d.conflict ? d.conflict.id : null,
+          /* resume bookkeeping — survives "继续上传" retries */
+          anchor: undefined,
+          prepared: false,
+          begun: false,
+          fileCrc: null,
+          committed: false,
+          progressDone: false,
+          oldDeleted: false,
           state: "pending",
           pct: 0,
           sent: 0,
