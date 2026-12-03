@@ -308,7 +308,7 @@ esp_err_t storage_list_books(storage_book_info_t *out, size_t max, size_t *count
         memcpy(b->id, name, id_len);
         b->id[id_len] = '\0';
 
-        char path[160];
+        char path[320];
         snprintf(path, sizeof(path), "%s/%s", s_books_dir, name);
         struct stat st;
         if (stat(path, &st) == 0) {

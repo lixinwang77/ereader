@@ -1,6 +1,6 @@
 /*
  * SoftAP transfer — docs §6 M6 device side.
- * SSID EReader-DBG, http://192.168.7.1/, LittleFS static page + /api/*.
+ * SSID EReader-DBG, http://192.168.7.1/, LittleFS static page + /api/ routes.
  */
 #include "transfer.h"
 
@@ -21,6 +21,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "lwip/ip4_addr.h"
+#include "dhcpserver/dhcpserver.h"
 #include "storage.h"
 
 static const char *TAG = "transfer";
@@ -48,8 +49,35 @@ static esp_err_t softap_set_ip(esp_netif_t *ap_netif)
     IP4_ADDR(&ip_info.netmask, 255, 255, 255, 0);
     ESP_RETURN_ON_ERROR(esp_netif_set_ip_info(ap_netif, &ip_info), TAG, "set ip");
 
-    /* DHCP pool stays on 192.168.7.0/24 after IP change (IDF refreshes from netif). */
+    /* Force DHCP lease pool onto 192.168.7.x (default SoftAP pool is 192.168.4.x). */
+    dhcps_lease_t lease = {
+        .enable = true,
+    };
+    IP4_ADDR(&lease.start_ip, 192, 168, 7, 2);
+    IP4_ADDR(&lease.end_ip, 192, 168, 7, 20);
+    ESP_RETURN_ON_ERROR(esp_netif_dhcps_option(ap_netif, ESP_NETIF_OP_SET, ESP_NETIF_REQUESTED_IP_ADDRESS,
+                                               &lease, sizeof(lease)),
+                        TAG, "dhcp lease pool");
+
+    /* Advertise AP IP as DNS + captive-portal URI so phones open the transfer page. */
+    uint8_t offer_dns = 1;
+    ESP_RETURN_ON_ERROR(esp_netif_dhcps_option(ap_netif, ESP_NETIF_OP_SET, ESP_NETIF_DOMAIN_NAME_SERVER,
+                                               &offer_dns, sizeof(offer_dns)),
+                        TAG, "dhcp dns offer");
+    esp_netif_dns_info_t dns = {0};
+    dns.ip.u_addr.ip4.addr = ip_info.ip.addr;
+    dns.ip.type = ESP_IPADDR_TYPE_V4;
+    ESP_RETURN_ON_ERROR(esp_netif_set_dns_info(ap_netif, ESP_NETIF_DNS_MAIN, &dns), TAG, "ap dns");
+
+    static char captive_uri[] = "http://192.168.7.1/";
+    esp_err_t cap_err = esp_netif_dhcps_option(ap_netif, ESP_NETIF_OP_SET, ESP_NETIF_CAPTIVEPORTAL_URI,
+                                               captive_uri, strlen(captive_uri));
+    if (cap_err != ESP_OK) {
+        ESP_LOGW(TAG, "captiveportal URI opt skipped: %s", esp_err_to_name(cap_err));
+    }
+
     ESP_RETURN_ON_ERROR(esp_netif_dhcps_start(ap_netif), TAG, "dhcps start");
+    ESP_LOGI(TAG, "DHCP pool 192.168.7.2-20 gw/dns=192.168.7.1 captive=%s", captive_uri);
     return ESP_OK;
 }
 
@@ -229,18 +257,33 @@ static esp_err_t seed_index_html(void)
     snprintf(path, sizeof(path), "%s/index.html", storage_web_dir());
     struct stat st;
     if (stat(path, &st) == 0 && st.st_size > 0) {
+        ESP_LOGI(TAG, "index.html already present at %s (%ld bytes)", path, (long)st.st_size);
         return ESP_OK;
     }
     const size_t len = (size_t)(index_html_end - index_html_start);
     FILE *f = fopen(path, "wb");
     if (!f) {
+        ESP_LOGE(TAG, "seed fopen(%s) failed — will serve embed fallback", path);
         return ESP_FAIL;
     }
     size_t n = fwrite(index_html_start, 1, len, f);
     fclose(f);
+    if (n != len) {
+        ESP_LOGE(TAG, "seed fwrite short %u/%u", (unsigned)n, (unsigned)len);
+        return ESP_FAIL;
+    }
     ESP_LOGI(TAG, "seeded %s (%u bytes) from embed; canonical source web/index.html",
              path, (unsigned)n);
-    return (n == len) ? ESP_OK : ESP_FAIL;
+    return ESP_OK;
+}
+
+static esp_err_t send_embedded_index(httpd_req_t *req)
+{
+    const size_t len = (size_t)(index_html_end - index_html_start);
+    ESP_LOGI(TAG, "GET %s -> embed index.html (%u bytes)", req->uri, (unsigned)len);
+    httpd_resp_set_type(req, "text/html; charset=utf-8");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-cache");
+    return httpd_resp_send(req, index_html_start, len);
 }
 
 static const char *mime_for(const char *path)
@@ -276,8 +319,10 @@ static const char *mime_for(const char *path)
 static esp_err_t handle_static(httpd_req_t *req)
 {
     const char *uri = req->uri;
+    ESP_LOGI(TAG, "HTTP method=%d %s", (int)req->method, uri);
+    const bool want_index = (!strcmp(uri, "/") || !strcmp(uri, "/index.html"));
     char rel[96];
-    if (!strcmp(uri, "/") || !strcmp(uri, "/index.html")) {
+    if (want_index) {
         strncpy(rel, "index.html", sizeof(rel) - 1);
     } else if (uri[0] == '/') {
         strncpy(rel, uri + 1, sizeof(rel) - 1);
@@ -304,13 +349,21 @@ static esp_err_t handle_static(httpd_req_t *req)
         use_gz = true;
         strncpy(path, gzpath, sizeof(path) - 1);
     } else if (stat(path, &st) != 0) {
+        if (want_index) {
+            return send_embedded_index(req);
+        }
+        ESP_LOGW(TAG, "static miss %s", path);
         return send_err(req, 404, "not_found", rel);
     }
 
     FILE *f = fopen(path, "rb");
     if (!f) {
+        if (want_index) {
+            return send_embedded_index(req);
+        }
         return send_err(req, 404, "not_found", rel);
     }
+    ESP_LOGI(TAG, "GET %s -> %s (%ld bytes%s)", uri, path, (long)st.st_size, use_gz ? ", gzip" : "");
     httpd_resp_set_type(req, mime_for(rel));
     if (use_gz) {
         httpd_resp_set_hdr(req, "Content-Encoding", "gzip");
@@ -323,6 +376,7 @@ static esp_err_t handle_static(httpd_req_t *req)
         if (httpd_resp_send_chunk(req, buf, n) != ESP_OK) {
             fclose(f);
             httpd_resp_sendstr_chunk(req, NULL);
+            ESP_LOGW(TAG, "chunk send failed for %s", uri);
             return ESP_FAIL;
         }
     }
@@ -330,7 +384,7 @@ static esp_err_t handle_static(httpd_req_t *req)
     return httpd_resp_send_chunk(req, NULL, 0);
 }
 
-/* ---- /api/* ---- */
+/* ---- /api/ routes ---- */
 
 static esp_err_t handle_info(httpd_req_t *req)
 {
@@ -629,11 +683,17 @@ esp_err_t transfer_start(const transfer_config_t *cfg)
     }
 
     ESP_RETURN_ON_ERROR(storage_init(), TAG, "storage");
-    (void)seed_index_html();
+    esp_err_t seed_err = seed_index_html();
+    if (seed_err != ESP_OK) {
+        ESP_LOGW(TAG, "index.html seed failed (%s); embed fallback enabled for GET /",
+                 esp_err_to_name(seed_err));
+    }
     ESP_RETURN_ON_ERROR(wifi_softap_start(), TAG, "softap");
     if (!start_httpd()) {
+        ESP_LOGE(TAG, "httpd_start failed");
         return ESP_FAIL;
     }
+    ESP_LOGI(TAG, "transfer_start OK SoftAP+HTTP ready");
     return ESP_OK;
 }
 
