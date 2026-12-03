@@ -73,6 +73,11 @@ esp_err_t storage_upload_begin(const char *id, size_t total_size, uint32_t crc32
 esp_err_t storage_upload_chunk(const char *id, size_t offset, const uint8_t *data, size_t len, uint32_t chunk_crc32);
 esp_err_t storage_upload_status(const char *id, size_t *received, size_t *total, bool *exists);
 esp_err_t storage_upload_commit(const char *id);
+/**
+ * Delete every unfinished upload (*.part / *.meta) in the temp dir. Called when a
+ * transfer session starts, so cancelled or abandoned uploads do not eat space forever.
+ */
+esp_err_t storage_cleanup_uploads(void);
 
 bool storage_valid_id(const char *id);
 

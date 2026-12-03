@@ -284,9 +284,18 @@ static void paths_for_id(const char *id, char *ebk, size_t ebk_len,
     snprintf(meta, meta_len, "%s/%s%s", s_tmp_dir, id, META_EXT);
 }
 
-static esp_err_t read_title_from_ebk(const char *path, char *title, size_t title_len)
+/* A saved offset this close to the end counts as finished: the reader stores the start of
+ * the page on screen, so the last page starts up to one page (a few hundred bytes of CJK
+ * at the largest font) before text_len and would otherwise never show 100%. */
+#define STORAGE_FINISHED_SLACK 4096
+
+static esp_err_t read_title_from_ebk(const char *path, char *title, size_t title_len,
+                                     uint32_t *text_len_out)
 {
     title[0] = '\0';
+    if (text_len_out) {
+        *text_len_out = 0;
+    }
     FILE *f = fopen(path, "rb");
     if (!f) {
         return ESP_FAIL;
@@ -304,15 +313,26 @@ static esp_err_t read_title_from_ebk(const char *path, char *title, size_t title
     }
     (void)version;
     (void)flags;
-    if (title_field >= title_len) {
-        title_field = (uint16_t)(title_len - 1);
+    uint16_t keep = title_field;
+    if (keep >= title_len) {
+        keep = (uint16_t)(title_len - 1);
     }
-    if (title_field && fread(title, 1, title_field, f) != title_field) {
+    if (keep && fread(title, 1, keep, f) != keep) {
         fclose(f);
         title[0] = '\0';
         return ESP_FAIL;
     }
-    title[title_field] = '\0';
+    title[keep] = '\0';
+    if (text_len_out) {
+        /* skip rest of title + author, then chapter_cnt/toc_offset/text_offset → text_len */
+        uint16_t author_len = 0;
+        uint32_t hdr[4];
+        if (fseek(f, (long)(title_field - keep), SEEK_CUR) == 0 &&
+            fread(&author_len, 2, 1, f) == 1 && fseek(f, (long)author_len, SEEK_CUR) == 0 &&
+            fread(hdr, sizeof(uint32_t), 4, f) == 4) {
+            *text_len_out = hdr[3];
+        }
+    }
     fclose(f);
     return ESP_OK;
 }
@@ -349,16 +369,25 @@ esp_err_t storage_list_books(storage_book_info_t *out, size_t max, size_t *count
         if (stat(path, &st) == 0) {
             b->size = (size_t)st.st_size;
         }
-        if (read_title_from_ebk(path, b->title, sizeof(b->title)) != ESP_OK || !b->title[0]) {
+        uint32_t text_len = 0;
+        if (read_title_from_ebk(path, b->title, sizeof(b->title), &text_len) != ESP_OK ||
+            !b->title[0]) {
             strncpy(b->title, b->id, sizeof(b->title) - 1);
         }
         uint32_t off = 0;
         (void)storage_load_progress(b->id, &off);
-        /* Rough % from byte offset vs file size (text ≈ file; good enough for shelf). */
-        if (b->size > 64 && off > 0) {
-            uint32_t pct = (uint32_t)((uint64_t)off * 100ull / (uint64_t)b->size);
-            if (pct > 100) {
+        /* Progress offsets are relative to the text body, so compare against text_len
+         * (file size includes header + TOC and kept finished books below 100%). */
+        uint32_t denom = text_len ? text_len : (uint32_t)b->size;
+        if (denom > 0 && off > 0) {
+            uint32_t pct;
+            if ((uint64_t)off + STORAGE_FINISHED_SLACK >= (uint64_t)denom) {
                 pct = 100;
+            } else {
+                pct = (uint32_t)((uint64_t)off * 100ull / (uint64_t)denom);
+                if (pct > 99) {
+                    pct = 99; /* only the last page reads as finished */
+                }
             }
             b->progress_pct = pct;
         } else {
@@ -582,6 +611,35 @@ static esp_err_t read_meta(const char *path, upload_meta_t *m)
     bool ok = fread(m, sizeof(*m), 1, f) == 1;
     fclose(f);
     return ok ? ESP_OK : ESP_FAIL;
+}
+
+esp_err_t storage_cleanup_uploads(void)
+{
+    DIR *d = opendir(s_tmp_dir);
+    if (!d) {
+        return ESP_OK;
+    }
+    size_t removed = 0;
+    struct dirent *ent;
+    while ((ent = readdir(d)) != NULL) {
+        const char *name = ent->d_name;
+        size_t n = strlen(name);
+        bool is_part = n > strlen(PART_EXT) && !strcmp(name + n - strlen(PART_EXT), PART_EXT);
+        bool is_meta = n > strlen(META_EXT) && !strcmp(name + n - strlen(META_EXT), META_EXT);
+        if (!is_part && !is_meta) {
+            continue;
+        }
+        char path[320];
+        snprintf(path, sizeof(path), "%s/%s", s_tmp_dir, name);
+        if (unlink(path) == 0) {
+            removed++;
+        }
+    }
+    closedir(d);
+    if (removed) {
+        ESP_LOGI(TAG, "removed %u stale upload file(s) from %s", (unsigned)removed, s_tmp_dir);
+    }
+    return ESP_OK;
 }
 
 esp_err_t storage_upload_begin(const char *id, size_t total_size, uint32_t crc32, const char *title)

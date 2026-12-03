@@ -1074,6 +1074,9 @@ esp_err_t transfer_start(const transfer_config_t *cfg)
     }
 
     ESP_RETURN_ON_ERROR(storage_init(), TAG, "storage");
+    /* Drop partials left by cancelled / abandoned uploads from earlier sessions. A new
+     * session's page starts fresh uploads anyway (a job's resume state lives in the page). */
+    (void)storage_cleanup_uploads();
     esp_err_t seed_err = seed_index_html();
     if (seed_err != ESP_OK) {
         ESP_LOGW(TAG, "index.html seed failed (%s); embed fallback enabled for GET /",

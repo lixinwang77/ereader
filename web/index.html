@@ -591,7 +591,33 @@
       return base + "-" + hex8(((Date.now() & 0xffff) << 16 | idSeq) >>> 0).slice(0, 6);
     }
 
+    /** UTF-16 by BOM, or by the NUL-byte pattern of mostly-ASCII BOM-less UTF-16. */
+    function sniffUtf16(buf) {
+      if (buf.length >= 2) {
+        if (buf[0] === 0xff && buf[1] === 0xfe) return "utf-16le";
+        if (buf[0] === 0xfe && buf[1] === 0xff) return "utf-16be";
+      }
+      const n = Math.min(buf.length - (buf.length % 2), 4096);
+      if (n < 64) return null;
+      let evenZero = 0, oddZero = 0;
+      for (let i = 0; i < n; i += 2) {
+        if (buf[i] === 0) evenZero++;
+        if (buf[i + 1] === 0) oddZero++;
+      }
+      const pairs = n / 2;
+      if (oddZero / pairs > 0.3 && evenZero / pairs < 0.05) return "utf-16le";
+      if (evenZero / pairs > 0.3 && oddZero / pairs < 0.05) return "utf-16be";
+      return null;
+    }
+
     function decodeText(buf) {
+      const u16 = sniffUtf16(buf);
+      if (u16) {
+        try {
+          /* TextDecoder drops a matching BOM itself */
+          return new TextDecoder(u16, { fatal: false }).decode(buf);
+        } catch (_) { /* fall through to UTF-8 / GB18030 */ }
+      }
       const utf8 = new TextDecoder("utf-8", { fatal: false }).decode(buf);
       const bad = (utf8.match(/\uFFFD/g) || []).length;
       if (bad === 0 || bad / Math.max(1, utf8.length) < 0.01) return utf8;
@@ -809,10 +835,10 @@
       (extraTaken || []).forEach((t) => taken.add(normTitle(t)));
       /* Root name is occupied by shelf conflict — always suffix for keep-both. */
       for (let n = 2; n < 100; n++) {
-        const cand = root + " (" + n + ")";
+        const cand = root + "（" + n + "）";
         if (!taken.has(cand)) return cand;
       }
-      return root + " (" + Date.now().toString().slice(-4) + ")";
+      return root + "（" + Date.now().toString().slice(-4) + "）";
     }
 
     function progressAnchorFromMeta(meta) {
@@ -1326,6 +1352,19 @@
         }
         renderTransfer();
         await yieldUI();
+      }
+      /*
+       * Cancelled books will not be resumed by default: drop their device-side partial
+       * (.part/.meta) now instead of leaving it to the next session's cleanup. Failed
+       * books keep theirs so "继续上传" can resume.
+       */
+      for (const job of jobs) {
+        if (job.state === "cancelled" && job.begun && !job.committed) {
+          try {
+            await api("/api/books/" + encodeURIComponent(job.id), { method: "DELETE" });
+          } catch (_) { /* 404 is expected: only the partial existed */ }
+          job.begun = false;
+        }
       }
       setBusy(false);
       renderTransfer();
