@@ -101,6 +101,20 @@ esp_err_t epd_display_partial(int x, int y, int w, int h, const uint8_t *data);
  */
 esp_err_t epd_display_fast(const uint8_t *frame);
 
+/**
+ * Windowed partial refresh with the same short custom R20 LUT as
+ * epd_display_fast() — for page/UI region updates at paging-viable speed.
+ *
+ * Window / buffer rules match epd_display_partial(). Combines R83 PMODE
+ * with PSR register-LUT (4B F9), PLL 120 Hz, and P12/N24 DU over R20.
+ * Expected DRF is hundreds of ms (not OTP ~15 s); SPI cost scales with
+ * the window instead of the full frame.
+ *
+ * Returns ESP_ERR_INVALID_ARG for a bad window, ESP_ERR_NOT_SUPPORTED on A0,
+ * ESP_ERR_TIMEOUT on BUSY stuck.
+ */
+esp_err_t epd_display_partial_fast(int x, int y, int w, int h, const uint8_t *data);
+
 #ifdef __cplusplus
 }
 #endif
