@@ -30,8 +30,8 @@ static const char *TAG = "epd";
 #define BUSY_TIMEOUT_INIT_MS     10000
 #define BUSY_TIMEOUT_REFRESH_MS  45000
 #define BUSY_TIMEOUT_A1_MS       180000
-#define A1_FALSE_BUSY_MS         250
-#define A1_FALLBACK_WAIT_MS      14000
+/* Soft-wait / wall-time pad after early BUSY release is forbidden — real OTP
+ * must hold BUSY ~15 s after factory waveform reload (otp-vs-fast ~15565 ms). */
 
 #define EPD_A1_GATES 600
 #define ROW_BYTES    (EPD_VISIBLE_W / 4)
@@ -259,6 +259,8 @@ static esp_err_t epd_cmd(uint8_t cmd, const uint8_t *data, size_t len)
 
 static void epd_reset(void)
 {
+    /* CS idle-high during RST — avoid glitching the COG command interface. */
+    gpio_set_level(s_cfg.cs, 1);
 #if EPD_INIT_CANDIDATE == 9
     /* Natsuki Pico: high 20 ms, low 2 ms, high 20 ms. */
     gpio_set_level(s_cfg.rst, 1);
@@ -276,12 +278,38 @@ static void epd_reset(void)
     gpio_set_level(s_cfg.rst, 1);
     vTaskDelay(pdMS_TO_TICKS(20));
 #else
+    /* Drive RST high first — floating-low leaves COG half-reset. */
+    gpio_set_level(s_cfg.rst, 1);
     vTaskDelay(pdMS_TO_TICKS(20));
     gpio_set_level(s_cfg.rst, 0);
     vTaskDelay(pdMS_TO_TICKS(40));
     gpio_set_level(s_cfg.rst, 1);
     vTaskDelay(pdMS_TO_TICKS(50));
 #endif
+}
+
+/*
+ * Natsuki docs/06 §1: after R20, PSR→OTP / POF/PON do NOT reload factory LUT.
+ * Only reset + normal init + PON restores ~15 s. Use Natsuki RST pulse (20/2/20)
+ * repeated with settle — stronger than a single cand10 20/40/50 pulse.
+ */
+static void epd_reset_factory_reload(void)
+{
+    gpio_set_level(s_cfg.cs, 1);
+    /*
+     * Long RST low — short blips left R20 in SRAM (BUSY ~0.5–1 s). 2 s cold
+     * assert + Natsuki 20/2/20; settle before unlock so MTP→SRAM can complete.
+     */
+    gpio_set_level(s_cfg.rst, 0);
+    vTaskDelay(pdMS_TO_TICKS(2000));
+    gpio_set_level(s_cfg.rst, 1);
+    vTaskDelay(pdMS_TO_TICKS(200));
+    gpio_set_level(s_cfg.rst, 1);
+    vTaskDelay(pdMS_TO_TICKS(20));
+    gpio_set_level(s_cfg.rst, 0);
+    vTaskDelay(pdMS_TO_TICKS(2));
+    gpio_set_level(s_cfg.rst, 1);
+    vTaskDelay(pdMS_TO_TICKS(100));
 }
 
 /* Wait until BUSY pin goes high (idle). Active-low busy.
@@ -466,20 +494,12 @@ static void epd_probe_cs_dc_rst_swaps(void)
 }
 #endif /* EPD_INIT_CANDIDATE == 12 */
 
-/*
- * Build a 2048 B R20 payload (FF base + sparse patches) and write it with a
- * single CS envelope for the data phase — CS-per-byte would be needlessly slow.
- */
-static esp_err_t epd_write_r20(const epd_lut_patch_t *patches, size_t npatches)
+/* Write a full 2048 B R20 image (caller provides buffer). */
+static esp_err_t epd_write_r20_raw(const uint8_t *lut, size_t len)
 {
-    static uint8_t lut[2048];
-    memset(lut, 0xFF, sizeof(lut));
-    for (size_t i = 0; i < npatches; i++) {
-        if (patches[i].off < sizeof(lut)) {
-            lut[patches[i].off] = patches[i].val;
-        }
+    if (!lut || len != 2048) {
+        return ESP_ERR_INVALID_ARG;
     }
-
 #if EPD_INIT_CANDIDATE == 8
     const int dc_cmd = 1;
     const int dc_data = 0;
@@ -503,25 +523,40 @@ static esp_err_t epd_write_r20(const epd_lut_patch_t *patches, size_t npatches)
     gpio_set_level(s_cfg.dc, dc_data);
     gpio_set_level(s_cfg.cs, 0);
     cs_setup_delay();
-    /* Chunk to stay under SPI max_transfer_sz (4096 bits worth is fine; 256 B). */
-    for (size_t off = 0; off < sizeof(lut) && err == ESP_OK; off += 256) {
-        size_t n = sizeof(lut) - off;
-        if (n > 256) {
-            n = 256;
-        }
-        err = spi_tx(lut + off, n);
+    for (size_t off = 0; off < 2048 && err == ESP_OK; off += 256) {
+        err = spi_tx(lut + off, 256);
     }
     gpio_set_level(s_cfg.cs, 1);
     cs_setup_delay();
 #if (EPD_INIT_CANDIDATE == 9) || (EPD_INIT_CANDIDATE == 10)
     gpio_set_level(s_cfg.dc, 1);
 #endif
+    return err;
+}
+
+/*
+ * Build a 2048 B R20 payload (FF base + sparse patches) and write it with a
+ * single CS envelope for the data phase — CS-per-byte would be needlessly slow.
+ */
+static esp_err_t epd_write_r20(const epd_lut_patch_t *patches, size_t npatches)
+{
+    static uint8_t lut[2048];
+    memset(lut, 0xFF, sizeof(lut));
+    for (size_t i = 0; i < npatches; i++) {
+        if (patches[i].off < sizeof(lut)) {
+            lut[patches[i].off] = patches[i].val;
+        }
+    }
+    esp_err_t err = epd_write_r20_raw(lut, sizeof(lut));
     ESP_LOGI(TAG, "R20 wrote 2048 B patches=%u err=%s",
              (unsigned)npatches, esp_err_to_name(err));
     return err;
 }
 
-/* fast_lut: PSR 4B F9 + PLL 07 + R01 6-byte (Natsuki short-waveform stack). */
+/*
+ * fast_lut: PSR 4B F9 + PLL 07 + R01 6-byte (Natsuki short-waveform stack).
+ * !fast_lut: OTP PSR 4B 69 + cold RST reload (Natsuki docs/06 §1).
+ */
 static esp_err_t panel_init_a1(bool fast_lut)
 {
     ESP_LOGW(TAG, "=== INIT CANDIDATE %d fast_lut=%d ===",
@@ -529,9 +564,25 @@ static esp_err_t panel_init_a1(bool fast_lut)
 #if EPD_INIT_CANDIDATE == 12
     epd_probe_cs_dc_rst_swaps();
 #endif
-    epd_reset();
-    ESP_RETURN_ON_ERROR(epd_wait_busy(BUSY_TIMEOUT_A1_MS), TAG, "reset busy");
-    vTaskDelay(pdMS_TO_TICKS(30));
+    /*
+     * After R20 custom LUT, PSR→OTP alone does NOT restore factory waveform
+     * (Natsuki docs/06 §1). Cold RST + normal init + PON reloads OTP timing.
+     */
+    if (!fast_lut) {
+        /* Release RST first — never wait_busy while COG is held in reset. */
+        epd_reset_factory_reload();
+        ESP_LOGI(TAG, "OTP path: cold RST 2000 ms + Natsuki 20/2/20");
+        ESP_RETURN_ON_ERROR(epd_wait_busy(BUSY_TIMEOUT_A1_MS), TAG, "reset busy");
+        {
+            uint8_t z = 0x00;
+            (void)epd_cmd(0x02, &z, 1);
+            (void)epd_wait_busy(BUSY_TIMEOUT_REFRESH_MS);
+        }
+    } else {
+        epd_reset();
+        ESP_RETURN_ON_ERROR(epd_wait_busy(BUSY_TIMEOUT_A1_MS), TAG, "reset busy");
+    }
+    vTaskDelay(pdMS_TO_TICKS(!fast_lut ? 100 : 30));
 
     /* Unlock + PSR / power / TCON / PLL / VCOM / TRES / cascade — A1 order. */
     C6(0xAA, 0x49, 0x55, 0x20, 0x08, 0x09, 0x18);
@@ -564,7 +615,7 @@ static esp_err_t panel_init_a1(bool fast_lut)
     if (fast_lut) {
         C1(0x30, 0x07); /* PLL nominal 120 Hz for short custom LUT */
     } else {
-        C1(0x30, 0x08); /* PLL dynamic (OTP) */
+        C1(0x30, 0x08); /* PLL dynamic (OTP) — matches otp-vs-fast init */
     }
     C1(0x50, 0x3F);
 
@@ -738,21 +789,12 @@ static esp_err_t epd_refresh(void)
             ESP_LOGE(TAG, "A1 refresh BUSY timeout after %lld ms", (long long)elapsed);
             return err;
         }
-        /*
-         * OTP path: some A1 units release BUSY early (~tens of ms); wait out
-         * the real ~15 s cycle. Custom short LUT legitimately finishes in
-         * <250 ms — never apply the 14 s soft fallback there.
-         */
-        if (!s_fast_lut_active && elapsed < A1_FALSE_BUSY_MS) {
-            ESP_LOGW(TAG, "A1 BUSY released after %lld ms (early_low=%d); polling %d ms more",
-                     (long long)elapsed, early_low, A1_FALLBACK_WAIT_MS);
-            int late_low = epd_busy_poll_low(A1_FALLBACK_WAIT_MS);
-            ESP_LOGW(TAG, "A1 fallback poll: saw_active_low=%d cumulative_saw_low=%d BUSY=%d",
-                     late_low, s_busy_saw_low, gpio_get_level(s_cfg.busy));
-        } else if (!s_fast_lut_active) {
-            vTaskDelay(pdMS_TO_TICKS(500));
-        } else {
+        if (s_fast_lut_active) {
             ESP_LOGI(TAG, "A1 fast LUT BUSY done in %lld ms early_low=%d",
+                     (long long)elapsed, early_low);
+        } else {
+            /* OTP: report real BUSY only — no soft-wait pad. */
+            ESP_LOGI(TAG, "A1 OTP BUSY done in %lld ms early_low=%d",
                      (long long)elapsed, early_low);
         }
         ESP_LOGI(TAG, "A1 refresh done; BUSY_ever_active_low=%d BUSY_now=%d",
@@ -804,7 +846,12 @@ esp_err_t epd_init(const epd_config_t *cfg)
     };
 #endif
     ESP_RETURN_ON_ERROR(gpio_config(&out), TAG, "gpio out");
-    gpio_set_level(s_cfg.rst, 1);
+    /*
+     * Hold RST low through the rest of boot (storage/UI). otp-vs-fast ready
+     * often saw BUSY=0 here; releasing only at first panel_init gives the COG
+     * a multi-second cold boot so MTP→SRAM can finish before OTP DRF.
+     */
+    gpio_set_level(s_cfg.rst, 0);
     gpio_set_level(s_cfg.cs, 1);
     gpio_set_level(s_cfg.dc, 0);
 #if EPD_INIT_CANDIDATE == 13
@@ -884,9 +931,15 @@ esp_err_t epd_display_full(const uint8_t *frame)
     for (int attempt = 0; attempt < 3; attempt++) {
         s_busy_saw_low = 0;
         s_fast_lut_active = false;
-        ESP_LOGI(TAG, "display attempt %d/3 BUSY=%d", attempt + 1, gpio_get_level(s_cfg.busy));
+        ESP_LOGI(TAG, "display attempt %d/3 BUSY=%d", attempt + 1,
+                 gpio_get_level(s_cfg.busy));
 
-        esp_err_t err = (s_cfg.variant == EPD_VARIANT_A1) ? panel_init_a1(false) : panel_init_a0();
+        esp_err_t err;
+        if (s_cfg.variant == EPD_VARIANT_A1) {
+            err = panel_init_a1(false);
+        } else {
+            err = panel_init_a0();
+        }
         if (err != ESP_OK) {
             continue;
         }
@@ -910,7 +963,31 @@ esp_err_t epd_display_full(const uint8_t *frame)
         if (err != ESP_OK) {
             continue;
         }
-        ESP_LOGI(TAG, "panel refresh phase %lld ms", (long long)(now_ms() - t0));
+        int64_t phase = now_ms() - t0;
+        ESP_LOGI(TAG, "panel refresh phase %lld ms", (long long)phase);
+
+        /*
+         * After R20, soft-wait was faking ~14 s while real BUSY was ~1 s.
+         * Cold RST reloads factory LUT: otp-vs-fast profile-0 scale ~15565 ms;
+         * this glass often loads profile-1 scale ~7930 ms (Natsuki MTP 742 vs
+         * 1399 scans). Gate ≥7 s = real factory DRF, not soft-wait.
+         */
+        if (s_cfg.variant == EPD_VARIANT_A1 && phase < 7000) {
+            ESP_LOGW(TAG, "OTP BUSY short (%lld ms) attempt %d/3",
+                     (long long)phase, attempt + 1);
+            (void)epd_power_off();
+            if (attempt < 2) {
+                continue;
+            }
+            ESP_LOGE(TAG, "OTP factory waveform not restored (BUSY %lld ms < 7 s)",
+                     (long long)phase);
+            return ESP_ERR_INVALID_RESPONSE;
+        }
+
+        if (s_cfg.variant == EPD_VARIANT_A1 && phase < 12000) {
+            ESP_LOGI(TAG, "OTP factory DRF %lld ms (profile-1 scale; otp-vs-fast was ~15565)",
+                     (long long)phase);
+        }
 
         (void)epd_power_off();
         return ESP_OK;
