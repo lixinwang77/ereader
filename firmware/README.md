@@ -80,6 +80,7 @@ Portrait **552×768** bookshelf matching the uploaded UI design (restacked on fa
 - Header `书架` + `共 N 本`; sticky **传书**; books with `%` / `未读`; inverted selection; footer `p / P`
 - SoftAP starts **only** from 传书 (SSID `EReader-DBG`). Do **not** join that SoftAP from ubuntu-for-ai host Wi-Fi
 - Empty shelf seeds embedded `demo.ebk` once
+- Power blank/lock shows embedded DBG poster (`assets/lockscreen_dbg.bin`, portrait 552×768 BWRY; regen via `tools/quantize_bwry.py`)
 
 ### Refresh policy
 
@@ -103,7 +104,7 @@ TOC: EBK chapter table when `chapter_cnt ≥ 2`; else heuristic lines matching `
 | TOC / bookmarks | short↑ / long → menu | jump / add bookmark | short↓ / long: TOC next page, or **delete** bookmark | blank |
 | Jump % | short −1% / long −10% | confirm jump / long → shelf | short +1% / long +10% | blank |
 | Transfer | any key exits | any | any | blank |
-| Blank | — | — | — | wake → bookshelf |
+| Blank (DBG poster) | — | — | — | wake → bookshelf |
 
 字号 labels: 小/中/大 (scale 1/2/3). 行距: 紧/标准/宽/更宽.
 

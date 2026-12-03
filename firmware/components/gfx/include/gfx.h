@@ -29,6 +29,9 @@ void gfx_clear(gfx_t *g, uint8_t color);
 void gfx_set_pixel(gfx_t *g, int x, int y, uint8_t color);
 uint8_t gfx_get_pixel(const gfx_t *g, int x, int y);
 
+/** Copy a packed 2bpp portrait frame (must be GFX_FRAME_BYTES). */
+esp_err_t gfx_blit_frame(gfx_t *g, const uint8_t *src, size_t len);
+
 void gfx_fill_rect(gfx_t *g, int x, int y, int w, int h, uint8_t color);
 void gfx_draw_hline(gfx_t *g, int x, int y, int w, uint8_t color);
 void gfx_draw_vline(gfx_t *g, int x, int y, int h, uint8_t color);

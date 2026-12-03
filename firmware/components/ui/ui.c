@@ -1053,18 +1053,19 @@ static void render_transfer(ui_state_t *ui)
     font_draw_text_right(g, GFX_W - UI_MARGIN_X, XFER_FOOTER_TOP + 12, "5 分钟无操作自动关闭", &foot);
 }
 
+/* Packed 2bpp BWRY portrait (552×768) from tools/quantize_bwry.py. */
+extern const uint8_t lockscreen_dbg_bin_start[] asm("_binary_lockscreen_dbg_bin_start");
+extern const uint8_t lockscreen_dbg_bin_end[] asm("_binary_lockscreen_dbg_bin_end");
+
 static void render_blank(ui_state_t *ui)
 {
     gfx_t *g = &ui->gfx;
-    gfx_clear(g, EPD_COLOR_BLACK);
-    gfx_fill_rect(g, 40, 80, GFX_W - 80, 200, EPD_COLOR_YELLOW);
-    gfx_fill_rect(g, 40, 300, GFX_W - 80, 200, EPD_COLOR_RED);
-    gfx_fill_rect(g, 40, 520, GFX_W - 80, 160, EPD_COLOR_WHITE);
-    font_style_t st;
-    font_style_default(&st);
-    st.scale = 2;
-    st.fg = EPD_COLOR_BLACK;
-    font_draw_text(g, UI_MARGIN_X + 80, 580, "息屏", &st, 0);
+    size_t len = (size_t)(lockscreen_dbg_bin_end - lockscreen_dbg_bin_start);
+    if (gfx_blit_frame(g, lockscreen_dbg_bin_start, len) != ESP_OK) {
+        ESP_LOGW(TAG, "lockscreen blit failed (len=%u expect=%u)", (unsigned)len,
+                 (unsigned)GFX_FRAME_BYTES);
+        gfx_clear(g, EPD_COLOR_BLACK);
+    }
 }
 
 typedef enum {
