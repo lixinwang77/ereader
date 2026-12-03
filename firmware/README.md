@@ -42,7 +42,7 @@ curl http://192.168.7.1/api/books
 # Or use the page button “TXT 临时打成最小 .ebk” then upload.
 ```
 
-5. Panel (if e-ink init OK): shows SSID / password / URL; after a successful commit, a short ASCII status refresh.
+5. Panel (if e-ink init OK): **传书** screen with dual QR (Wi-Fi `WIFI:S:…;T:WPA;P:…;;` + URL), SSID / password / URL text, yellow status badge (`等待连接` / `已连接`), “此网络无法上网” tip; any key exits; 5 min idle (no keys / SoftAP / HTTP) auto-closes SoftAP.
 
 ### API (docs §6)
 

@@ -1,5 +1,7 @@
 ## LittleFS for web partition + books fallback (docs §5–6).
 ## espressif/cjson: IDF 6 removed built-in `json` (SoftAP transfer API).
+## espressif/qrcode: on-device Wi-Fi / URL QR codes for 传书屏.
 dependencies:
   joltwallet/littlefs: "^1.14.8"
   espressif/cjson: "^1.7.19"
+  espressif/qrcode: "^0.1.0~2"

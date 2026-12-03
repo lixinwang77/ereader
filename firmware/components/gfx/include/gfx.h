@@ -33,9 +33,17 @@ void gfx_fill_rect(gfx_t *g, int x, int y, int w, int h, uint8_t color);
 void gfx_draw_hline(gfx_t *g, int x, int y, int w, uint8_t color);
 void gfx_draw_vline(gfx_t *g, int x, int y, int h, uint8_t color);
 void gfx_draw_rect(gfx_t *g, int x, int y, int w, int h, uint8_t color);
+void gfx_draw_dashed_rect(gfx_t *g, int x, int y, int w, int h, uint8_t color, int dash,
+                          int gap);
 
 /** Invert a rectangular region (black↔white; red/yellow unchanged). */
 void gfx_invert_rect(gfx_t *g, int x, int y, int w, int h);
+
+/**
+ * Encode `text` as a QR and draw modules at (x,y) with `module_px`×`module_px` cells.
+ * Returns the drawn side length in pixels (modules × module_px), or <0 on error.
+ */
+int gfx_draw_qrcode(gfx_t *g, int x, int y, int module_px, const char *text);
 
 /**
  * Rotate portrait buffer → panel landscape 768×552 and display.

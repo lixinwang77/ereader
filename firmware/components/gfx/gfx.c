@@ -5,6 +5,7 @@
 
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "qrcode.h"
 
 static const char *TAG = "gfx";
 
@@ -102,6 +103,109 @@ void gfx_draw_rect(gfx_t *g, int x, int y, int w, int h, uint8_t color)
     gfx_draw_hline(g, x, y + h - 1, w, color);
     gfx_draw_vline(g, x, y, h, color);
     gfx_draw_vline(g, x + w - 1, y, h, color);
+}
+
+static void draw_dashed_span_h(gfx_t *g, int x, int y, int w, uint8_t color, int dash, int gap)
+{
+    if (dash < 1) {
+        dash = 1;
+    }
+    if (gap < 1) {
+        gap = 1;
+    }
+    int i = 0;
+    while (i < w) {
+        int run = dash;
+        if (i + run > w) {
+            run = w - i;
+        }
+        gfx_draw_hline(g, x + i, y, run, color);
+        i += run + gap;
+    }
+}
+
+static void draw_dashed_span_v(gfx_t *g, int x, int y, int h, uint8_t color, int dash, int gap)
+{
+    if (dash < 1) {
+        dash = 1;
+    }
+    if (gap < 1) {
+        gap = 1;
+    }
+    int i = 0;
+    while (i < h) {
+        int run = dash;
+        if (i + run > h) {
+            run = h - i;
+        }
+        gfx_draw_vline(g, x, y + i, run, color);
+        i += run + gap;
+    }
+}
+
+void gfx_draw_dashed_rect(gfx_t *g, int x, int y, int w, int h, uint8_t color, int dash, int gap)
+{
+    if (!g || w <= 0 || h <= 0) {
+        return;
+    }
+    draw_dashed_span_h(g, x, y, w, color, dash, gap);
+    draw_dashed_span_h(g, x, y + h - 1, w, color, dash, gap);
+    draw_dashed_span_v(g, x, y, h, color, dash, gap);
+    draw_dashed_span_v(g, x + w - 1, y, h, color, dash, gap);
+}
+
+typedef struct {
+    gfx_t *g;
+    int x;
+    int y;
+    int module_px;
+    int side_px;
+} qr_draw_ctx_t;
+
+static qr_draw_ctx_t s_qr_draw;
+
+static void qr_display_cb(esp_qrcode_handle_t qrcode)
+{
+    if (!s_qr_draw.g || s_qr_draw.module_px <= 0) {
+        s_qr_draw.side_px = -1;
+        return;
+    }
+    int n = esp_qrcode_get_size(qrcode);
+    if (n <= 0) {
+        s_qr_draw.side_px = -1;
+        return;
+    }
+    const int m = s_qr_draw.module_px;
+    for (int yy = 0; yy < n; yy++) {
+        for (int xx = 0; xx < n; xx++) {
+            if (esp_qrcode_get_module(qrcode, xx, yy)) {
+                gfx_fill_rect(s_qr_draw.g, s_qr_draw.x + xx * m, s_qr_draw.y + yy * m, m, m,
+                              EPD_COLOR_BLACK);
+            }
+        }
+    }
+    s_qr_draw.side_px = n * m;
+}
+
+int gfx_draw_qrcode(gfx_t *g, int x, int y, int module_px, const char *text)
+{
+    if (!g || !text || module_px <= 0) {
+        return -1;
+    }
+    s_qr_draw.g = g;
+    s_qr_draw.x = x;
+    s_qr_draw.y = y;
+    s_qr_draw.module_px = module_px;
+    s_qr_draw.side_px = -1;
+
+    esp_qrcode_config_t cfg = ESP_QRCODE_CONFIG_DEFAULT();
+    cfg.display_func = qr_display_cb;
+    cfg.max_qrcode_version = 8;
+    cfg.qrcode_ecc_level = ESP_QRCODE_ECC_LOW;
+    if (esp_qrcode_generate(&cfg, text) != ESP_OK) {
+        return -1;
+    }
+    return s_qr_draw.side_px;
 }
 
 void gfx_invert_rect(gfx_t *g, int x, int y, int w, int h)
