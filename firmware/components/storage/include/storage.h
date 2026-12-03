@@ -1,0 +1,59 @@
+#pragma once
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "esp_err.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define STORAGE_BOOK_ID_MAX 64
+#define STORAGE_TITLE_MAX   128
+
+typedef struct {
+    char id[STORAGE_BOOK_ID_MAX];
+    char title[STORAGE_TITLE_MAX];
+    size_t size;
+    uint32_t progress_pct; /* 0 until reader exists */
+} storage_book_info_t;
+
+typedef struct {
+    const char *backend; /* "sd" or "littlefs" */
+    const char *books_dir;
+    const char *web_dir;
+    size_t free_bytes;
+    size_t total_bytes;
+    bool sd_mounted;
+    bool web_mounted;
+} storage_status_t;
+
+/**
+ * Mount LittleFS (`web` partition) for static transfer page.
+ * Mount SD/FATFS for books when present; else LittleFS books fallback on `storage`.
+ */
+esp_err_t storage_init(void);
+
+esp_err_t storage_get_status(storage_status_t *out);
+
+/** Absolute VFS dirs (no trailing slash). */
+const char *storage_books_dir(void);
+const char *storage_web_dir(void);
+const char *storage_tmp_dir(void);
+
+esp_err_t storage_list_books(storage_book_info_t *out, size_t max, size_t *count);
+esp_err_t storage_delete_book(const char *id);
+
+/** Upload session helpers (temp → final .ebk). */
+esp_err_t storage_upload_begin(const char *id, size_t total_size, uint32_t crc32, const char *title);
+esp_err_t storage_upload_chunk(const char *id, size_t offset, const uint8_t *data, size_t len, uint32_t chunk_crc32);
+esp_err_t storage_upload_status(const char *id, size_t *received, size_t *total, bool *exists);
+esp_err_t storage_upload_commit(const char *id);
+
+bool storage_valid_id(const char *id);
+
+#ifdef __cplusplus
+}
+#endif

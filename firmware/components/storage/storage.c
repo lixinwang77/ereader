@@ -1,0 +1,527 @@
+/*
+ * Book + web storage for SoftAP transfer (docs §5–6).
+ * - LittleFS partition `web`: static transfer page
+ * - Books: SD/FATFS preferred; LittleFS `storage` fallback when SD absent
+ */
+#include "storage.h"
+
+#include <ctype.h>
+#include <dirent.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include "esp_check.h"
+#include "esp_log.h"
+#include "esp_littlefs.h"
+#include "esp_vfs_fat.h"
+#include "sdkconfig.h"
+#if CONFIG_EREADER_SD_ENABLE
+#include "driver/sdmmc_host.h"
+#include "sdmmc_cmd.h"
+#endif
+
+static const char *TAG = "storage";
+
+#define WEB_BASE      "/www"
+#define LFS_BOOKS_BASE "/storage"
+#define SD_BASE       "/sdcard"
+#define MAX_UPLOAD    (16 * 1024 * 1024)
+#define META_EXT      ".meta"
+#define PART_EXT      ".part"
+#define EBK_EXT       ".ebk"
+
+typedef struct {
+    size_t total;
+    uint32_t crc32;
+    char title[STORAGE_TITLE_MAX];
+} upload_meta_t;
+
+static bool s_web_ok;
+static bool s_sd_ok;
+static bool s_lfs_books_ok;
+static char s_books_dir[48];
+static char s_tmp_dir[56];
+static const char *s_backend = "none";
+
+#if CONFIG_EREADER_SD_ENABLE
+static sdmmc_card_t *s_sd_card;
+#endif
+
+/* ---- CRC32 (IEEE) ---- */
+
+static uint32_t crc32_update(uint32_t crc, const uint8_t *data, size_t len)
+{
+    crc = ~crc;
+    for (size_t i = 0; i < len; i++) {
+        crc ^= data[i];
+        for (int b = 0; b < 8; b++) {
+            uint32_t mask = -(crc & 1u);
+            crc = (crc >> 1) ^ (0xEDB88320u & mask);
+        }
+    }
+    return ~crc;
+}
+
+static uint32_t crc32_file(FILE *f, size_t *out_len)
+{
+    uint8_t buf[1024];
+    uint32_t crc = 0;
+    size_t total = 0;
+    size_t n;
+    rewind(f);
+    while ((n = fread(buf, 1, sizeof(buf), f)) > 0) {
+        crc = crc32_update(crc, buf, n);
+        total += n;
+    }
+    if (out_len) {
+        *out_len = total;
+    }
+    return crc;
+}
+
+bool storage_valid_id(const char *id)
+{
+    if (!id || !id[0] || strlen(id) >= STORAGE_BOOK_ID_MAX) {
+        return false;
+    }
+    for (const char *p = id; *p; p++) {
+        if (!(isalnum((unsigned char)*p) || *p == '-' || *p == '_')) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static esp_err_t mkdir_p(const char *path)
+{
+    struct stat st;
+    if (stat(path, &st) == 0) {
+        return S_ISDIR(st.st_mode) ? ESP_OK : ESP_ERR_INVALID_STATE;
+    }
+    if (mkdir(path, 0755) != 0) {
+        return ESP_FAIL;
+    }
+    return ESP_OK;
+}
+
+static void set_books_root(const char *root, const char *backend)
+{
+    snprintf(s_books_dir, sizeof(s_books_dir), "%s/books", root);
+    snprintf(s_tmp_dir, sizeof(s_tmp_dir), "%s/books/.tmp", root);
+    s_backend = backend;
+    (void)mkdir_p(s_books_dir);
+    (void)mkdir_p(s_tmp_dir);
+}
+
+static esp_err_t mount_web_littlefs(void)
+{
+    esp_vfs_littlefs_conf_t conf = {
+        .base_path = WEB_BASE,
+        .partition_label = "web",
+        .format_if_mount_failed = true,
+        .dont_mount = false,
+    };
+    esp_err_t err = esp_vfs_littlefs_register(&conf);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "web LittleFS: %s", esp_err_to_name(err));
+        return err;
+    }
+    s_web_ok = true;
+    ESP_LOGI(TAG, "web LittleFS at %s", WEB_BASE);
+    return ESP_OK;
+}
+
+static esp_err_t mount_books_littlefs_fallback(void)
+{
+    esp_vfs_littlefs_conf_t conf = {
+        .base_path = LFS_BOOKS_BASE,
+        .partition_label = "storage",
+        .format_if_mount_failed = true,
+        .dont_mount = false,
+    };
+    esp_err_t err = esp_vfs_littlefs_register(&conf);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "books LittleFS fallback: %s", esp_err_to_name(err));
+        return err;
+    }
+    s_lfs_books_ok = true;
+    set_books_root(LFS_BOOKS_BASE, "littlefs");
+    ESP_LOGW(TAG, "books on LittleFS fallback %s (no SD)", s_books_dir);
+    return ESP_OK;
+}
+
+#if CONFIG_EREADER_SD_ENABLE
+static esp_err_t mount_sd(void)
+{
+    esp_vfs_fat_sdmmc_mount_config_t mount_config = {
+        .format_if_mount_failed = false,
+        .max_files = 8,
+        .allocation_unit_size = 16 * 1024,
+    };
+    sdmmc_host_t host = SDMMC_HOST_DEFAULT();
+    host.max_freq_khz = SDMMC_FREQ_DEFAULT;
+
+    sdmmc_slot_config_t slot = SDMMC_SLOT_CONFIG_DEFAULT();
+    slot.width = 1;
+    slot.clk = CONFIG_EREADER_SD_CLK_GPIO;
+    slot.cmd = CONFIG_EREADER_SD_CMD_GPIO;
+    slot.d0 = CONFIG_EREADER_SD_D0_GPIO;
+    slot.flags |= SDMMC_SLOT_FLAG_INTERNAL_PULLUP;
+
+    esp_err_t err = esp_vfs_fat_sdmmc_mount(SD_BASE, &host, &slot, &mount_config, &s_sd_card);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "SD mount failed (%s) — will use LittleFS books fallback",
+                 esp_err_to_name(err));
+        return err;
+    }
+    s_sd_ok = true;
+    set_books_root(SD_BASE, "sd");
+    ESP_LOGI(TAG, "SD mounted; books at %s", s_books_dir);
+    return ESP_OK;
+}
+#endif
+
+esp_err_t storage_init(void)
+{
+    ESP_RETURN_ON_ERROR(mount_web_littlefs(), TAG, "web");
+
+#if CONFIG_EREADER_SD_ENABLE
+    if (mount_sd() != ESP_OK) {
+        ESP_RETURN_ON_ERROR(mount_books_littlefs_fallback(), TAG, "books fb");
+    }
+#else
+    ESP_RETURN_ON_ERROR(mount_books_littlefs_fallback(), TAG, "books fb");
+#endif
+    return ESP_OK;
+}
+
+esp_err_t storage_get_status(storage_status_t *out)
+{
+    if (!out) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    memset(out, 0, sizeof(*out));
+    out->backend = s_backend;
+    out->books_dir = s_books_dir;
+    out->web_dir = WEB_BASE;
+    out->sd_mounted = s_sd_ok;
+    out->web_mounted = s_web_ok;
+
+    if (s_sd_ok) {
+        uint64_t total = 0, free_b = 0;
+        if (esp_vfs_fat_info(SD_BASE, &total, &free_b) == ESP_OK) {
+            out->total_bytes = (size_t)total;
+            out->free_bytes = (size_t)free_b;
+        }
+    } else if (s_lfs_books_ok) {
+        size_t total = 0, used = 0;
+        if (esp_littlefs_info("storage", &total, &used) == ESP_OK) {
+            out->total_bytes = total;
+            out->free_bytes = (total > used) ? (total - used) : 0;
+        }
+    }
+    return ESP_OK;
+}
+
+const char *storage_books_dir(void)
+{
+    return s_books_dir;
+}
+
+const char *storage_web_dir(void)
+{
+    return WEB_BASE;
+}
+
+const char *storage_tmp_dir(void)
+{
+    return s_tmp_dir;
+}
+
+static void paths_for_id(const char *id, char *ebk, size_t ebk_len,
+                         char *part, size_t part_len, char *meta, size_t meta_len)
+{
+    snprintf(ebk, ebk_len, "%s/%s%s", s_books_dir, id, EBK_EXT);
+    snprintf(part, part_len, "%s/%s%s", s_tmp_dir, id, PART_EXT);
+    snprintf(meta, meta_len, "%s/%s%s", s_tmp_dir, id, META_EXT);
+}
+
+static esp_err_t read_title_from_ebk(const char *path, char *title, size_t title_len)
+{
+    title[0] = '\0';
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        return ESP_FAIL;
+    }
+    char magic[4];
+    uint16_t version = 0, flags = 0, title_field = 0;
+    if (fread(magic, 1, 4, f) != 4 || memcmp(magic, "EBK1", 4) != 0) {
+        fclose(f);
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (fread(&version, 2, 1, f) != 1 || fread(&flags, 2, 1, f) != 1 ||
+        fread(&title_field, 2, 1, f) != 1) {
+        fclose(f);
+        return ESP_FAIL;
+    }
+    (void)version;
+    (void)flags;
+    if (title_field >= title_len) {
+        title_field = (uint16_t)(title_len - 1);
+    }
+    if (title_field && fread(title, 1, title_field, f) != title_field) {
+        fclose(f);
+        title[0] = '\0';
+        return ESP_FAIL;
+    }
+    title[title_field] = '\0';
+    fclose(f);
+    return ESP_OK;
+}
+
+esp_err_t storage_list_books(storage_book_info_t *out, size_t max, size_t *count)
+{
+    if (!out || !count) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    *count = 0;
+    DIR *d = opendir(s_books_dir);
+    if (!d) {
+        return ESP_OK;
+    }
+    struct dirent *ent;
+    while ((ent = readdir(d)) != NULL && *count < max) {
+        const char *name = ent->d_name;
+        size_t n = strlen(name);
+        if (n < 5 || strcmp(name + n - 4, EBK_EXT) != 0) {
+            continue;
+        }
+        storage_book_info_t *b = &out[*count];
+        memset(b, 0, sizeof(*b));
+        size_t id_len = n - 4;
+        if (id_len >= STORAGE_BOOK_ID_MAX) {
+            id_len = STORAGE_BOOK_ID_MAX - 1;
+        }
+        memcpy(b->id, name, id_len);
+        b->id[id_len] = '\0';
+
+        char path[320];
+        snprintf(path, sizeof(path), "%s/%s", s_books_dir, name);
+        struct stat st;
+        if (stat(path, &st) == 0) {
+            b->size = (size_t)st.st_size;
+        }
+        if (read_title_from_ebk(path, b->title, sizeof(b->title)) != ESP_OK || !b->title[0]) {
+            strncpy(b->title, b->id, sizeof(b->title) - 1);
+        }
+        b->progress_pct = 0;
+        (*count)++;
+    }
+    closedir(d);
+    return ESP_OK;
+}
+
+esp_err_t storage_delete_book(const char *id)
+{
+    if (!storage_valid_id(id)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    char ebk[160], part[160], meta[160];
+    paths_for_id(id, ebk, sizeof(ebk), part, sizeof(part), meta, sizeof(meta));
+    unlink(part);
+    unlink(meta);
+    /* page-cache / progress placeholders for later milestones */
+    char cache[176], prog[176];
+    snprintf(cache, sizeof(cache), "%s/%s.pages", s_books_dir, id);
+    snprintf(prog, sizeof(prog), "%s/%s.progress", s_books_dir, id);
+    unlink(cache);
+    unlink(prog);
+    if (unlink(ebk) != 0) {
+        struct stat st;
+        if (stat(ebk, &st) != 0) {
+            return ESP_ERR_NOT_FOUND;
+        }
+        return ESP_FAIL;
+    }
+    return ESP_OK;
+}
+
+static esp_err_t write_meta(const char *path, const upload_meta_t *m)
+{
+    FILE *f = fopen(path, "wb");
+    if (!f) {
+        return ESP_FAIL;
+    }
+    bool ok = fwrite(m, sizeof(*m), 1, f) == 1;
+    fclose(f);
+    return ok ? ESP_OK : ESP_FAIL;
+}
+
+static esp_err_t read_meta(const char *path, upload_meta_t *m)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        return ESP_ERR_NOT_FOUND;
+    }
+    bool ok = fread(m, sizeof(*m), 1, f) == 1;
+    fclose(f);
+    return ok ? ESP_OK : ESP_FAIL;
+}
+
+esp_err_t storage_upload_begin(const char *id, size_t total_size, uint32_t crc32, const char *title)
+{
+    if (!storage_valid_id(id) || total_size == 0 || total_size > MAX_UPLOAD) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    storage_status_t st;
+    storage_get_status(&st);
+    if (st.free_bytes > 0 && total_size + 4096 > st.free_bytes) {
+        return ESP_ERR_NO_MEM; /* mapped to insufficient_space by API */
+    }
+
+    char ebk[160], part[160], meta[160];
+    paths_for_id(id, ebk, sizeof(ebk), part, sizeof(part), meta, sizeof(meta));
+
+    unlink(part);
+    unlink(meta);
+
+    FILE *f = fopen(part, "wb");
+    if (!f) {
+        return ESP_FAIL;
+    }
+    /* pre-size optional: leave sparse by writing nothing; truncate to 0 */
+    fclose(f);
+
+    upload_meta_t m = {
+        .total = total_size,
+        .crc32 = crc32,
+    };
+    if (title && title[0]) {
+        strncpy(m.title, title, sizeof(m.title) - 1);
+    } else {
+        strncpy(m.title, id, sizeof(m.title) - 1);
+    }
+    return write_meta(meta, &m);
+}
+
+esp_err_t storage_upload_chunk(const char *id, size_t offset, const uint8_t *data, size_t len,
+                               uint32_t chunk_crc32)
+{
+    if (!storage_valid_id(id) || !data || len == 0 || len > (64 * 1024)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    uint32_t got = crc32_update(0, data, len);
+    if (got != chunk_crc32) {
+        return ESP_ERR_INVALID_CRC;
+    }
+
+    char ebk[160], part[160], meta[160];
+    paths_for_id(id, ebk, sizeof(ebk), part, sizeof(part), meta, sizeof(meta));
+
+    upload_meta_t m;
+    ESP_RETURN_ON_ERROR(read_meta(meta, &m), TAG, "meta");
+    if (offset + len > m.total) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+
+    FILE *f = fopen(part, "r+b");
+    if (!f) {
+        f = fopen(part, "w+b");
+    }
+    if (!f) {
+        return ESP_FAIL;
+    }
+    if (fseek(f, (long)offset, SEEK_SET) != 0) {
+        fclose(f);
+        return ESP_FAIL;
+    }
+    size_t wrote = fwrite(data, 1, len, f);
+    fclose(f);
+    return (wrote == len) ? ESP_OK : ESP_FAIL;
+}
+
+esp_err_t storage_upload_status(const char *id, size_t *received, size_t *total, bool *exists)
+{
+    if (!storage_valid_id(id) || !received || !total || !exists) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    *received = 0;
+    *total = 0;
+    *exists = false;
+
+    char ebk[160], part[160], meta[160];
+    paths_for_id(id, ebk, sizeof(ebk), part, sizeof(part), meta, sizeof(meta));
+
+    struct stat st;
+    if (stat(ebk, &st) == 0) {
+        *exists = true;
+        *received = (size_t)st.st_size;
+        *total = (size_t)st.st_size;
+        return ESP_OK;
+    }
+
+    upload_meta_t m;
+    if (read_meta(meta, &m) != ESP_OK) {
+        return ESP_ERR_NOT_FOUND;
+    }
+    *total = m.total;
+    if (stat(part, &st) == 0) {
+        *received = (size_t)st.st_size;
+    }
+    return ESP_OK;
+}
+
+esp_err_t storage_upload_commit(const char *id)
+{
+    if (!storage_valid_id(id)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    char ebk[160], part[160], meta[160];
+    paths_for_id(id, ebk, sizeof(ebk), part, sizeof(part), meta, sizeof(meta));
+
+    upload_meta_t m;
+    ESP_RETURN_ON_ERROR(read_meta(meta, &m), TAG, "meta");
+
+    FILE *f = fopen(part, "rb");
+    if (!f) {
+        return ESP_ERR_NOT_FOUND;
+    }
+    size_t len = 0;
+    uint32_t crc = crc32_file(f, &len);
+    fclose(f);
+
+    if (len != m.total) {
+        ESP_LOGW(TAG, "commit size mismatch id=%s got=%u want=%u", id, (unsigned)len,
+                 (unsigned)m.total);
+        return ESP_ERR_INVALID_SIZE;
+    }
+    if (crc != m.crc32) {
+        ESP_LOGW(TAG, "commit crc mismatch id=%s got=%08lx want=%08lx", id,
+                 (unsigned long)crc, (unsigned long)m.crc32);
+        return ESP_ERR_INVALID_CRC;
+    }
+
+    /* Require EBK1 magic so half-baked TXT is rejected until M7 converter lands. */
+    f = fopen(part, "rb");
+    if (!f) {
+        return ESP_FAIL;
+    }
+    char magic[4];
+    size_t n = fread(magic, 1, 4, f);
+    fclose(f);
+    if (n != 4 || memcmp(magic, "EBK1", 4) != 0) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    unlink(ebk);
+    if (rename(part, ebk) != 0) {
+        return ESP_FAIL;
+    }
+    unlink(meta);
+    ESP_LOGI(TAG, "committed %s (%u bytes)", ebk, (unsigned)len);
+    return ESP_OK;
+}
