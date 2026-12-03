@@ -12,7 +12,10 @@ extern "C" {
 #define TRANSFER_PROTOCOL_VERSION 1
 #define TRANSFER_FIRMWARE_VERSION "0.6.0-m6"
 
-/** Debug SoftAP identity (fixed SSID / password / AP IP for lab bring-up). */
+/**
+ * SoftAP identity — fixed by design (no per-device random password / NVS).
+ * Keep docs §6 and web/README.md in sync if these change.
+ */
 #define TRANSFER_AP_SSID     "EReader-DBG"
 #define TRANSFER_AP_PASSWORD "33355555"
 #define TRANSFER_AP_IP       "192.168.7.1"
