@@ -1059,3 +1059,69 @@ esp_err_t epd_display_fast(const uint8_t *frame)
     s_fast_lut_active = false;
     return ESP_ERR_TIMEOUT;
 }
+
+esp_err_t epd_display_partial_fast(int x, int y, int w, int h, const uint8_t *data)
+{
+    if (!s_ready || !data) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (s_cfg.variant != EPD_VARIANT_A1) {
+        return ESP_ERR_NOT_SUPPORTED;
+    }
+    if (w <= 0 || h <= 0 || (w & 3) != 0) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (x < 0 || y < 0 || x > EPD_VISIBLE_W - w || y > EPD_VISIBLE_H - h) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    int xs, xe, ys, ye;
+    logical_window_to_panel(x, y, w, h, &xs, &xe, &ys, &ye);
+
+    const epd_lut_patch_t *patches = k_lut_fast;
+    const size_t npatches = sizeof(k_lut_fast) / sizeof(k_lut_fast[0]);
+
+    for (int attempt = 0; attempt < 3; attempt++) {
+        s_busy_saw_low = 0;
+        s_fast_lut_active = true;
+        ESP_LOGI(TAG, "partial_fast attempt %d/3 lut=%s win=%d,%d %dx%d BUSY=%d",
+                 attempt + 1, k_lut_fast_name, x, y, w, h, gpio_get_level(s_cfg.busy));
+
+        esp_err_t err = panel_init_a1(true);
+        if (err != ESP_OK) {
+            continue;
+        }
+
+        int64_t t0 = now_ms();
+        err = epd_write_r20(patches, npatches);
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "R20: %s", esp_err_to_name(err));
+            continue;
+        }
+        ESP_LOGI(TAG, "R20 loaded in %lld ms", (long long)(now_ms() - t0));
+
+        t0 = now_ms();
+        err = write_partial_a1(x, y, w, h, data);
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "partial_fast write: %s", esp_err_to_name(err));
+            continue;
+        }
+        ESP_LOGI(TAG, "partial_fast written in %lld ms", (long long)(now_ms() - t0));
+
+        /* Re-arm the same window for DRF (custom LUT; PMODE already 1). */
+        epd_set_rect(xs, xe, ys, ye);
+
+        t0 = now_ms();
+        err = epd_refresh();
+        if (err != ESP_OK) {
+            continue;
+        }
+        ESP_LOGI(TAG, "panel refresh phase %lld ms", (long long)(now_ms() - t0));
+
+        (void)epd_power_off();
+        return ESP_OK;
+    }
+
+    s_fast_lut_active = false;
+    return ESP_ERR_TIMEOUT;
+}
