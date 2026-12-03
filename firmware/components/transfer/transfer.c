@@ -57,6 +57,25 @@ static void notify_sta_change(void)
     }
 }
 
+/* Drop half-open sockets after phone leaves SoftAP so httpd does not wedge. */
+static void close_httpd_client_sessions(void)
+{
+    if (!s_httpd) {
+        return;
+    }
+    int fds[8];
+    size_t fd_count = sizeof(fds) / sizeof(fds[0]);
+    if (httpd_get_client_list(s_httpd, &fd_count, fds) != ESP_OK) {
+        return;
+    }
+    for (size_t i = 0; i < fd_count; i++) {
+        (void)httpd_sess_trigger_close(s_httpd, fds[i]);
+    }
+    if (fd_count > 0) {
+        ESP_LOGI(TAG, "closed %u httpd session(s) after STA leave", (unsigned)fd_count);
+    }
+}
+
 static void on_wifi_event(void *arg, esp_event_base_t event_base, int32_t event_id, void *event_data)
 {
     (void)arg;
@@ -74,6 +93,8 @@ static void on_wifi_event(void *arg, esp_event_base_t event_base, int32_t event_
         }
         transfer_touch_activity();
         ESP_LOGI(TAG, "STA leave aid=%u count=%d", (unsigned)e->aid, s_sta_count);
+        /* Phone gone → TCP sessions are dead; purge so new joins can open :80. */
+        close_httpd_client_sessions();
         notify_sta_change();
     }
 }
@@ -325,18 +346,57 @@ static uint32_t parse_hex_u32(const char *s, bool *ok)
 
 /* ---- Static page (LittleFS, seed from embed) ---- */
 
+/* EMBED_TXTFILES appends a NUL; do not seed/serve that trailing byte. */
+static size_t embed_index_len(void)
+{
+    size_t len = (size_t)(index_html_end - index_html_start);
+    if (len > 0 && index_html_start[len - 1] == '\0') {
+        len--;
+    }
+    return len;
+}
+
+static bool index_file_matches_embed(const char *path, size_t embed_len)
+{
+    struct stat st;
+    if (stat(path, &st) != 0 || st.st_size <= 0 || (size_t)st.st_size != embed_len) {
+        return false;
+    }
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        return false;
+    }
+    uint8_t buf[512];
+    size_t off = 0;
+    while (off < embed_len) {
+        size_t want = embed_len - off;
+        if (want > sizeof(buf)) {
+            want = sizeof(buf);
+        }
+        size_t n = fread(buf, 1, want, f);
+        if (n != want || memcmp(buf, index_html_start + off, n) != 0) {
+            fclose(f);
+            return false;
+        }
+        off += n;
+    }
+    fclose(f);
+    return true;
+}
+
 static esp_err_t seed_index_html(void)
 {
     char path[64];
     snprintf(path, sizeof(path), "%s/index.html", storage_web_dir());
-    const size_t len = (size_t)(index_html_end - index_html_start);
+    const size_t len = embed_index_len();
     struct stat st;
-    if (stat(path, &st) == 0 && st.st_size > 0 && (size_t)st.st_size == len) {
-        ESP_LOGI(TAG, "index.html already present at %s (%ld bytes)", path, (long)st.st_size);
+    if (index_file_matches_embed(path, len)) {
+        ESP_LOGI(TAG, "index.html already present at %s (%u bytes, content match)", path,
+                 (unsigned)len);
         return ESP_OK;
     }
     if (stat(path, &st) == 0) {
-        ESP_LOGW(TAG, "index.html size %ld != embed %u — reseeding", (long)st.st_size,
+        ESP_LOGW(TAG, "index.html size %ld (embed %u) — reseeding content", (long)st.st_size,
                  (unsigned)len);
         unlink(path);
     }
@@ -358,7 +418,7 @@ static esp_err_t seed_index_html(void)
 
 static esp_err_t send_embedded_index(httpd_req_t *req)
 {
-    const size_t len = (size_t)(index_html_end - index_html_start);
+    const size_t len = embed_index_len();
     ESP_LOGI(TAG, "GET %s -> embed index.html (%u bytes)", req->uri, (unsigned)len);
     httpd_resp_set_type(req, "text/html; charset=utf-8");
     httpd_resp_set_hdr(req, "Cache-Control", "no-cache");
@@ -616,11 +676,16 @@ static esp_err_t handle_chunk(httpd_req_t *req, const char *id)
     free(data);
 
     if (err == ESP_ERR_INVALID_CRC) {
+        ESP_LOGW(TAG, "chunk crc mismatch id=%s offset=%u len=%u", id, (unsigned)offset,
+                 (unsigned)len);
         return send_err(req, 400, "chunk_crc_mismatch", NULL);
     }
     if (err != ESP_OK) {
+        ESP_LOGW(TAG, "chunk_failed id=%s offset=%u err=%s", id, (unsigned)offset,
+                 esp_err_to_name(err));
         return send_err(req, 400, "chunk_failed", esp_err_to_name(err));
     }
+    ESP_LOGI(TAG, "chunk ok id=%s offset=%u bytes=%u", id, (unsigned)offset, (unsigned)len);
     cJSON *o = cJSON_CreateObject();
     cJSON_AddBoolToObject(o, "ok", true);
     cJSON_AddStringToObject(o, "id", id);
@@ -651,10 +716,13 @@ static esp_err_t handle_commit(httpd_req_t *req, const char *id)
         return send_err(req, 400, "not_ebk", "file must start with EBK1 (M7 converter in web/)");
     }
     if (err != ESP_OK) {
+        ESP_LOGW(TAG, "commit_failed id=%s err=%s", id, esp_err_to_name(err));
         return send_err(req, 400, "commit_failed", esp_err_to_name(err));
     }
 
+    ESP_LOGI(TAG, "commit ok id=%s bytes=%u", id, (unsigned)received);
     if (s_cfg.on_committed) {
+        /* Title comes from EBK header on shelf; pass id here (callback only logs/reloads). */
         s_cfg.on_committed(id, id, received, s_cfg.user);
     }
 
@@ -741,7 +809,9 @@ static httpd_handle_t start_httpd(void)
     config.recv_wait_timeout = 5;
     config.send_wait_timeout = 10;
     config.max_uri_handlers = 16;
-    config.max_open_sockets = 7;
+    /* Phones open several sockets; keep low + LRU purge so SoftAP stays responsive. */
+    config.max_open_sockets = 4;
+    /* Heap books[] alone is not enough — handlers + cJSON still need headroom. */
     config.stack_size = 16384;
     config.uri_match_fn = httpd_uri_match_wildcard;
 

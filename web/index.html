@@ -165,7 +165,9 @@
       const ms = (opts && opts.timeoutMs) || 20000;
       const timer = setTimeout(() => ctrl.abort(), ms);
       try {
-        const res = await fetch(path, { ...(opts || {}), signal: ctrl.signal });
+        const fetchOpts = { ...(opts || {}), signal: ctrl.signal };
+        delete fetchOpts.timeoutMs;
+        const res = await fetch(path, fetchOpts);
         const text = await res.text();
         let json = null;
         try { json = JSON.parse(text); } catch (_) {}
@@ -182,6 +184,11 @@
       } finally {
         clearTimeout(timer);
       }
+    }
+
+    function setBusy(busy) {
+      btn.disabled = busy;
+      document.getElementById("btnTxt").disabled = busy;
     }
 
     async function loadInfo() {
@@ -260,7 +267,11 @@
 
       setStatus("提交中… commit");
       await yieldUI();
-      await api("/api/books/" + encodeURIComponent(id) + "/commit", { method: "POST" });
+      /* Commit CRC over LittleFS can exceed the default 20s chunk timeout. */
+      await api("/api/books/" + encodeURIComponent(id) + "/commit", {
+        method: "POST",
+        timeoutMs: 60000,
+      });
       setStatus("上传成功：" + id + "（" + formatBytes(total) + "，" + totalChunks + " 块）");
       /* Do not turn a shelf-refresh failure into 上传失败 after commit already succeeded. */
       try {
@@ -282,7 +293,7 @@
       ev.preventDefault();
       const file = fileInput.files && fileInput.files[0];
       if (!file) return;
-      btn.disabled = true;
+      setBusy(true);
       setStatus("开始上传");
       await yieldUI();
       try {
@@ -295,14 +306,14 @@
       } catch (e) {
         setStatus("上传失败：" + (e && e.message ? e.message : e), true);
       } finally {
-        btn.disabled = false;
+        setBusy(false);
       }
     });
 
     document.getElementById("btnTxt").addEventListener("click", async () => {
       const file = fileInput.files && fileInput.files[0];
       if (!file) { setStatus("先选一个 .txt", true); return; }
-      btn.disabled = true;
+      setBusy(true);
       setStatus("开始上传");
       await yieldUI();
       try {
@@ -316,7 +327,7 @@
       } catch (e) {
         setStatus("上传失败：" + (e && e.message ? e.message : e), true);
       } finally {
-        btn.disabled = false;
+        setBusy(false);
       }
     });
 
