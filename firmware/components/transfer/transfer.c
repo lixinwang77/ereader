@@ -17,6 +17,7 @@
 #include "esp_http_server.h"
 #include "esp_log.h"
 #include "esp_netif.h"
+#include "esp_timer.h"
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -35,6 +36,47 @@ static bool s_wifi_ready;
 static char s_ssid[32];
 static char s_password[17];
 static SemaphoreHandle_t s_lock;
+static int s_sta_count;
+static int64_t s_last_activity_ms;
+static bool s_wifi_events_registered;
+
+static int64_t transfer_now_ms(void)
+{
+    return esp_timer_get_time() / 1000;
+}
+
+static void transfer_touch_activity(void)
+{
+    s_last_activity_ms = transfer_now_ms();
+}
+
+static void notify_sta_change(void)
+{
+    if (s_cfg.on_sta_change) {
+        s_cfg.on_sta_change(s_sta_count, s_cfg.user);
+    }
+}
+
+static void on_wifi_event(void *arg, esp_event_base_t event_base, int32_t event_id, void *event_data)
+{
+    (void)arg;
+    (void)event_base;
+    if (event_id == WIFI_EVENT_AP_STACONNECTED) {
+        wifi_event_ap_staconnected_t *e = event_data;
+        s_sta_count++;
+        transfer_touch_activity();
+        ESP_LOGI(TAG, "STA join aid=%u count=%d", (unsigned)e->aid, s_sta_count);
+        notify_sta_change();
+    } else if (event_id == WIFI_EVENT_AP_STADISCONNECTED) {
+        wifi_event_ap_stadisconnected_t *e = event_data;
+        if (s_sta_count > 0) {
+            s_sta_count--;
+        }
+        transfer_touch_activity();
+        ESP_LOGI(TAG, "STA leave aid=%u count=%d", (unsigned)e->aid, s_sta_count);
+        notify_sta_change();
+    }
+}
 
 /* ---- SoftAP ---- */
 
@@ -113,9 +155,22 @@ static esp_err_t wifi_softap_start(void)
     ap.ap.pmf_cfg.required = false;
 
     ESP_RETURN_ON_ERROR(esp_wifi_set_config(WIFI_IF_AP, &ap), TAG, "ap config");
+
+    if (!s_wifi_events_registered) {
+        ESP_RETURN_ON_ERROR(esp_event_handler_register(WIFI_EVENT, WIFI_EVENT_AP_STACONNECTED,
+                                                       &on_wifi_event, NULL),
+                            TAG, "sta conn");
+        ESP_RETURN_ON_ERROR(esp_event_handler_register(WIFI_EVENT, WIFI_EVENT_AP_STADISCONNECTED,
+                                                       &on_wifi_event, NULL),
+                            TAG, "sta disc");
+        s_wifi_events_registered = true;
+    }
+
     ESP_RETURN_ON_ERROR(esp_wifi_start(), TAG, "wifi start");
     ESP_RETURN_ON_ERROR(softap_set_ip(ap_netif), TAG, "ap ip 192.168.7.1");
     s_wifi_ready = true;
+    s_sta_count = 0;
+    transfer_touch_activity();
     ESP_LOGI(TAG, "SoftAP SSID=%s password=%s URL=http://%s/", s_ssid, s_password, TRANSFER_AP_IP);
     return ESP_OK;
 }
@@ -318,6 +373,7 @@ static const char *mime_for(const char *path)
 
 static esp_err_t handle_static(httpd_req_t *req)
 {
+    transfer_touch_activity();
     const char *uri = req->uri;
     ESP_LOGI(TAG, "HTTP method=%d %s", (int)req->method, uri);
     const bool want_index = (!strcmp(uri, "/") || !strcmp(uri, "/index.html"));
@@ -388,6 +444,7 @@ static esp_err_t handle_static(httpd_req_t *req)
 
 static esp_err_t handle_info(httpd_req_t *req)
 {
+    transfer_touch_activity();
     storage_status_t st;
     storage_get_status(&st);
     cJSON *o = cJSON_CreateObject();
@@ -407,6 +464,7 @@ static esp_err_t handle_info(httpd_req_t *req)
 
 static esp_err_t handle_books_list(httpd_req_t *req)
 {
+    transfer_touch_activity();
     storage_book_info_t books[64];
     size_t count = 0;
     storage_list_books(books, 64, &count);
@@ -602,6 +660,7 @@ static esp_err_t handle_delete(httpd_req_t *req, const char *id)
 
 static esp_err_t handle_books_dispatch(httpd_req_t *req)
 {
+    transfer_touch_activity();
     char id[STORAGE_BOOK_ID_MAX];
     char action[16];
     if (!parse_book_path(req->uri, id, sizeof(id), action, sizeof(action))) {
@@ -708,6 +767,7 @@ esp_err_t transfer_stop(void)
         esp_wifi_deinit();
         s_wifi_ready = false;
     }
+    s_sta_count = 0;
     return ESP_OK;
 }
 
@@ -721,4 +781,14 @@ esp_err_t transfer_get_ap_info(transfer_ap_info_t *out)
     strncpy(out->password, s_password, sizeof(out->password) - 1);
     strncpy(out->ip, TRANSFER_AP_IP, sizeof(out->ip) - 1);
     return ESP_OK;
+}
+
+int transfer_get_sta_count(void)
+{
+    return s_sta_count;
+}
+
+int64_t transfer_last_activity_ms(void)
+{
+    return s_last_activity_ms;
 }

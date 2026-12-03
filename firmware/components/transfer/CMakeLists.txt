@@ -6,6 +6,7 @@ idf_component_register(
         esp_netif
         esp_event
         esp_http_server
+        esp_timer
         storage
         espressif__cjson
     EMBED_TXTFILES "www/index.html"
