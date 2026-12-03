@@ -302,16 +302,22 @@ static int epd_busy_poll_low(uint32_t window_ms)
     return saw;
 }
 
-static void epd_set_window(int width, int ys, int ye)
+/* R83 partial-window register: xs..xe, ys..ye inclusive, PMODE=1. */
+static void epd_set_rect(int xs, int xe, int ys, int ye)
 {
     uint8_t d[9] = {
-        0x00, 0x00,
-        (uint8_t)(((width - 1) >> 8) & 0xFF), (uint8_t)((width - 1) & 0xFF),
+        (uint8_t)((xs >> 8) & 0xFF), (uint8_t)(xs & 0xFF),
+        (uint8_t)((xe >> 8) & 0xFF), (uint8_t)(xe & 0xFF),
         (uint8_t)((ys >> 8) & 0xFF), (uint8_t)(ys & 0xFF),
         (uint8_t)((ye >> 8) & 0xFF), (uint8_t)(ye & 0xFF),
         0x01,
     };
     epd_cmd(0x83, d, sizeof(d));
+}
+
+static void epd_set_window(int width, int ys, int ye)
+{
+    epd_set_rect(0, width - 1, ys, ye);
 }
 
 #define C1(c, a) do { uint8_t _d[1] = {(a)}; epd_cmd((c), _d, 1); } while (0)
@@ -513,13 +519,31 @@ static esp_err_t panel_init_a0(void)
 }
 
 /* Mirror row for 180° panel orientation (byte reverse + 2bit nibble reverse). */
-static void row_pack_mirrored(uint8_t *dst, const uint8_t *src)
+static void row_pack_mirrored_n(uint8_t *dst, const uint8_t *src, int nbytes)
 {
-    for (int i = 0; i < ROW_BYTES; i++) {
-        uint8_t s = src[ROW_BYTES - 1 - i];
+    for (int i = 0; i < nbytes; i++) {
+        uint8_t s = src[nbytes - 1 - i];
         dst[i] = (uint8_t)(((s & 0x03) << 6) | ((s & 0x0C) << 2) |
                            ((s & 0x30) >> 2) | ((s & 0xC0) >> 6));
     }
+}
+
+static void row_pack_mirrored(uint8_t *dst, const uint8_t *src)
+{
+    row_pack_mirrored_n(dst, src, ROW_BYTES);
+}
+
+/*
+ * Map a logical visible window to R83 panel coords under the same 180° /
+ * mirror convention used by write_frame_a1 (row flip + byte reverse).
+ */
+static void logical_window_to_panel(int x, int y, int w, int h,
+                                   int *xs, int *xe, int *ys, int *ye)
+{
+    *xs = EPD_VISIBLE_W - (x + w);
+    *xe = EPD_VISIBLE_W - 1 - x;
+    *ys = EPD_VISIBLE_H - (y + h);
+    *ye = EPD_VISIBLE_H - 1 - y;
 }
 
 static esp_err_t write_frame_a1(const uint8_t *buf)
@@ -759,6 +783,90 @@ esp_err_t epd_display_full(const uint8_t *frame)
         } else {
             epd_set_window(EPD_VISIBLE_W, 0, EPD_VISIBLE_H - 1);
         }
+
+        t0 = now_ms();
+        err = epd_refresh();
+        if (err != ESP_OK) {
+            continue;
+        }
+        ESP_LOGI(TAG, "panel refresh phase %lld ms", (long long)(now_ms() - t0));
+
+        (void)epd_power_off();
+        return ESP_OK;
+    }
+
+    return ESP_ERR_TIMEOUT;
+}
+
+static esp_err_t write_partial_a1(int x, int y, int w, int h, const uint8_t *data)
+{
+    static uint8_t row[ROW_BYTES];
+    const int row_bytes = w / 4;
+    int xs, xe, ys, ye;
+    uint8_t z = 0x00;
+
+    logical_window_to_panel(x, y, w, h, &xs, &xe, &ys, &ye);
+
+    ESP_LOGI(TAG, "A1 partial PON; logical=%d,%d %dx%d panel=%d..%d,%d..%d BUSY=%d",
+             x, y, w, h, xs, xe, ys, ye, gpio_get_level(s_cfg.busy));
+    ESP_RETURN_ON_ERROR(epd_cmd_when_idle(0x04, &z, 0), TAG, "pon partial");
+    (void)epd_busy_poll_low(200);
+    ESP_RETURN_ON_ERROR(epd_wait_busy(BUSY_TIMEOUT_REFRESH_MS), TAG, "pwr partial");
+
+    epd_set_rect(xs, xe, ys, ye);
+    epd_cmd(0x10, NULL, 0);
+
+    gpio_set_level(s_cfg.dc, 1);
+    gpio_set_level(s_cfg.cs, 0);
+    esp_err_t err = ESP_OK;
+    for (int j = 0; j < h && err == ESP_OK; j++) {
+        /* Logical top of window → panel bottom of window (180°). */
+        const uint8_t *src = data + (size_t)(h - 1 - j) * (size_t)row_bytes;
+        row_pack_mirrored_n(row, src, row_bytes);
+        err = spi_tx(row, (size_t)row_bytes);
+    }
+    gpio_set_level(s_cfg.cs, 1);
+    return err;
+}
+
+esp_err_t epd_display_partial(int x, int y, int w, int h, const uint8_t *data)
+{
+    if (!s_ready || !data) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (s_cfg.variant != EPD_VARIANT_A1) {
+        return ESP_ERR_NOT_SUPPORTED;
+    }
+    if (w <= 0 || h <= 0 || (w & 3) != 0) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (x < 0 || y < 0 || x > EPD_VISIBLE_W - w || y > EPD_VISIBLE_H - h) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    int xs, xe, ys, ye;
+    logical_window_to_panel(x, y, w, h, &xs, &xe, &ys, &ye);
+
+    for (int attempt = 0; attempt < 3; attempt++) {
+        s_busy_saw_low = 0;
+        ESP_LOGI(TAG, "partial attempt %d/3 win=%d,%d %dx%d BUSY=%d",
+                 attempt + 1, x, y, w, h, gpio_get_level(s_cfg.busy));
+
+        esp_err_t err = panel_init_a1();
+        if (err != ESP_OK) {
+            continue;
+        }
+
+        int64_t t0 = now_ms();
+        err = write_partial_a1(x, y, w, h, data);
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "partial write: %s", esp_err_to_name(err));
+            continue;
+        }
+        ESP_LOGI(TAG, "partial written in %lld ms", (long long)(now_ms() - t0));
+
+        /* Re-arm the same window for DRF (OTP waveform; PMODE already 1). */
+        epd_set_rect(xs, xe, ys, ye);
 
         t0 = now_ms();
         err = epd_refresh();

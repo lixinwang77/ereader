@@ -70,6 +70,23 @@ int epd_busy_level(void);
  */
 esp_err_t epd_display_full(const uint8_t *frame);
 
+/**
+ * Windowed (partial) refresh via R83 PMODE — for page/UI region updates.
+ *
+ * `x,y,w,h` are visible-glass coordinates (origin top-left of the logical
+ * buffer). `w` must be a multiple of 4 (2bpp byte boundary). `data` is a
+ * tightly packed `w*h/4` byte buffer (same colour codes as full); row stride
+ * is `w/4`, not the full-frame stride.
+ *
+ * Flow mirrors full refresh (init → PON → R83+DTM → R83+DRF → POF) but only
+ * transfers the window. OTP waveform still drives DRF, so BUSY time stays
+ * near full-refresh scale until a short custom LUT is loaded.
+ *
+ * Returns ESP_ERR_INVALID_ARG for a bad window, ESP_ERR_NOT_SUPPORTED on A0,
+ * ESP_ERR_TIMEOUT on BUSY stuck.
+ */
+esp_err_t epd_display_partial(int x, int y, int w, int h, const uint8_t *data);
+
 #ifdef __cplusplus
 }
 #endif
