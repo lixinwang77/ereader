@@ -184,6 +184,35 @@ static esp_err_t mount_sd(void)
 }
 #endif
 
+/* Linked from EMBED_FILES demo.ebk */
+extern const uint8_t demo_ebk_start[] asm("_binary_demo_ebk_start");
+extern const uint8_t demo_ebk_end[] asm("_binary_demo_ebk_end");
+
+static void seed_demo_book_if_empty(void)
+{
+    storage_book_info_t tmp[4];
+    size_t n = 0;
+    if (storage_list_books(tmp, 4, &n) != ESP_OK || n > 0) {
+        return;
+    }
+    char path[160];
+    snprintf(path, sizeof(path), "%s/demo.ebk", s_books_dir);
+    FILE *f = fopen(path, "wb");
+    if (!f) {
+        ESP_LOGW(TAG, "seed demo open failed");
+        return;
+    }
+    size_t len = (size_t)(demo_ebk_end - demo_ebk_start);
+    size_t w = fwrite(demo_ebk_start, 1, len, f);
+    fclose(f);
+    if (w == len) {
+        ESP_LOGI(TAG, "seeded demo.ebk (%u bytes)", (unsigned)len);
+    } else {
+        unlink(path);
+        ESP_LOGW(TAG, "seed demo write failed");
+    }
+}
+
 esp_err_t storage_init(void)
 {
     ESP_RETURN_ON_ERROR(mount_web_littlefs(), TAG, "web");
@@ -195,6 +224,7 @@ esp_err_t storage_init(void)
 #else
     ESP_RETURN_ON_ERROR(mount_books_littlefs_fallback(), TAG, "books fb");
 #endif
+    seed_demo_book_if_empty();
     return ESP_OK;
 }
 
@@ -317,11 +347,69 @@ esp_err_t storage_list_books(storage_book_info_t *out, size_t max, size_t *count
         if (read_title_from_ebk(path, b->title, sizeof(b->title)) != ESP_OK || !b->title[0]) {
             strncpy(b->title, b->id, sizeof(b->title) - 1);
         }
-        b->progress_pct = 0;
+        uint32_t off = 0;
+        (void)storage_load_progress(b->id, &off);
+        /* Rough % from byte offset vs file size (text ≈ file; good enough for shelf). */
+        if (b->size > 64 && off > 0) {
+            uint32_t pct = (uint32_t)((uint64_t)off * 100ull / (uint64_t)b->size);
+            if (pct > 100) {
+                pct = 100;
+            }
+            b->progress_pct = pct;
+        } else {
+            b->progress_pct = 0;
+        }
         (*count)++;
     }
     closedir(d);
     return ESP_OK;
+}
+
+esp_err_t storage_book_path(const char *id, char *buf, size_t buflen)
+{
+    if (!storage_valid_id(id) || !buf || buflen < 16) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    snprintf(buf, buflen, "%s/%s%s", s_books_dir, id, EBK_EXT);
+    return ESP_OK;
+}
+
+esp_err_t storage_load_progress(const char *id, uint32_t *offset_out)
+{
+    if (!storage_valid_id(id) || !offset_out) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    *offset_out = 0;
+    char path[176];
+    snprintf(path, sizeof(path), "%s/%s.progress", s_books_dir, id);
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        return ESP_ERR_NOT_FOUND;
+    }
+    uint32_t off = 0;
+    bool ok = fread(&off, sizeof(off), 1, f) == 1;
+    fclose(f);
+    if (!ok) {
+        return ESP_FAIL;
+    }
+    *offset_out = off;
+    return ESP_OK;
+}
+
+esp_err_t storage_save_progress(const char *id, uint32_t offset)
+{
+    if (!storage_valid_id(id)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    char path[176];
+    snprintf(path, sizeof(path), "%s/%s.progress", s_books_dir, id);
+    FILE *f = fopen(path, "wb");
+    if (!f) {
+        return ESP_FAIL;
+    }
+    bool ok = fwrite(&offset, sizeof(offset), 1, f) == 1;
+    fclose(f);
+    return ok ? ESP_OK : ESP_FAIL;
 }
 
 esp_err_t storage_delete_book(const char *id)

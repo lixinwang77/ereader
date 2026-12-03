@@ -1,9 +1,10 @@
 # N16R8V 16MB flash
-# - web: LittleFS static transfer page (docs §6/§8)
+# - factory: app (font ~270KB + WiFi SoftAP)
+# - web: LittleFS static transfer page
 # - storage: LittleFS books fallback when SD is absent
 # Name,   Type, SubType,  Offset,   Size,     Flags
 nvs,      data, nvs,      0x9000,   0x6000,
 phy_init, data, phy,      0xf000,   0x1000,
-factory,  app,  factory,  0x10000,  0x200000,
-web,      data, littlefs, 0x210000, 0x100000,
-storage,  data, littlefs, 0x310000, 0xCF0000,
+factory,  app,  factory,  0x10000,  0x300000,
+web,      data, littlefs, 0x310000, 0x100000,
+storage,  data, littlefs, 0x410000, 0xBF0000,

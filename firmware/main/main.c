@@ -1,9 +1,8 @@
 /*
- * M6 SoftAP transfer bring-up: EReader-DBG + http://192.168.7.1/
- * Panel shows SSID / password / URL; refresh again after a successful commit.
+ * eReader app: bookshelf UI (portrait 552×768) + reading entry + SoftAP transfer.
+ * Keys: PREV=Left OK=Home NEXT=Right POWER (docs §4).
  */
 #include <stdio.h>
-#include <string.h>
 
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
@@ -11,23 +10,11 @@
 #include "nvs_flash.h"
 
 #include "epd_driver.h"
-#include "panel_status.h"
-#include "transfer.h"
+#include "input.h"
+#include "storage.h"
+#include "ui.h"
 
 static const char *TAG = "app";
-
-static void on_committed(const char *book_id, const char *title, size_t bytes, void *user)
-{
-    (void)user;
-    (void)title;
-    ESP_LOGI(TAG, "book committed id=%s bytes=%u", book_id, (unsigned)bytes);
-    char l1[40], l2[40], l3[40];
-    snprintf(l1, sizeof(l1), "OK %s", book_id);
-    snprintf(l2, sizeof(l2), "%u bytes", (unsigned)bytes);
-    snprintf(l3, sizeof(l3), "http://%s", TRANSFER_AP_IP);
-    /* Full refresh is slow — only after commit, not per chunk. */
-    (void)panel_status_show(l1, l2, l3);
-}
 
 void app_main(void)
 {
@@ -37,38 +24,45 @@ void app_main(void)
         ESP_ERROR_CHECK(nvs_flash_init());
     }
 
-    ESP_LOGI(TAG, "eReader SoftAP transfer (M6) protocol=%d fw=%s",
-             TRANSFER_PROTOCOL_VERSION, TRANSFER_FIRMWARE_VERSION);
+    ESP_LOGI(TAG, "eReader bookshelf UI boot");
 
-    err = epd_init(NULL);
+    err = storage_init();
     if (err != ESP_OK) {
-        ESP_LOGE(TAG, "epd_init failed: %s (continuing without panel status)",
-                 esp_err_to_name(err));
-    }
-
-    transfer_config_t cfg = {
-        .on_committed = on_committed,
-        .user = NULL,
-    };
-    err = transfer_start(&cfg);
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "transfer_start failed: %s", esp_err_to_name(err));
+        ESP_LOGE(TAG, "storage_init: %s", esp_err_to_name(err));
         return;
     }
 
-    transfer_ap_info_t ap;
-    transfer_get_ap_info(&ap);
-    ESP_LOGI(TAG, "Join Wi-Fi SSID=%s password=%s then open http://%s/",
-             ap.ssid, ap.password, ap.ip);
+    err = epd_init(NULL);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "epd_init: %s", esp_err_to_name(err));
+        /* Continue — serial still usable for debug */
+    }
 
-    char line2[40];
-    char line3[40];
-    snprintf(line2, sizeof(line2), "PWD %s", ap.password);
-    snprintf(line3, sizeof(line3), "http://%s", TRANSFER_AP_IP);
-    (void)panel_status_show(ap.ssid, line2, line3);
+    err = input_init(NULL);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "input_init: %s", esp_err_to_name(err));
+    }
+
+    /* Too large for main task stack. */
+    static ui_state_t ui;
+    err = ui_init(&ui);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "ui_init: %s", esp_err_to_name(err));
+        return;
+    }
+
+    err = ui_show_bookshelf(&ui);
+    ESP_LOGI(TAG, "bookshelf shown (%s) books=%u", esp_err_to_name(err),
+             (unsigned)ui.book_count);
 
     while (1) {
-        ESP_LOGI(TAG, "transfer idle SSID=%s URL=http://%s/", ap.ssid, TRANSFER_AP_IP);
-        vTaskDelay(pdMS_TO_TICKS(30000));
+        input_event_t ev;
+        if (input_poll(&ev)) {
+            ESP_LOGI(TAG, "key=%d type=%d screen=%d cursor=%d", (int)ev.key, (int)ev.type,
+                     (int)ui.screen, ui.cursor);
+            ui_handle_event(&ui, &ev);
+        }
+        ui_tick(&ui);
+        vTaskDelay(pdMS_TO_TICKS(20));
     }
 }

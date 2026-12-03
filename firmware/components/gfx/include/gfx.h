@@ -1,0 +1,52 @@
+#pragma once
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "esp_err.h"
+#include "epd_driver.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Logical portrait canvas matching UI design (552×768). */
+#define GFX_W 552
+#define GFX_H 768
+#define GFX_FRAME_BYTES ((GFX_W / 4) * GFX_H)
+
+typedef struct {
+    uint8_t *buf; /* 2bpp packed, logical portrait */
+    int w;
+    int h;
+} gfx_t;
+
+esp_err_t gfx_create(gfx_t *g);
+void gfx_destroy(gfx_t *g);
+
+void gfx_clear(gfx_t *g, uint8_t color);
+void gfx_set_pixel(gfx_t *g, int x, int y, uint8_t color);
+uint8_t gfx_get_pixel(const gfx_t *g, int x, int y);
+
+void gfx_fill_rect(gfx_t *g, int x, int y, int w, int h, uint8_t color);
+void gfx_draw_hline(gfx_t *g, int x, int y, int w, uint8_t color);
+void gfx_draw_vline(gfx_t *g, int x, int y, int h, uint8_t color);
+void gfx_draw_rect(gfx_t *g, int x, int y, int w, int h, uint8_t color);
+
+/** Invert a rectangular region (black↔white; red/yellow unchanged). */
+void gfx_invert_rect(gfx_t *g, int x, int y, int w, int h);
+
+/**
+ * Rotate portrait buffer → panel landscape 768×552 and display.
+ * Rotation: panel(x,y) = (logical_y, GFX_W-1-logical_x) (90° CW).
+ * `gfx_flush` / `gfx_flush_fast` use short R20 LUT (epd_display_fast).
+ * `gfx_flush_full` uses OTP full refresh (slower, better for blank/cover).
+ */
+esp_err_t gfx_flush(const gfx_t *g);
+esp_err_t gfx_flush_fast(const gfx_t *g);
+esp_err_t gfx_flush_full(const gfx_t *g);
+
+#ifdef __cplusplus
+}
+#endif

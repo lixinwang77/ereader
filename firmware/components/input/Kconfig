@@ -1,0 +1,30 @@
+menu "eReader input (keys)"
+
+config EREADER_KEY_PREV_GPIO
+    int "PREV (Left) GPIO"
+    default 4
+    help
+        RTC GPIO recommended for deep-sleep wake.
+
+config EREADER_KEY_OK_GPIO
+    int "OK (Home) GPIO"
+    default 5
+
+config EREADER_KEY_NEXT_GPIO
+    int "NEXT (Right) GPIO"
+    default 6
+
+config EREADER_KEY_POWER_GPIO
+    int "POWER GPIO"
+    default 7
+
+config EREADER_KEY_ACTIVE_LOW
+    bool "Keys are active-low"
+    default y
+
+config EREADER_KEY_LONG_MS
+    int "Long-press threshold (ms)"
+    default 600
+    range 400 1200
+
+endmenu
