@@ -71,3 +71,26 @@ curl http://192.168.7.1/api/books
 | BUSY     | 13 |
 
 Panel variant defaults to **A1** (CS-per-byte init candidate 10).
+
+
+## Bookshelf UI
+
+Portrait **552×768** bookshelf matching the uploaded UI design (restacked on fast LUT `main`):
+
+- Header `书架` + `共 N 本`; sticky **传书**; books with `%` / `未读`; inverted selection; footer `p / P`
+- UI refreshes use **`epd_display_fast`** (short R20 LUT); privacy blank uses OTP full refresh
+- SoftAP starts **only** from 传书 (SSID `EReader-DBG`). Do **not** join that SoftAP from ubuntu-for-ai host Wi-Fi
+- Empty shelf seeds embedded `demo.ebk` once
+
+### Keys (GPIO 4/5/6/7 active-low by default)
+
+| Screen | Left (PREV) | Home (OK) | Right (NEXT) | Power |
+|--------|-------------|-----------|--------------|-------|
+| Bookshelf | short↑ / long prev page | open book / 传书 | short↓ / long next page | blank |
+| Reading | short prev page / long → shelf | long → shelf | short/hold next page | blank |
+| Transfer | any key exits | any | any | blank |
+| Blank | — | — | — | wake → bookshelf |
+
+```bash
+cd firmware && idf.py -p /dev/ttyACM0 flash monitor
+```

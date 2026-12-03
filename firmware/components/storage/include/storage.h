@@ -46,6 +46,13 @@ const char *storage_tmp_dir(void);
 esp_err_t storage_list_books(storage_book_info_t *out, size_t max, size_t *count);
 esp_err_t storage_delete_book(const char *id);
 
+/** Byte offset progress (docs: save offset, not page). Missing file → 0. */
+esp_err_t storage_load_progress(const char *id, uint32_t *offset_out);
+esp_err_t storage_save_progress(const char *id, uint32_t offset);
+
+/** Absolute path to `{id}.ebk` (buf ≥ 160). */
+esp_err_t storage_book_path(const char *id, char *buf, size_t buflen);
+
 /** Upload session helpers (temp → final .ebk). */
 esp_err_t storage_upload_begin(const char *id, size_t total_size, uint32_t crc32, const char *title);
 esp_err_t storage_upload_chunk(const char *id, size_t offset, const uint8_t *data, size_t len, uint32_t chunk_crc32);
