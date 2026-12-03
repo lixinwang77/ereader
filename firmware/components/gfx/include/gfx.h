@@ -42,10 +42,13 @@ void gfx_invert_rect(gfx_t *g, int x, int y, int w, int h);
  * Rotation: panel(x,y) = (logical_y, GFX_W-1-logical_x) (90° CW).
  * `gfx_flush` / `gfx_flush_fast` use short R20 LUT (epd_display_fast).
  * `gfx_flush_full` uses OTP full refresh (slower, better for blank/cover).
+ * `gfx_flush_region_fast` maps a portrait rect to panel glass and calls
+ * epd_display_partial_fast (w aligned to 4 on the panel axis).
  */
 esp_err_t gfx_flush(const gfx_t *g);
 esp_err_t gfx_flush_fast(const gfx_t *g);
 esp_err_t gfx_flush_full(const gfx_t *g);
+esp_err_t gfx_flush_region_fast(const gfx_t *g, int x, int y, int w, int h);
 
 #ifdef __cplusplus
 }

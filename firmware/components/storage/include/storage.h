@@ -50,6 +50,21 @@ esp_err_t storage_delete_book(const char *id);
 esp_err_t storage_load_progress(const char *id, uint32_t *offset_out);
 esp_err_t storage_save_progress(const char *id, uint32_t offset);
 
+#define STORAGE_BOOKMARKS_MAX 16
+
+/** Per-book bookmarks: sorted unique byte offsets. Missing file → count 0. */
+esp_err_t storage_load_bookmarks(const char *id, uint32_t *offsets, size_t max, size_t *count);
+esp_err_t storage_save_bookmarks(const char *id, const uint32_t *offsets, size_t count);
+
+typedef struct {
+    uint8_t font_scale;   /* 1..3 (glyph px × scale); default 2 */
+    uint8_t line_extra;   /* 0..24 px added to line height; default 0 */
+} storage_read_settings_t;
+
+/** Global reading typography prefs (LittleFS/SD under books dir). */
+esp_err_t storage_load_read_settings(storage_read_settings_t *out);
+esp_err_t storage_save_read_settings(const storage_read_settings_t *in);
+
 /** Absolute path to `{id}.ebk` (buf ≥ 160). */
 esp_err_t storage_book_path(const char *id, char *buf, size_t buflen);
 

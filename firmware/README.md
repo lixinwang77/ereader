@@ -78,18 +78,34 @@ Panel variant defaults to **A1** (CS-per-byte init candidate 10).
 Portrait **552×768** bookshelf matching the uploaded UI design (restacked on fast LUT `main`):
 
 - Header `书架` + `共 N 本`; sticky **传书**; books with `%` / `未读`; inverted selection; footer `p / P`
-- UI refreshes use **`epd_display_fast`** (short R20 LUT); privacy blank uses OTP full refresh
 - SoftAP starts **only** from 传书 (SSID `EReader-DBG`). Do **not** join that SoftAP from ubuntu-for-ai host Wi-Fi
 - Empty shelf seeds embedded `demo.ebk` once
+
+### Refresh policy
+
+| Action | Path |
+|--------|------|
+| Bookshelf / TOC / bookmarks / jump / transfer | `epd_display_fast` (full, short R20) |
+| Reading page turns + reading-menu panel | `epd_display_partial_fast` (windowed R20) |
+| Open book / chapter·bookmark·% jump / every **12** page turns / blank | OTP `epd_display_full` (ghost clear) |
+
+Progress: `{id}.progress` byte offset. Bookmarks: `{id}.bm` (≤16). Typography: `read_settings.bin` (font scale 1–3, line extra 0/8/16/24). Prefer SD; LittleFS fallback OK.
+
+TOC: EBK chapter table when `chapter_cnt ≥ 2`; else heuristic lines matching `第…回/章/节/卷`.
 
 ### Keys (GPIO 4/5/6/7 active-low by default)
 
 | Screen | Left (PREV) | Home (OK) | Right (NEXT) | Power |
 |--------|-------------|-----------|--------------|-------|
 | Bookshelf | short↑ / long prev page | open book / 传书 | short↓ / long next page | blank |
-| Reading | short prev page / long → shelf | long → shelf | short/hold next page | blank |
+| Reading | short prev page / long → shelf | short → reading menu / long → shelf | short/hold next page | blank |
+| Reading menu | short↑ / long → reading | open item; on 字号/行距 cycle value | short↓ | blank |
+| TOC / bookmarks | short↑ / long → menu | jump / add bookmark | short↓ / long: TOC next page, or **delete** bookmark | blank |
+| Jump % | short −1% / long −10% | confirm jump / long → shelf | short +1% / long +10% | blank |
 | Transfer | any key exits | any | any | blank |
 | Blank | — | — | — | wake → bookshelf |
+
+字号 labels: 小/中/大 (scale 1/2/3). 行距: 紧/标准/宽/更宽.
 
 ```bash
 cd firmware && idf.py -p /dev/ttyACM0 flash monitor
