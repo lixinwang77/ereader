@@ -1,0 +1,75 @@
+#pragma once
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "esp_err.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* 2bpp colour codes (community / MoInk measured mapping). */
+#define EPD_COLOR_BLACK  0x00
+#define EPD_COLOR_WHITE  0x01
+#define EPD_COLOR_YELLOW 0x02
+#define EPD_COLOR_RED    0x03
+
+#define EPD_VISIBLE_W 768
+#define EPD_VISIBLE_H 552
+#define EPD_FRAME_BYTES ((EPD_VISIBLE_W / 4) * EPD_VISIBLE_H) /* 105984 */
+
+typedef enum {
+    EPD_VARIANT_A0 = 0,
+    EPD_VARIANT_A1 = 1,
+} epd_variant_t;
+
+typedef struct {
+    int mosi;
+    int sck;
+    int cs;
+    int dc;
+    int rst;
+    int busy;
+    int spi_hz;
+    epd_variant_t variant;
+} epd_config_t;
+
+typedef struct {
+    const char *name;
+    uint16_t width;
+    uint16_t height;
+    size_t frame_bytes;
+    epd_variant_t variant;
+} epd_info_t;
+
+/**
+ * Fill config with Kconfig defaults (GPIO mapping from docs §3.2).
+ */
+void epd_config_defaults(epd_config_t *cfg);
+
+/**
+ * Init SPI + GPIOs. Pass NULL to use Kconfig defaults.
+ */
+esp_err_t epd_init(const epd_config_t *cfg);
+
+const epd_info_t *epd_get_info(void);
+
+/** Current BUSY pin level (0 = busy for active-low panels). */
+int epd_busy_level(void);
+
+/**
+ * Full refresh: panel init → write 2bpp frame → DISPLAY → power off.
+ * `frame` must be EPD_FRAME_BYTES of 2bpp packed pixels (MSB-first groups),
+ * row-major, top-to-bottom in the caller's logical buffer (driver applies
+ * the panel's 180° / mirror packing).
+ *
+ * On success returns ESP_OK. ESP_ERR_TIMEOUT means BUSY stuck (often NFC MCU
+ * still driving the boost board).
+ */
+esp_err_t epd_display_full(const uint8_t *frame);
+
+#ifdef __cplusplus
+}
+#endif
