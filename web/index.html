@@ -85,7 +85,10 @@
     }
     .drop-plus svg { width: 1.35rem; height: 1.35rem; display: block; }
     .drop-title { margin: 0; font-size: 1.05rem; font-weight: 700; }
-    .drop-sub { margin: 0.4rem 0 0; font-size: 0.82rem; color: var(--muted); line-height: 1.4; }
+    .drop-sub {
+      margin: 0.35rem 0 0; font-size: 0.82rem; color: var(--muted); line-height: 1.45;
+    }
+    .drop-sub + .drop-sub { margin-top: 0.15rem; }
     #file { position: absolute; width: 1px; height: 1px; opacity: 0; overflow: hidden; clip: rect(0,0,0,0); }
     #shelfStatus {
       min-height: 1.2rem; margin: -0.35rem 0 1rem; font-size: 0.86rem;
@@ -108,13 +111,14 @@
     .books { background: var(--card); border-radius: var(--radius); overflow: hidden; margin-bottom: 1.35rem; }
     .book {
       display: flex; align-items: center; gap: 0.75rem;
-      padding: 0.95rem 0.9rem 0.95rem 0; border-bottom: 1px solid var(--line);
+      padding: 0.95rem 0.9rem 0.95rem 0.85rem;
+      border-bottom: 1px solid var(--line);
+      border-left: 5px solid var(--stripe-0);
     }
+    .book.accent-0 { border-left-color: var(--stripe-0); }
+    .book.accent-1 { border-left-color: var(--stripe-1); }
+    .book.accent-2 { border-left-color: var(--stripe-2); }
     .book:last-child { border-bottom: none; }
-    .stripe {
-      width: 0.28rem; align-self: stretch; border-radius: 0 3px 3px 0;
-      flex-shrink: 0; min-height: 2.4rem;
-    }
     .book-body { flex: 1; min-width: 0; }
     .book-title {
       margin: 0; font-size: 0.98rem; font-weight: 700;
@@ -297,7 +301,8 @@
       <span class="drop-plus" aria-hidden="true">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
       </span>
-      <p class="drop-title">添加 TXT 小说</p>
+      <p class="drop-title">添加小说</p>
+      <p class="drop-sub">支持 .txt 格式</p>
       <p class="drop-sub">可多选 · 自动转换编码、识别章节</p>
     </label>
     <input id="file" type="file" accept=".txt,.ebk,text/plain,application/octet-stream" multiple />
@@ -352,7 +357,6 @@
     const CHUNK = 48 * 1024;
     const LONG_NOVEL_BYTES = 1.2 * 1024 * 1024;
     const AUTO_SPLIT = 5000;
-    const STRIPES = ["var(--stripe-0)", "var(--stripe-1)", "var(--stripe-2)"];
     const CHAPTER_RE = /(?:^|\n)[ \t\u3000]*(第[零〇一二三四五六七八九十百千万两0-9０-９]+[章节回部卷集]|Chapter\s+\d+|CHAPTER\s+\d+)[^\n]{0,40}/g;
 
     const shelfStatusEl = document.getElementById("shelfStatus");
@@ -451,8 +455,9 @@
         o += authorLen;
         const chapterCnt = u32le(buf, o); o += 4;
         const tocOffset = u32le(buf, o); o += 4;
-        /* text_offset, text_len, text_crc */
-        o += 12;
+        const textOffset = u32le(buf, o); o += 4;
+        const textLen = u32le(buf, o); o += 4;
+        o += 4; /* text_crc */
         const titles = [];
         const offsets = [];
         let p = tocOffset;
@@ -469,9 +474,71 @@
             offsets.push(pos);
           }
         }
-        return { title: title || "", chapters: { titles, offsets } };
+        return {
+          title: title || "",
+          chapters: { titles, offsets },
+          textOffset,
+          textLen,
+          tocOffset,
+          chapterCnt,
+        };
       } catch (_) {
         return null;
+      }
+    }
+
+    /** Rebuild EBK1 with a new title; keeps TOC + text (shelf reads title from file). */
+    function rewriteEbkTitle(buf, newTitle) {
+      if (!isEbkMagic(buf) || buf.length < 16) return buf;
+      let o = 4;
+      const version = u16le(buf, o); o += 2;
+      const flags = u16le(buf, o); o += 2;
+      const titleLen = u16le(buf, o); o += 2;
+      if (o + titleLen > buf.length) return buf;
+      o += titleLen;
+      const authorLen = u16le(buf, o); o += 2;
+      if (o + authorLen + 20 > buf.length) return buf;
+      const author = buf.subarray(o, o + authorLen);
+      o += authorLen;
+      const chapterCnt = u32le(buf, o); o += 4;
+      const tocOffset = u32le(buf, o); o += 4;
+      const textOffset = u32le(buf, o); o += 4;
+      const textLen = u32le(buf, o); o += 4;
+      const textCrc = u32le(buf, o); o += 4;
+      if (tocOffset > textOffset || textOffset + textLen > buf.length) return buf;
+      const toc = buf.subarray(tocOffset, textOffset);
+      const textBytes = buf.subarray(textOffset, textOffset + textLen);
+      const titleBytes = new TextEncoder().encode(newTitle);
+      const headerLen = 4 + 2 + 2 + 2 + titleBytes.length + 2 + author.length + 4 + 4 + 4 + 4 + 4;
+      const newTocOffset = headerLen;
+      const newTextOffset = newTocOffset + toc.length;
+      const header = cat([
+        new TextEncoder().encode("EBK1"),
+        u16(version), u16(flags),
+        u16(titleBytes.length), titleBytes,
+        u16(author.length), author,
+        u32(chapterCnt),
+        u32(newTocOffset),
+        u32(newTextOffset),
+        u32(textLen),
+        u32(textCrc),
+      ]);
+      return cat([header, toc, textBytes]);
+    }
+
+    /** Ensure payload EBK title matches job title before begin/chunk/commit. */
+    function ensurePayloadTitle(job) {
+      if (job.kind === "txt") {
+        job.payload = packEbk(job.title, job.text, job.chapters);
+        job.bytes = job.payload.length;
+        return;
+      }
+      if (job.payload && isEbkMagic(job.payload)) {
+        const meta = parseEbkMeta(job.payload);
+        if (!meta || normTitle(meta.title) !== normTitle(job.title)) {
+          job.payload = rewriteEbkTitle(job.payload, job.title);
+        }
+        job.bytes = job.payload.length;
       }
     }
     function extOf(name) {
@@ -644,11 +711,8 @@
       }
       books.forEach((b, i) => {
         const row = document.createElement("div");
-        row.className = "book";
+        row.className = "book accent-" + (i % 3);
         row.setAttribute("role", "listitem");
-        const stripe = document.createElement("span");
-        stripe.className = "stripe";
-        stripe.style.background = STRIPES[i % STRIPES.length];
         const body = document.createElement("div");
         body.className = "book-body";
         body.innerHTML =
@@ -680,7 +744,6 @@
             setBusy(false);
           }
         };
-        row.appendChild(stripe);
         row.appendChild(body);
         row.appendChild(del);
         booksEl.appendChild(row);
@@ -698,14 +761,20 @@
       return shelfBooks.find((b) => normTitle(b.title) === key && b.id !== exceptId) || null;
     }
 
-    function nextKeepBothTitle(base) {
+    function nextKeepBothTitle(base, selfDraft, extraTaken) {
       const root = normTitle(base) || "未命名";
       const taken = new Set(shelfBooks.map((b) => normTitle(b.title)));
       pending.forEach((d) => {
+        if (d === selfDraft) return;
         if (d.conflictMode === "skip") return;
-        taken.add(normTitle(d.uploadTitle || d.title));
+        if (d.conflictMode === "keep" && d.keepBothTitle) {
+          taken.add(normTitle(d.keepBothTitle));
+        } else {
+          taken.add(normTitle(d.title));
+        }
       });
-      if (!taken.has(root)) return root;
+      (extraTaken || []).forEach((t) => taken.add(normTitle(t)));
+      /* Root name is occupied by shelf conflict — always suffix for keep-both. */
       for (let n = 2; n < 100; n++) {
         const cand = root + " (" + n + ")";
         if (!taken.has(cand)) return cand;
@@ -833,7 +902,7 @@
       }
       d.conflict = conflict;
       if (!d.conflictMode) d.conflictMode = "replace";
-      const keepName = nextKeepBothTitle(d.title);
+      const keepName = nextKeepBothTitle(d.title, d);
       d.keepBothTitle = keepName;
       const metaLine = formatSize(conflict.size) + " · " + progressLabel(conflict.progress);
       const opts = [
@@ -1065,10 +1134,7 @@
               /* continue upload even if delete fails (may already be gone) */
             }
           }
-          if (job.kind === "txt" && !job.payload) {
-            job.payload = packEbk(job.title, job.text, job.chapters);
-            job.bytes = job.payload.length;
-          }
+          ensurePayloadTitle(job);
           await uploadBytes(job, (p) => {
             job.sent = p.sent;
             job.pct = p.pct;
@@ -1089,8 +1155,7 @@
                   title: t,
                   offset: metaNew.chapters.offsets[i] || 0,
                 }));
-                /* text_len unknown without full parse; approximate from last chapter span via payload size */
-                textLen = job.payload.length;
+                textLen = (metaNew && metaNew.textLen) || job.payload.length;
                 try {
                   const m2 = await api("/api/books/" + encodeURIComponent(job.id) + "/meta");
                   if (m2 && m2.text_len) textLen = m2.text_len;
@@ -1154,15 +1219,19 @@
       if (!pending.length || busy) return;
       const active = pending.filter((d) => d.conflictMode !== "skip");
       if (!active.length) return;
-      jobs = active.map((d) => {
+      jobs = [];
+      const reservedTitles = [];
+      active.forEach((d) => {
         let title = (d.title || "未命名").trim() || "未命名";
         if (d.conflictMode === "keep") {
-          title = d.keepBothTitle || nextKeepBothTitle(title);
+          title = nextKeepBothTitle(d.title || title, d, reservedTitles);
+          d.keepBothTitle = title;
         }
-        return {
+        reservedTitles.push(title);
+        jobs.push({
           kind: d.kind,
           title,
-          id: makeId(d.fileName || title),
+          id: makeId(title || d.fileName),
           text: d.text || null,
           chapters: d.chapters,
           payload: d.payload,
@@ -1173,7 +1242,7 @@
           sent: 0,
           bps: 0,
           error: "",
-        };
+        });
       });
       pending = [];
       showScreen("transfer");
@@ -1190,6 +1259,7 @@
     xferCancel.addEventListener("click", () => {
       if (xferCancel.disabled) return;
       if (xferCancel.dataset.mode === "resume") {
+        if (busy) return;
         jobs.forEach((j) => {
           if (j.state === "error" || j.state === "cancelled") j.state = "pending";
         });
