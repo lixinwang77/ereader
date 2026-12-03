@@ -73,6 +73,7 @@ typedef struct {
     bool transfer_active;
     int transfer_sta_count;   /* SoftAP associated stations */
     bool transfer_status_dirty; /* STA count changed → partial badge redraw */
+    bool transfer_books_dirty;  /* commit from httpd → reload shelf on UI tick */
 } ui_state_t;
 
 esp_err_t ui_init(ui_state_t *ui);

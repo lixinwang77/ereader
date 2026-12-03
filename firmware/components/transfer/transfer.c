@@ -57,6 +57,25 @@ static void notify_sta_change(void)
     }
 }
 
+/* Drop half-open sockets after phone leaves SoftAP so httpd does not wedge. */
+static void close_httpd_client_sessions(void)
+{
+    if (!s_httpd) {
+        return;
+    }
+    int fds[8];
+    size_t fd_count = sizeof(fds) / sizeof(fds[0]);
+    if (httpd_get_client_list(s_httpd, &fd_count, fds) != ESP_OK) {
+        return;
+    }
+    for (size_t i = 0; i < fd_count; i++) {
+        (void)httpd_sess_trigger_close(s_httpd, fds[i]);
+    }
+    if (fd_count > 0) {
+        ESP_LOGI(TAG, "closed %u httpd session(s) after STA leave", (unsigned)fd_count);
+    }
+}
+
 static void on_wifi_event(void *arg, esp_event_base_t event_base, int32_t event_id, void *event_data)
 {
     (void)arg;
@@ -74,6 +93,8 @@ static void on_wifi_event(void *arg, esp_event_base_t event_base, int32_t event_
         }
         transfer_touch_activity();
         ESP_LOGI(TAG, "STA leave aid=%u count=%d", (unsigned)e->aid, s_sta_count);
+        /* Phone gone → TCP sessions are dead; purge so new joins can open :80. */
+        close_httpd_client_sessions();
         notify_sta_change();
     }
 }
@@ -205,6 +226,9 @@ static esp_err_t send_err(httpd_req_t *req, int status, const char *code, const 
     return send_json(req, status, o);
 }
 
+/* Cap recv timeouts so a stalled SoftAP client cannot hang the httpd task forever. */
+#define TRANSFER_RECV_TIMEOUT_MAX 3
+
 static esp_err_t read_body_json(httpd_req_t *req, cJSON **out)
 {
     *out = NULL;
@@ -216,15 +240,23 @@ static esp_err_t read_body_json(httpd_req_t *req, cJSON **out)
         return ESP_ERR_NO_MEM;
     }
     size_t got = 0;
+    int timeouts = 0;
     while (got < (size_t)req->content_len) {
         int r = httpd_req_recv(req, buf + got, (size_t)req->content_len - got);
         if (r == HTTPD_SOCK_ERR_TIMEOUT) {
+            if (++timeouts > TRANSFER_RECV_TIMEOUT_MAX) {
+                ESP_LOGW(TAG, "body json recv timeout got=%u want=%d", (unsigned)got,
+                         (int)req->content_len);
+                free(buf);
+                return ESP_ERR_TIMEOUT;
+            }
             continue;
         }
         if (r <= 0) {
             free(buf);
             return ESP_FAIL;
         }
+        timeouts = 0;
         got += (size_t)r;
     }
     *out = cJSON_Parse(buf);
@@ -244,15 +276,23 @@ static esp_err_t read_body_raw(httpd_req_t *req, uint8_t **out, size_t *len)
         return ESP_ERR_NO_MEM;
     }
     size_t got = 0;
+    int timeouts = 0;
     while (got < (size_t)req->content_len) {
         int r = httpd_req_recv(req, (char *)buf + got, (size_t)req->content_len - got);
         if (r == HTTPD_SOCK_ERR_TIMEOUT) {
+            if (++timeouts > TRANSFER_RECV_TIMEOUT_MAX) {
+                ESP_LOGW(TAG, "body raw recv timeout got=%u want=%d", (unsigned)got,
+                         (int)req->content_len);
+                free(buf);
+                return ESP_ERR_TIMEOUT;
+            }
             continue;
         }
         if (r <= 0) {
             free(buf);
             return ESP_FAIL;
         }
+        timeouts = 0;
         got += (size_t)r;
     }
     *out = buf;
@@ -306,16 +346,60 @@ static uint32_t parse_hex_u32(const char *s, bool *ok)
 
 /* ---- Static page (LittleFS, seed from embed) ---- */
 
+/* EMBED_TXTFILES appends a NUL; do not seed/serve that trailing byte. */
+static size_t embed_index_len(void)
+{
+    size_t len = (size_t)(index_html_end - index_html_start);
+    if (len > 0 && index_html_start[len - 1] == '\0') {
+        len--;
+    }
+    return len;
+}
+
+static bool index_file_matches_embed(const char *path, size_t embed_len)
+{
+    struct stat st;
+    if (stat(path, &st) != 0 || st.st_size <= 0 || (size_t)st.st_size != embed_len) {
+        return false;
+    }
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        return false;
+    }
+    uint8_t buf[512];
+    size_t off = 0;
+    while (off < embed_len) {
+        size_t want = embed_len - off;
+        if (want > sizeof(buf)) {
+            want = sizeof(buf);
+        }
+        size_t n = fread(buf, 1, want, f);
+        if (n != want || memcmp(buf, index_html_start + off, n) != 0) {
+            fclose(f);
+            return false;
+        }
+        off += n;
+    }
+    fclose(f);
+    return true;
+}
+
 static esp_err_t seed_index_html(void)
 {
     char path[64];
     snprintf(path, sizeof(path), "%s/index.html", storage_web_dir());
+    const size_t len = embed_index_len();
     struct stat st;
-    if (stat(path, &st) == 0 && st.st_size > 0) {
-        ESP_LOGI(TAG, "index.html already present at %s (%ld bytes)", path, (long)st.st_size);
+    if (index_file_matches_embed(path, len)) {
+        ESP_LOGI(TAG, "index.html already present at %s (%u bytes, content match)", path,
+                 (unsigned)len);
         return ESP_OK;
     }
-    const size_t len = (size_t)(index_html_end - index_html_start);
+    if (stat(path, &st) == 0) {
+        ESP_LOGW(TAG, "index.html size %ld (embed %u) — reseeding content", (long)st.st_size,
+                 (unsigned)len);
+        unlink(path);
+    }
     FILE *f = fopen(path, "wb");
     if (!f) {
         ESP_LOGE(TAG, "seed fopen(%s) failed — will serve embed fallback", path);
@@ -334,7 +418,7 @@ static esp_err_t seed_index_html(void)
 
 static esp_err_t send_embedded_index(httpd_req_t *req)
 {
-    const size_t len = (size_t)(index_html_end - index_html_start);
+    const size_t len = embed_index_len();
     ESP_LOGI(TAG, "GET %s -> embed index.html (%u bytes)", req->uri, (unsigned)len);
     httpd_resp_set_type(req, "text/html; charset=utf-8");
     httpd_resp_set_hdr(req, "Cache-Control", "no-cache");
@@ -465,26 +549,42 @@ static esp_err_t handle_info(httpd_req_t *req)
 static esp_err_t handle_books_list(httpd_req_t *req)
 {
     transfer_touch_activity();
-    storage_book_info_t books[64];
+    /* Heap, not stack: 64×storage_book_info_t is ~13KB and blows default httpd stack. */
+    enum { kMaxBooks = 64 };
+    storage_book_info_t *books = calloc(kMaxBooks, sizeof(*books));
+    if (!books) {
+        return send_err(req, 500, "no_mem", NULL);
+    }
     size_t count = 0;
-    storage_list_books(books, 64, &count);
+    storage_list_books(books, kMaxBooks, &count);
     cJSON *arr = cJSON_CreateArray();
+    if (!arr) {
+        free(books);
+        return send_err(req, 500, "no_mem", NULL);
+    }
     for (size_t i = 0; i < count; i++) {
         cJSON *b = cJSON_CreateObject();
+        if (!b) {
+            continue;
+        }
         cJSON_AddStringToObject(b, "id", books[i].id);
         cJSON_AddStringToObject(b, "title", books[i].title);
         cJSON_AddNumberToObject(b, "size", (double)books[i].size);
         cJSON_AddNumberToObject(b, "progress", (double)books[i].progress_pct);
         cJSON_AddItemToArray(arr, b);
     }
+    free(books);
+    ESP_LOGI(TAG, "GET /api/books count=%u", (unsigned)count);
     return send_json(req, 200, arr);
 }
 
 static esp_err_t handle_begin(httpd_req_t *req, const char *id)
 {
+    ESP_LOGI(TAG, "begin id=%s content_len=%d", id, (int)req->content_len);
     cJSON *body = NULL;
     esp_err_t err = read_body_json(req, &body);
     if (err != ESP_OK) {
+        ESP_LOGW(TAG, "begin bad_json id=%s err=%s", id, esp_err_to_name(err));
         return send_err(req, 400, "bad_json", esp_err_to_name(err));
     }
     cJSON *size_j = cJSON_GetObjectItem(body, "size");
@@ -520,11 +620,14 @@ static esp_err_t handle_begin(httpd_req_t *req, const char *id)
     cJSON_Delete(body);
 
     if (err == ESP_ERR_NO_MEM) {
+        ESP_LOGW(TAG, "begin insufficient_space id=%s size=%u", id, (unsigned)size);
         return send_err(req, 507, "insufficient_space", NULL);
     }
     if (err != ESP_OK) {
+        ESP_LOGW(TAG, "begin_failed id=%s err=%s", id, esp_err_to_name(err));
         return send_err(req, 400, "begin_failed", esp_err_to_name(err));
     }
+    ESP_LOGI(TAG, "begin ok id=%s size=%u", id, (unsigned)size);
     cJSON *o = cJSON_CreateObject();
     cJSON_AddBoolToObject(o, "ok", true);
     cJSON_AddStringToObject(o, "id", id);
@@ -534,6 +637,7 @@ static esp_err_t handle_begin(httpd_req_t *req, const char *id)
 
 static esp_err_t handle_chunk(httpd_req_t *req, const char *id)
 {
+    ESP_LOGI(TAG, "chunk id=%s content_len=%d", id, (int)req->content_len);
     char offset_s[16] = {0};
     char crc_s[16] = {0};
     char query[96] = {0};
@@ -572,11 +676,16 @@ static esp_err_t handle_chunk(httpd_req_t *req, const char *id)
     free(data);
 
     if (err == ESP_ERR_INVALID_CRC) {
+        ESP_LOGW(TAG, "chunk crc mismatch id=%s offset=%u len=%u", id, (unsigned)offset,
+                 (unsigned)len);
         return send_err(req, 400, "chunk_crc_mismatch", NULL);
     }
     if (err != ESP_OK) {
+        ESP_LOGW(TAG, "chunk_failed id=%s offset=%u err=%s", id, (unsigned)offset,
+                 esp_err_to_name(err));
         return send_err(req, 400, "chunk_failed", esp_err_to_name(err));
     }
+    ESP_LOGI(TAG, "chunk ok id=%s offset=%u bytes=%u", id, (unsigned)offset, (unsigned)len);
     cJSON *o = cJSON_CreateObject();
     cJSON_AddBoolToObject(o, "ok", true);
     cJSON_AddStringToObject(o, "id", id);
@@ -587,6 +696,7 @@ static esp_err_t handle_chunk(httpd_req_t *req, const char *id)
 
 static esp_err_t handle_commit(httpd_req_t *req, const char *id)
 {
+    ESP_LOGI(TAG, "commit id=%s", id);
     if (xSemaphoreTake(s_lock, pdMS_TO_TICKS(15000)) != pdTRUE) {
         return send_err(req, 503, "busy", NULL);
     }
@@ -606,10 +716,13 @@ static esp_err_t handle_commit(httpd_req_t *req, const char *id)
         return send_err(req, 400, "not_ebk", "file must start with EBK1 (M7 converter in web/)");
     }
     if (err != ESP_OK) {
+        ESP_LOGW(TAG, "commit_failed id=%s err=%s", id, esp_err_to_name(err));
         return send_err(req, 400, "commit_failed", esp_err_to_name(err));
     }
 
+    ESP_LOGI(TAG, "commit ok id=%s bytes=%u", id, (unsigned)received);
     if (s_cfg.on_committed) {
+        /* Title comes from EBK header on shelf; pass id here (callback only logs/reloads). */
         s_cfg.on_committed(id, id, received, s_cfg.user);
     }
 
@@ -661,9 +774,11 @@ static esp_err_t handle_delete(httpd_req_t *req, const char *id)
 static esp_err_t handle_books_dispatch(httpd_req_t *req)
 {
     transfer_touch_activity();
+    ESP_LOGI(TAG, "HTTP method=%d %s", (int)req->method, req->uri);
     char id[STORAGE_BOOK_ID_MAX];
     char action[16];
     if (!parse_book_path(req->uri, id, sizeof(id), action, sizeof(action))) {
+        ESP_LOGW(TAG, "bad_book_path %s", req->uri);
         return send_err(req, 400, "bad_book_path", req->uri);
     }
 
@@ -690,10 +805,14 @@ static httpd_handle_t start_httpd(void)
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
     config.server_port = 80;
     config.lru_purge_enable = true;
-    config.recv_wait_timeout = 30;
-    config.send_wait_timeout = 30;
+    /* Shorter than default so stalled SoftAP POSTs fail fast (see TRANSFER_RECV_TIMEOUT_MAX). */
+    config.recv_wait_timeout = 5;
+    config.send_wait_timeout = 10;
     config.max_uri_handlers = 16;
-    config.stack_size = 10240;
+    /* Phones open several sockets; keep low + LRU purge so SoftAP stays responsive. */
+    config.max_open_sockets = 4;
+    /* Heap books[] alone is not enough — handlers + cJSON still need headroom. */
+    config.stack_size = 16384;
     config.uri_match_fn = httpd_uri_match_wildcard;
 
     if (httpd_start(&s_httpd, &config) != ESP_OK) {

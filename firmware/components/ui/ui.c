@@ -1272,8 +1272,9 @@ static void on_transfer_committed(const char *book_id, const char *title, size_t
     (void)title;
     ui_state_t *ui = user;
     ESP_LOGI(TAG, "upload ok id=%s bytes=%u", book_id, (unsigned)bytes);
+    /* Defer shelf reload to UI tick — avoid LittleFS+list work on the httpd task. */
     if (ui) {
-        (void)ui_reload_books(ui);
+        ui->transfer_books_dirty = true;
     }
 }
 
@@ -1326,6 +1327,7 @@ esp_err_t ui_enter_transfer(ui_state_t *ui)
     ui->transfer_active = true;
     ui->transfer_sta_count = transfer_get_sta_count();
     ui->transfer_status_dirty = false;
+    ui->transfer_books_dirty = false;
     ui->last_input_ms = now_ms();
     ui->screen = UI_SCREEN_TRANSFER;
     return flush_screen_mode(ui, FLUSH_FAST);
@@ -1339,6 +1341,7 @@ esp_err_t ui_exit_transfer(ui_state_t *ui)
     }
     ui->transfer_sta_count = 0;
     ui->transfer_status_dirty = false;
+    ui->transfer_books_dirty = false;
     return ui_show_bookshelf(ui);
 }
 
@@ -1354,6 +1357,9 @@ esp_err_t ui_enter_blank(ui_state_t *ui)
         (void)transfer_stop();
         ui->transfer_active = false;
     }
+    ui->transfer_sta_count = 0;
+    ui->transfer_status_dirty = false;
+    ui->transfer_books_dirty = false;
     ui->screen = UI_SCREEN_BLANK;
     return flush_screen_mode(ui, FLUSH_OTP_FULL);
 }
@@ -1777,6 +1783,10 @@ void ui_tick(ui_state_t *ui)
     }
 
     if (ui->screen == UI_SCREEN_TRANSFER && ui->transfer_active) {
+        if (ui->transfer_books_dirty) {
+            ui->transfer_books_dirty = false;
+            (void)ui_reload_books(ui);
+        }
         if (ui->transfer_status_dirty) {
             ui->transfer_status_dirty = false;
             (void)flush_transfer_badge(ui);
