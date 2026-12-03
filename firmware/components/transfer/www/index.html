@@ -161,15 +161,27 @@
     }
 
     async function api(path, opts) {
-      const res = await fetch(path, opts);
-      const text = await res.text();
-      let json = null;
-      try { json = JSON.parse(text); } catch (_) {}
-      if (!res.ok) {
-        const detail = (json && (json.error || json.message)) || text || res.statusText;
-        throw new Error(detail);
+      const ctrl = new AbortController();
+      const ms = (opts && opts.timeoutMs) || 20000;
+      const timer = setTimeout(() => ctrl.abort(), ms);
+      try {
+        const res = await fetch(path, { ...(opts || {}), signal: ctrl.signal });
+        const text = await res.text();
+        let json = null;
+        try { json = JSON.parse(text); } catch (_) {}
+        if (!res.ok) {
+          const detail = (json && (json.error || json.message)) || text || res.statusText;
+          throw new Error(detail);
+        }
+        return json;
+      } catch (e) {
+        if (e && e.name === "AbortError") {
+          throw new Error("timeout " + ms + "ms " + path);
+        }
+        throw e;
+      } finally {
+        clearTimeout(timer);
       }
-      return json;
     }
 
     async function loadInfo() {
