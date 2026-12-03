@@ -1,0 +1,28 @@
+menu "eReader storage"
+
+    config EREADER_SD_ENABLE
+        bool "Try mounting microSD (FATFS) for books"
+        default y
+        help
+            When enabled, storage tries SDMMC then falls back to LittleFS for books.
+            Pin map is draft until M2 wiring is finalized (docs §3.4).
+
+    config EREADER_SD_CLK_GPIO
+        int "SDMMC CLK GPIO"
+        depends on EREADER_SD_ENABLE
+        default 14
+        range 0 48
+
+    config EREADER_SD_CMD_GPIO
+        int "SDMMC CMD GPIO"
+        depends on EREADER_SD_ENABLE
+        default 15
+        range 0 48
+
+    config EREADER_SD_D0_GPIO
+        int "SDMMC D0 GPIO"
+        depends on EREADER_SD_ENABLE
+        default 16
+        range 0 48
+
+endmenu

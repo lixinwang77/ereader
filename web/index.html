@@ -1,0 +1,272 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>eReader 传书</title>
+  <style>
+    :root {
+      --ink: #1c1a16;
+      --paper: #f2ebe0;
+      --line: #cbbfae;
+      --accent: #345e52;
+      --warn: #8a4b2a;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font-family: "Iowan Old Style", "Palatino Linotype", Palatino, "Songti SC", serif;
+      color: var(--ink);
+      background:
+        radial-gradient(1000px 520px at 0% 0%, #fff7ea 0%, transparent 55%),
+        linear-gradient(160deg, #e8dfd0 0%, var(--paper) 50%, #ddd2c0 100%);
+    }
+    main { max-width: 32rem; margin: 0 auto; padding: 2.25rem 1.2rem 3rem; }
+    h1 { margin: 0 0 0.25rem; font-size: 1.9rem; }
+    .lead { margin: 0 0 1.25rem; color: #524b40; line-height: 1.45; }
+    section {
+      border: 1px solid var(--line);
+      background: rgba(255,252,246,0.75);
+      padding: 1rem;
+      margin-bottom: 1rem;
+    }
+    h2 { margin: 0 0 0.6rem; font-size: 1.05rem; }
+    label { display: block; margin-bottom: 0.4rem; }
+    input[type="file"] { width: 100%; margin-bottom: 0.75rem; }
+    button {
+      border: 1px solid var(--accent);
+      background: var(--accent);
+      color: #f7f4ee;
+      padding: 0.55rem 0.95rem;
+      font: inherit;
+      cursor: pointer;
+    }
+    button.secondary { background: transparent; color: var(--accent); margin-left: 0.4rem; }
+    button:disabled { opacity: 0.55; cursor: wait; }
+    #status, #info { white-space: pre-wrap; line-height: 1.4; margin-top: 0.75rem; }
+    #status.err { color: var(--warn); }
+    ul { margin: 0.4rem 0 0; padding-left: 1.1rem; }
+    li { margin: 0.25rem 0; }
+    .hint { font-size: 0.9rem; color: #5a5348; line-height: 1.45; }
+    code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.85em; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>eReader</h1>
+    <p class="lead">连上设备热点后打开本页。上传期间请保持连接，勿切回蜂窝网络。不做手机 App。</p>
+
+    <section>
+      <h2>设备</h2>
+      <div id="info">加载 /api/info…</div>
+      <p class="hint">协议须与固件 <code>protocol_version</code> 一致。网页源码：仓库 <code>web/</code>（构建后进 LittleFS）。</p>
+    </section>
+
+    <section>
+      <h2>上传 .ebk</h2>
+      <p class="hint">M6：分块 API（begin / chunk / commit）。TXT→.ebk 转换在 M7 补全；当前请上传已是 <code>EBK1</code> 的文件，或用下方开发用最小打包。</p>
+      <form id="form">
+        <label for="file">选择文件</label>
+        <input id="file" type="file" required />
+        <button id="btn" type="submit">分块上传</button>
+        <button id="btnTxt" class="secondary" type="button">TXT 临时打成最小 .ebk</button>
+      </form>
+      <div id="status" aria-live="polite"></div>
+    </section>
+
+    <section>
+      <h2>书单</h2>
+      <button id="refresh" type="button">刷新</button>
+      <ul id="books"></ul>
+    </section>
+  </main>
+  <script>
+    const PROTOCOL = 1;
+    const CHUNK = 48 * 1024;
+    const statusEl = document.getElementById("status");
+    const infoEl = document.getElementById("info");
+    const booksEl = document.getElementById("books");
+    const btn = document.getElementById("btn");
+    const fileInput = document.getElementById("file");
+
+    function setStatus(msg, isErr) {
+      statusEl.textContent = msg;
+      statusEl.className = isErr ? "err" : "";
+    }
+
+    function crc32(buf) {
+      let c = ~0;
+      for (let i = 0; i < buf.length; i++) {
+        c ^= buf[i];
+        for (let k = 0; k < 8; k++) c = (c >>> 1) ^ (0xedb88320 & -(c & 1));
+      }
+      return (~c) >>> 0;
+    }
+
+    function hex8(n) {
+      return (n >>> 0).toString(16).padStart(8, "0");
+    }
+
+    function u16(n) {
+      const b = new Uint8Array(2);
+      new DataView(b.buffer).setUint16(0, n, true);
+      return b;
+    }
+    function u32(n) {
+      const b = new Uint8Array(4);
+      new DataView(b.buffer).setUint32(0, n, true);
+      return b;
+    }
+    function cat(parts) {
+      const n = parts.reduce((a, p) => a + p.length, 0);
+      const out = new Uint8Array(n);
+      let o = 0;
+      for (const p of parts) { out.set(p, o); o += p.length; }
+      return out;
+    }
+
+    /** Minimal EBK1 packer (M7 will replace with full TXT pipeline). */
+    function packMinimalEbk(title, textUtf8) {
+      const titleBytes = new TextEncoder().encode(title);
+      const author = new TextEncoder().encode("");
+      const text = typeof textUtf8 === "string" ? new TextEncoder().encode(textUtf8) : textUtf8;
+      const textCrc = crc32(text);
+      const headerFixed = 4 + 2 + 2 + 2 + titleBytes.length + 2 + author.length + 4 + 4 + 4 + 4 + 4;
+      const tocOffset = headerFixed;
+      const chapTitle = new TextEncoder().encode(title);
+      const toc = cat([u32(0), u16(chapTitle.length), chapTitle]);
+      const textOffset = tocOffset + toc.length;
+      const header = cat([
+        new TextEncoder().encode("EBK1"),
+        u16(1), u16(0),
+        u16(titleBytes.length), titleBytes,
+        u16(author.length), author,
+        u32(1),
+        u32(tocOffset),
+        u32(textOffset),
+        u32(text.length),
+        u32(textCrc),
+      ]);
+      return cat([header, toc, text]);
+    }
+
+    async function api(path, opts) {
+      const res = await fetch(path, opts);
+      const text = await res.text();
+      let json = null;
+      try { json = JSON.parse(text); } catch (_) {}
+      if (!res.ok) {
+        const detail = (json && (json.error || json.message)) || text || res.statusText;
+        throw new Error(detail);
+      }
+      return json;
+    }
+
+    async function loadInfo() {
+      const info = await api("/api/info");
+      if (info.protocol_version !== PROTOCOL) {
+        infoEl.textContent = "协议不兼容：页=" + PROTOCOL + " 固件=" + info.protocol_version;
+        return;
+      }
+      infoEl.textContent =
+        "SSID: " + info.ssid + "\n" +
+        "IP: " + info.ip + "\n" +
+        "固件: " + info.firmware_version + "  协议: " + info.protocol_version + "\n" +
+        "存储: " + info.storage + (info.sd_mounted ? " (SD)" : " (fallback)") + "\n" +
+        "剩余: " + info.free_bytes + " / " + info.total_bytes + " bytes";
+    }
+
+    async function loadBooks() {
+      const books = await api("/api/books");
+      booksEl.innerHTML = "";
+      if (!books.length) {
+        booksEl.innerHTML = "<li>（空）</li>";
+        return;
+      }
+      for (const b of books) {
+        const li = document.createElement("li");
+        li.textContent = b.title + " [" + b.id + "] " + b.size + "B ";
+        const del = document.createElement("button");
+        del.textContent = "删除";
+        del.className = "secondary";
+        del.onclick = async () => {
+          await api("/api/books/" + encodeURIComponent(b.id), { method: "DELETE" });
+          await loadBooks();
+        };
+        li.appendChild(del);
+        booksEl.appendChild(li);
+      }
+    }
+
+    async function uploadBytes(id, title, bytes) {
+      const fileCrc = crc32(bytes);
+      await api("/api/books/" + encodeURIComponent(id) + "/begin", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ size: bytes.length, crc32: hex8(fileCrc), title }),
+      });
+      for (let offset = 0; offset < bytes.length; offset += CHUNK) {
+        const slice = bytes.subarray(offset, Math.min(offset + CHUNK, bytes.length));
+        const ccrc = crc32(slice);
+        setStatus("上传 " + id + " … " + offset + "/" + bytes.length);
+        await api(
+          "/api/books/" + encodeURIComponent(id) + "/chunk?offset=" + offset + "&crc32=" + hex8(ccrc),
+          {
+            method: "PUT",
+            headers: { "Content-Type": "application/octet-stream", "X-CRC32": hex8(ccrc) },
+            body: slice,
+          }
+        );
+      }
+      await api("/api/books/" + encodeURIComponent(id) + "/commit", { method: "POST" });
+      setStatus("完成：" + id + " (" + bytes.length + " bytes)");
+      await loadBooks();
+    }
+
+    function makeId(name) {
+      const base = (name || "book").replace(/\.[^.]+$/, "").replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 24);
+      return base + "-" + hex8((Date.now() & 0xffffffff) >>> 0).slice(0, 6);
+    }
+
+    document.getElementById("form").addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const file = fileInput.files && fileInput.files[0];
+      if (!file) return;
+      btn.disabled = true;
+      try {
+        const buf = new Uint8Array(await file.arrayBuffer());
+        const id = makeId(file.name);
+        const title = file.name.replace(/\.[^.]+$/, "");
+        await uploadBytes(id, title, buf);
+      } catch (e) {
+        setStatus("失败：" + (e && e.message ? e.message : e), true);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    document.getElementById("btnTxt").addEventListener("click", async () => {
+      const file = fileInput.files && fileInput.files[0];
+      if (!file) { setStatus("先选一个 .txt", true); return; }
+      btn.disabled = true;
+      try {
+        const text = await file.text();
+        const title = file.name.replace(/\.[^.]+$/, "");
+        const ebk = packMinimalEbk(title, text);
+        const id = makeId(file.name);
+        await uploadBytes(id, title, ebk);
+      } catch (e) {
+        setStatus("失败：" + (e && e.message ? e.message : e), true);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    document.getElementById("refresh").addEventListener("click", () => loadBooks().catch(e => setStatus(String(e), true)));
+
+    loadInfo().catch(e => { infoEl.textContent = "无法读取 /api/info：" + e; });
+    loadBooks().catch(() => {});
+  </script>
+</body>
+</html>

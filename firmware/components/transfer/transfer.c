@@ -1,0 +1,684 @@
+/*
+ * SoftAP transfer — docs §6 M6 device side.
+ * SSID EReader-XXXX, http://192.168.4.1/, LittleFS static page + /api/*.
+ */
+#include "transfer.h"
+
+#include <ctype.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include "cJSON.h"
+#include "esp_check.h"
+#include "esp_event.h"
+#include "esp_http_server.h"
+#include "esp_log.h"
+#include "esp_mac.h"
+#include "esp_netif.h"
+#include "esp_random.h"
+#include "esp_wifi.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+#include "nvs.h"
+#include "storage.h"
+
+static const char *TAG = "transfer";
+
+extern const char index_html_start[] asm("_binary_index_html_start");
+extern const char index_html_end[] asm("_binary_index_html_end");
+
+static httpd_handle_t s_httpd;
+static transfer_config_t s_cfg;
+static bool s_wifi_ready;
+static char s_ssid[32];
+static char s_password[17];
+static SemaphoreHandle_t s_lock;
+
+/* ---- SoftAP ---- */
+
+static void gen_password(char *out, size_t out_len)
+{
+    static const char alphabet[] =
+        "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
+    const size_t n = sizeof(alphabet) - 1;
+    size_t len = 12;
+    if (len + 1 > out_len) {
+        len = out_len - 1;
+    }
+    for (size_t i = 0; i < len; i++) {
+        out[i] = alphabet[esp_random() % n];
+    }
+    out[len] = '\0';
+}
+
+static esp_err_t load_or_create_password(char *out, size_t out_len)
+{
+    nvs_handle_t h;
+    ESP_RETURN_ON_ERROR(nvs_open("xfer", NVS_READWRITE, &h), TAG, "nvs");
+    size_t len = out_len;
+    esp_err_t err = nvs_get_str(h, "ap_pass", out, &len);
+    if (err == ESP_ERR_NVS_NOT_FOUND) {
+        gen_password(out, out_len);
+        err = nvs_set_str(h, "ap_pass", out);
+        if (err == ESP_OK) {
+            err = nvs_commit(h);
+        }
+        ESP_LOGI(TAG, "generated SoftAP password (NVS)");
+    }
+    nvs_close(h);
+    return err;
+}
+
+static void build_ssid(char *out, size_t out_len)
+{
+    uint8_t mac[6] = {0};
+    esp_read_mac(mac, ESP_MAC_WIFI_SOFTAP);
+    snprintf(out, out_len, "EReader-%02X%02X", mac[4], mac[5]);
+}
+
+static esp_err_t wifi_softap_start(void)
+{
+    ESP_RETURN_ON_ERROR(esp_netif_init(), TAG, "netif");
+    esp_err_t err = esp_event_loop_create_default();
+    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
+        return err;
+    }
+    esp_netif_create_default_wifi_ap();
+
+    wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
+    ESP_RETURN_ON_ERROR(esp_wifi_init(&cfg), TAG, "wifi init");
+    ESP_RETURN_ON_ERROR(esp_wifi_set_storage(WIFI_STORAGE_RAM), TAG, "wifi storage");
+    ESP_RETURN_ON_ERROR(esp_wifi_set_mode(WIFI_MODE_AP), TAG, "wifi mode");
+
+    build_ssid(s_ssid, sizeof(s_ssid));
+    ESP_RETURN_ON_ERROR(load_or_create_password(s_password, sizeof(s_password)), TAG, "password");
+
+    wifi_config_t ap = {0};
+    strncpy((char *)ap.ap.ssid, s_ssid, sizeof(ap.ap.ssid));
+    ap.ap.ssid_len = (uint8_t)strlen(s_ssid);
+    strncpy((char *)ap.ap.password, s_password, sizeof(ap.ap.password));
+    ap.ap.channel = 6;
+    ap.ap.max_connection = 4;
+    ap.ap.authmode = WIFI_AUTH_WPA2_PSK;
+    ap.ap.pmf_cfg.required = false;
+
+    ESP_RETURN_ON_ERROR(esp_wifi_set_config(WIFI_IF_AP, &ap), TAG, "ap config");
+    ESP_RETURN_ON_ERROR(esp_wifi_start(), TAG, "wifi start");
+    s_wifi_ready = true;
+    ESP_LOGI(TAG, "SoftAP SSID=%s password=%s URL=http://192.168.4.1/", s_ssid, s_password);
+    return ESP_OK;
+}
+
+/* ---- JSON helpers ---- */
+
+static esp_err_t send_json(httpd_req_t *req, int status, cJSON *obj)
+{
+    char *printed = cJSON_PrintUnformatted(obj);
+    cJSON_Delete(obj);
+    if (!printed) {
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "json");
+        return ESP_FAIL;
+    }
+    char status_str[8];
+    snprintf(status_str, sizeof(status_str), "%d", status);
+    httpd_resp_set_status(req, status_str);
+    httpd_resp_set_type(req, "application/json; charset=utf-8");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    esp_err_t err = httpd_resp_send(req, printed, HTTPD_RESP_USE_STRLEN);
+    free(printed);
+    return err;
+}
+
+static esp_err_t send_err(httpd_req_t *req, int status, const char *code, const char *message)
+{
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddStringToObject(o, "error", code);
+    if (message) {
+        cJSON_AddStringToObject(o, "message", message);
+    }
+    return send_json(req, status, o);
+}
+
+static esp_err_t read_body_json(httpd_req_t *req, cJSON **out)
+{
+    *out = NULL;
+    if (req->content_len <= 0 || req->content_len > 4096) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+    char *buf = calloc(1, (size_t)req->content_len + 1);
+    if (!buf) {
+        return ESP_ERR_NO_MEM;
+    }
+    size_t got = 0;
+    while (got < (size_t)req->content_len) {
+        int r = httpd_req_recv(req, buf + got, (size_t)req->content_len - got);
+        if (r == HTTPD_SOCK_ERR_TIMEOUT) {
+            continue;
+        }
+        if (r <= 0) {
+            free(buf);
+            return ESP_FAIL;
+        }
+        got += (size_t)r;
+    }
+    *out = cJSON_Parse(buf);
+    free(buf);
+    return *out ? ESP_OK : ESP_ERR_INVALID_ARG;
+}
+
+static esp_err_t read_body_raw(httpd_req_t *req, uint8_t **out, size_t *len)
+{
+    *out = NULL;
+    *len = 0;
+    if (req->content_len <= 0 || req->content_len > 64 * 1024) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+    uint8_t *buf = malloc((size_t)req->content_len);
+    if (!buf) {
+        return ESP_ERR_NO_MEM;
+    }
+    size_t got = 0;
+    while (got < (size_t)req->content_len) {
+        int r = httpd_req_recv(req, (char *)buf + got, (size_t)req->content_len - got);
+        if (r == HTTPD_SOCK_ERR_TIMEOUT) {
+            continue;
+        }
+        if (r <= 0) {
+            free(buf);
+            return ESP_FAIL;
+        }
+        got += (size_t)r;
+    }
+    *out = buf;
+    *len = got;
+    return ESP_OK;
+}
+
+/*
+ * Parse /api/books/<id>[/<action>]
+ * Returns false if shape wrong. action may be empty for DELETE /api/books/<id>.
+ */
+static bool parse_book_path(const char *uri, char *id, size_t id_len, char *action, size_t action_len)
+{
+    id[0] = '\0';
+    action[0] = '\0';
+    const char *prefix = "/api/books/";
+    if (strncmp(uri, prefix, strlen(prefix)) != 0) {
+        return false;
+    }
+    const char *p = uri + strlen(prefix);
+    size_t i = 0;
+    while (*p && *p != '/' && *p != '?' && i + 1 < id_len) {
+        id[i++] = *p++;
+    }
+    id[i] = '\0';
+    if (!storage_valid_id(id)) {
+        return false;
+    }
+    if (*p == '/') {
+        p++;
+        size_t j = 0;
+        while (*p && *p != '?' && j + 1 < action_len) {
+            action[j++] = *p++;
+        }
+        action[j] = '\0';
+    }
+    return true;
+}
+
+static uint32_t parse_hex_u32(const char *s, bool *ok)
+{
+    if (!s || !s[0]) {
+        *ok = false;
+        return 0;
+    }
+    char *end = NULL;
+    unsigned long v = strtoul(s, &end, 16);
+    *ok = (end && *end == '\0');
+    return (uint32_t)v;
+}
+
+/* ---- Static page (LittleFS, seed from embed) ---- */
+
+static esp_err_t seed_index_html(void)
+{
+    char path[64];
+    snprintf(path, sizeof(path), "%s/index.html", storage_web_dir());
+    struct stat st;
+    if (stat(path, &st) == 0 && st.st_size > 0) {
+        return ESP_OK;
+    }
+    const size_t len = (size_t)(index_html_end - index_html_start);
+    FILE *f = fopen(path, "wb");
+    if (!f) {
+        return ESP_FAIL;
+    }
+    size_t n = fwrite(index_html_start, 1, len, f);
+    fclose(f);
+    ESP_LOGI(TAG, "seeded %s (%u bytes) from embed; canonical source web/index.html",
+             path, (unsigned)n);
+    return (n == len) ? ESP_OK : ESP_FAIL;
+}
+
+static const char *mime_for(const char *path)
+{
+    const char *dot = strrchr(path, '.');
+    if (!dot) {
+        return "application/octet-stream";
+    }
+    if (!strcmp(dot, ".html") || !strcmp(dot, ".htm")) {
+        return "text/html; charset=utf-8";
+    }
+    if (!strcmp(dot, ".js")) {
+        return "application/javascript; charset=utf-8";
+    }
+    if (!strcmp(dot, ".css")) {
+        return "text/css; charset=utf-8";
+    }
+    if (!strcmp(dot, ".json")) {
+        return "application/json";
+    }
+    if (!strcmp(dot, ".png")) {
+        return "image/png";
+    }
+    if (!strcmp(dot, ".svg")) {
+        return "image/svg+xml";
+    }
+    if (!strcmp(dot, ".gz")) {
+        return "application/gzip";
+    }
+    return "application/octet-stream";
+}
+
+static esp_err_t handle_static(httpd_req_t *req)
+{
+    const char *uri = req->uri;
+    char rel[96];
+    if (!strcmp(uri, "/") || !strcmp(uri, "/index.html")) {
+        strncpy(rel, "index.html", sizeof(rel) - 1);
+    } else if (uri[0] == '/') {
+        strncpy(rel, uri + 1, sizeof(rel) - 1);
+    } else {
+        return send_err(req, 404, "not_found", uri);
+    }
+    rel[sizeof(rel) - 1] = '\0';
+    /* no path escape */
+    if (strstr(rel, "..")) {
+        return send_err(req, 400, "bad_path", NULL);
+    }
+
+    char path[128];
+    snprintf(path, sizeof(path), "%s/%s", storage_web_dir(), rel);
+
+    /* Prefer .gz if present and client accepts */
+    char gzpath[136];
+    snprintf(gzpath, sizeof(gzpath), "%s.gz", path);
+    bool use_gz = false;
+    char accept[64] = {0};
+    httpd_req_get_hdr_value_str(req, "Accept-Encoding", accept, sizeof(accept));
+    struct stat st;
+    if (strstr(accept, "gzip") && stat(gzpath, &st) == 0) {
+        use_gz = true;
+        strncpy(path, gzpath, sizeof(path) - 1);
+    } else if (stat(path, &st) != 0) {
+        return send_err(req, 404, "not_found", rel);
+    }
+
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        return send_err(req, 404, "not_found", rel);
+    }
+    httpd_resp_set_type(req, mime_for(rel));
+    if (use_gz) {
+        httpd_resp_set_hdr(req, "Content-Encoding", "gzip");
+    }
+    httpd_resp_set_hdr(req, "Cache-Control", "no-cache");
+
+    char buf[1024];
+    size_t n;
+    while ((n = fread(buf, 1, sizeof(buf), f)) > 0) {
+        if (httpd_resp_send_chunk(req, buf, n) != ESP_OK) {
+            fclose(f);
+            httpd_resp_sendstr_chunk(req, NULL);
+            return ESP_FAIL;
+        }
+    }
+    fclose(f);
+    return httpd_resp_send_chunk(req, NULL, 0);
+}
+
+/* ---- /api/* ---- */
+
+static esp_err_t handle_info(httpd_req_t *req)
+{
+    storage_status_t st;
+    storage_get_status(&st);
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddNumberToObject(o, "protocol_version", TRANSFER_PROTOCOL_VERSION);
+    cJSON_AddStringToObject(o, "firmware_version", TRANSFER_FIRMWARE_VERSION);
+    cJSON_AddStringToObject(o, "device", "ereader");
+    cJSON_AddStringToObject(o, "ssid", s_ssid);
+    cJSON_AddStringToObject(o, "ip", "192.168.4.1");
+    cJSON_AddStringToObject(o, "storage", st.backend);
+    cJSON_AddBoolToObject(o, "sd_mounted", st.sd_mounted);
+    cJSON_AddNumberToObject(o, "free_bytes", (double)st.free_bytes);
+    cJSON_AddNumberToObject(o, "total_bytes", (double)st.total_bytes);
+    cJSON_AddStringToObject(o, "books_dir", st.books_dir);
+    cJSON_AddStringToObject(o, "web_source", "web/index.html");
+    return send_json(req, 200, o);
+}
+
+static esp_err_t handle_books_list(httpd_req_t *req)
+{
+    storage_book_info_t books[64];
+    size_t count = 0;
+    storage_list_books(books, 64, &count);
+    cJSON *arr = cJSON_CreateArray();
+    for (size_t i = 0; i < count; i++) {
+        cJSON *b = cJSON_CreateObject();
+        cJSON_AddStringToObject(b, "id", books[i].id);
+        cJSON_AddStringToObject(b, "title", books[i].title);
+        cJSON_AddNumberToObject(b, "size", (double)books[i].size);
+        cJSON_AddNumberToObject(b, "progress", (double)books[i].progress_pct);
+        cJSON_AddItemToArray(arr, b);
+    }
+    return send_json(req, 200, arr);
+}
+
+static esp_err_t handle_begin(httpd_req_t *req, const char *id)
+{
+    cJSON *body = NULL;
+    esp_err_t err = read_body_json(req, &body);
+    if (err != ESP_OK) {
+        return send_err(req, 400, "bad_json", esp_err_to_name(err));
+    }
+    cJSON *size_j = cJSON_GetObjectItem(body, "size");
+    cJSON *crc_j = cJSON_GetObjectItem(body, "crc32");
+    cJSON *title_j = cJSON_GetObjectItem(body, "title");
+    if (!cJSON_IsNumber(size_j) || !crc_j) {
+        cJSON_Delete(body);
+        return send_err(req, 400, "missing_fields", "need size and crc32");
+    }
+    uint32_t crc = 0;
+    if (cJSON_IsString(crc_j)) {
+        bool ok = false;
+        crc = parse_hex_u32(crc_j->valuestring, &ok);
+        if (!ok) {
+            cJSON_Delete(body);
+            return send_err(req, 400, "bad_crc32", NULL);
+        }
+    } else if (cJSON_IsNumber(crc_j)) {
+        crc = (uint32_t)crc_j->valuedouble;
+    } else {
+        cJSON_Delete(body);
+        return send_err(req, 400, "bad_crc32", NULL);
+    }
+    size_t size = (size_t)size_j->valuedouble;
+    const char *title = cJSON_IsString(title_j) ? title_j->valuestring : id;
+
+    if (xSemaphoreTake(s_lock, pdMS_TO_TICKS(5000)) != pdTRUE) {
+        cJSON_Delete(body);
+        return send_err(req, 503, "busy", NULL);
+    }
+    err = storage_upload_begin(id, size, crc, title);
+    xSemaphoreGive(s_lock);
+    cJSON_Delete(body);
+
+    if (err == ESP_ERR_NO_MEM) {
+        return send_err(req, 507, "insufficient_space", NULL);
+    }
+    if (err != ESP_OK) {
+        return send_err(req, 400, "begin_failed", esp_err_to_name(err));
+    }
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "ok", true);
+    cJSON_AddStringToObject(o, "id", id);
+    cJSON_AddNumberToObject(o, "size", (double)size);
+    return send_json(req, 200, o);
+}
+
+static esp_err_t handle_chunk(httpd_req_t *req, const char *id)
+{
+    char offset_s[16] = {0};
+    char crc_s[16] = {0};
+    char query[96] = {0};
+    if (httpd_req_get_url_query_str(req, query, sizeof(query)) != ESP_OK) {
+        return send_err(req, 400, "missing_query", "need ?offset=N");
+    }
+    if (httpd_query_key_value(query, "offset", offset_s, sizeof(offset_s)) != ESP_OK) {
+        return send_err(req, 400, "missing_offset", NULL);
+    }
+    size_t offset = (size_t)strtoul(offset_s, NULL, 10);
+
+    bool crc_ok = false;
+    uint32_t chunk_crc = 0;
+    if (httpd_req_get_hdr_value_str(req, "X-CRC32", crc_s, sizeof(crc_s)) == ESP_OK) {
+        chunk_crc = parse_hex_u32(crc_s, &crc_ok);
+    } else if (httpd_query_key_value(query, "crc32", crc_s, sizeof(crc_s)) == ESP_OK) {
+        chunk_crc = parse_hex_u32(crc_s, &crc_ok);
+    }
+    if (!crc_ok) {
+        return send_err(req, 400, "missing_chunk_crc32", "set X-CRC32 or ?crc32=");
+    }
+
+    uint8_t *data = NULL;
+    size_t len = 0;
+    esp_err_t err = read_body_raw(req, &data, &len);
+    if (err != ESP_OK) {
+        return send_err(req, 400, "bad_body", esp_err_to_name(err));
+    }
+
+    if (xSemaphoreTake(s_lock, pdMS_TO_TICKS(15000)) != pdTRUE) {
+        free(data);
+        return send_err(req, 503, "busy", NULL);
+    }
+    err = storage_upload_chunk(id, offset, data, len, chunk_crc);
+    xSemaphoreGive(s_lock);
+    free(data);
+
+    if (err == ESP_ERR_INVALID_CRC) {
+        return send_err(req, 400, "chunk_crc_mismatch", NULL);
+    }
+    if (err != ESP_OK) {
+        return send_err(req, 400, "chunk_failed", esp_err_to_name(err));
+    }
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "ok", true);
+    cJSON_AddStringToObject(o, "id", id);
+    cJSON_AddNumberToObject(o, "offset", (double)offset);
+    cJSON_AddNumberToObject(o, "bytes", (double)len);
+    return send_json(req, 200, o);
+}
+
+static esp_err_t handle_commit(httpd_req_t *req, const char *id)
+{
+    if (xSemaphoreTake(s_lock, pdMS_TO_TICKS(15000)) != pdTRUE) {
+        return send_err(req, 503, "busy", NULL);
+    }
+    esp_err_t err = storage_upload_commit(id);
+    size_t received = 0, total = 0;
+    bool exists = false;
+    storage_upload_status(id, &received, &total, &exists);
+    xSemaphoreGive(s_lock);
+
+    if (err == ESP_ERR_INVALID_CRC) {
+        return send_err(req, 400, "file_crc_mismatch", NULL);
+    }
+    if (err == ESP_ERR_INVALID_SIZE) {
+        return send_err(req, 400, "size_mismatch", NULL);
+    }
+    if (err == ESP_ERR_INVALID_ARG) {
+        return send_err(req, 400, "not_ebk", "file must start with EBK1 (M7 converter in web/)");
+    }
+    if (err != ESP_OK) {
+        return send_err(req, 400, "commit_failed", esp_err_to_name(err));
+    }
+
+    if (s_cfg.on_committed) {
+        s_cfg.on_committed(id, id, received, s_cfg.user);
+    }
+
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "ok", true);
+    cJSON_AddStringToObject(o, "id", id);
+    cJSON_AddNumberToObject(o, "bytes", (double)received);
+    return send_json(req, 200, o);
+}
+
+static esp_err_t handle_status(httpd_req_t *req, const char *id)
+{
+    size_t received = 0, total = 0;
+    bool exists = false;
+    esp_err_t err = storage_upload_status(id, &received, &total, &exists);
+    if (err == ESP_ERR_NOT_FOUND) {
+        return send_err(req, 404, "not_found", id);
+    }
+    if (err != ESP_OK) {
+        return send_err(req, 500, "status_failed", esp_err_to_name(err));
+    }
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddStringToObject(o, "id", id);
+    cJSON_AddNumberToObject(o, "received", (double)received);
+    cJSON_AddNumberToObject(o, "size", (double)total);
+    cJSON_AddBoolToObject(o, "complete", exists);
+    return send_json(req, 200, o);
+}
+
+static esp_err_t handle_delete(httpd_req_t *req, const char *id)
+{
+    if (xSemaphoreTake(s_lock, pdMS_TO_TICKS(5000)) != pdTRUE) {
+        return send_err(req, 503, "busy", NULL);
+    }
+    esp_err_t err = storage_delete_book(id);
+    xSemaphoreGive(s_lock);
+    if (err == ESP_ERR_NOT_FOUND) {
+        return send_err(req, 404, "not_found", id);
+    }
+    if (err != ESP_OK) {
+        return send_err(req, 500, "delete_failed", esp_err_to_name(err));
+    }
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "ok", true);
+    cJSON_AddStringToObject(o, "id", id);
+    return send_json(req, 200, o);
+}
+
+static esp_err_t handle_books_dispatch(httpd_req_t *req)
+{
+    char id[STORAGE_BOOK_ID_MAX];
+    char action[16];
+    if (!parse_book_path(req->uri, id, sizeof(id), action, sizeof(action))) {
+        return send_err(req, 400, "bad_book_path", req->uri);
+    }
+
+    if (req->method == HTTP_DELETE && action[0] == '\0') {
+        return handle_delete(req, id);
+    }
+    if (req->method == HTTP_GET && !strcmp(action, "status")) {
+        return handle_status(req, id);
+    }
+    if (req->method == HTTP_POST && !strcmp(action, "begin")) {
+        return handle_begin(req, id);
+    }
+    if (req->method == HTTP_PUT && !strcmp(action, "chunk")) {
+        return handle_chunk(req, id);
+    }
+    if (req->method == HTTP_POST && !strcmp(action, "commit")) {
+        return handle_commit(req, id);
+    }
+    return send_err(req, 404, "not_found", req->uri);
+}
+
+static httpd_handle_t start_httpd(void)
+{
+    httpd_config_t config = HTTPD_DEFAULT_CONFIG();
+    config.server_port = 80;
+    config.lru_purge_enable = true;
+    config.recv_wait_timeout = 30;
+    config.send_wait_timeout = 30;
+    config.max_uri_handlers = 16;
+    config.stack_size = 10240;
+    config.uri_match_fn = httpd_uri_match_wildcard;
+
+    if (httpd_start(&s_httpd, &config) != ESP_OK) {
+        return NULL;
+    }
+
+    const httpd_uri_t info = {.uri = "/api/info", .method = HTTP_GET, .handler = handle_info};
+    const httpd_uri_t books = {.uri = "/api/books", .method = HTTP_GET, .handler = handle_books_list};
+    const httpd_uri_t book_wild_get = {
+        .uri = "/api/books/*", .method = HTTP_GET, .handler = handle_books_dispatch};
+    const httpd_uri_t book_wild_post = {
+        .uri = "/api/books/*", .method = HTTP_POST, .handler = handle_books_dispatch};
+    const httpd_uri_t book_wild_put = {
+        .uri = "/api/books/*", .method = HTTP_PUT, .handler = handle_books_dispatch};
+    const httpd_uri_t book_wild_del = {
+        .uri = "/api/books/*", .method = HTTP_DELETE, .handler = handle_books_dispatch};
+    const httpd_uri_t root = {.uri = "/", .method = HTTP_GET, .handler = handle_static};
+    const httpd_uri_t static_wild = {.uri = "/*", .method = HTTP_GET, .handler = handle_static};
+
+    httpd_register_uri_handler(s_httpd, &info);
+    httpd_register_uri_handler(s_httpd, &books);
+    httpd_register_uri_handler(s_httpd, &book_wild_get);
+    httpd_register_uri_handler(s_httpd, &book_wild_post);
+    httpd_register_uri_handler(s_httpd, &book_wild_put);
+    httpd_register_uri_handler(s_httpd, &book_wild_del);
+    httpd_register_uri_handler(s_httpd, &root);
+    httpd_register_uri_handler(s_httpd, &static_wild);
+
+    ESP_LOGI(TAG, "HTTP :80 — GET /  GET /api/info|/api/books  "
+                  "POST/PUT begin|chunk|commit|status  DELETE /api/books/{id}");
+    return s_httpd;
+}
+
+esp_err_t transfer_start(const transfer_config_t *cfg)
+{
+    if (cfg) {
+        s_cfg = *cfg;
+    } else {
+        memset(&s_cfg, 0, sizeof(s_cfg));
+    }
+    if (!s_lock) {
+        s_lock = xSemaphoreCreateMutex();
+        if (!s_lock) {
+            return ESP_ERR_NO_MEM;
+        }
+    }
+
+    ESP_RETURN_ON_ERROR(storage_init(), TAG, "storage");
+    (void)seed_index_html();
+    ESP_RETURN_ON_ERROR(wifi_softap_start(), TAG, "softap");
+    if (!start_httpd()) {
+        return ESP_FAIL;
+    }
+    return ESP_OK;
+}
+
+esp_err_t transfer_stop(void)
+{
+    if (s_httpd) {
+        httpd_stop(s_httpd);
+        s_httpd = NULL;
+    }
+    if (s_wifi_ready) {
+        esp_wifi_stop();
+        esp_wifi_deinit();
+        s_wifi_ready = false;
+    }
+    return ESP_OK;
+}
+
+esp_err_t transfer_get_ap_info(transfer_ap_info_t *out)
+{
+    if (!out) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    memset(out, 0, sizeof(*out));
+    strncpy(out->ssid, s_ssid, sizeof(out->ssid) - 1);
+    strncpy(out->password, s_password, sizeof(out->password) - 1);
+    strncpy(out->ip, "192.168.4.1", sizeof(out->ip) - 1);
+    return ESP_OK;
+}

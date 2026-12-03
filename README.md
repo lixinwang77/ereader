@@ -16,13 +16,13 @@ ESP32-S3 + 华为拆机四色墨水屏（`SE0398NZ07-FNG-A1`）小说阅读器�
 
 ```
 firmware/   ESP-IDF 固件（建议在 Ubuntu 上开发）
-web/        传书网页（HTML/CSS/JS → LittleFS）
+web/        传书网页（HTML/CSS/JS → LittleFS；无 Flutter）
 tools/      字库 / .ebk 等脚本
 docs/       项目文档与实测记录
 ```
 
 ## 开发说明
 
-固件目标环境为 **Ubuntu + ESP-IDF**。本机仓库先放文档与目录骨架；`firmware/` 在 Ubuntu 侧用 `idf.py create-project` 或按文档第 5 节建组件。
+固件目标环境为 **Ubuntu + ESP-IDF**。详见 [`firmware/README.md`](firmware/README.md)。
 
-当前优先：**M1 点亮屏幕**，实测全刷耗时，结果写回 `docs/`。
+当前软件主线：**M6 SoftAP 传书**（`EReader-XXXX` → `http://192.168.4.1/`，LittleFS 静态页 + `/api/*`）；面板驱动（CS-per-byte init）已在 `main`。
