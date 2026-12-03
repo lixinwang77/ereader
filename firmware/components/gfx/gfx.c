@@ -169,3 +169,82 @@ esp_err_t gfx_flush_full(const gfx_t *g)
 {
     return gfx_flush_mode(g, false);
 }
+
+esp_err_t gfx_flush_region_fast(const gfx_t *g, int x, int y, int w, int h)
+{
+    if (!g || !g->buf || w <= 0 || h <= 0) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (x < 0) {
+        w += x;
+        x = 0;
+    }
+    if (y < 0) {
+        h += y;
+        y = 0;
+    }
+    if (x + w > g->w) {
+        w = g->w - x;
+    }
+    if (y + h > g->h) {
+        h = g->h - y;
+    }
+    if (w <= 0 || h <= 0) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    /*
+     * Portrait (lx,ly) → panel (px,py) = (ly, GFX_W-1-lx).
+     * Panel window: px=y..y+h-1, py=(GFX_W-x-w)..(GFX_W-1-x).
+     * epd_display_partial_fast needs panel_w multiple of 4.
+     */
+    int px = y;
+    int pw = h;
+    int py = GFX_W - x - w;
+    int ph = w;
+    if (pw & 3) {
+        int grow = 4 - (pw & 3);
+        if (px + pw + grow <= EPD_VISIBLE_W) {
+            pw += grow;
+        } else if (px >= grow) {
+            px -= grow;
+            pw += grow;
+        } else {
+            pw &= ~3;
+        }
+    }
+    if (pw <= 0 || ph <= 0 || px < 0 || py < 0 ||
+        px + pw > EPD_VISIBLE_W || py + ph > EPD_VISIBLE_H) {
+        ESP_LOGW(TAG, "region_fast clip fail logical=%d,%d %dx%d → panel=%d,%d %dx%d",
+                 x, y, w, h, px, py, pw, ph);
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    size_t nbytes = (size_t)pw * (size_t)ph / 4;
+    uint8_t *win = heap_caps_malloc(nbytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!win) {
+        win = heap_caps_malloc(nbytes, MALLOC_CAP_8BIT);
+    }
+    if (!win) {
+        return ESP_ERR_NO_MEM;
+    }
+    memset(win, 0x55, nbytes); /* white */
+
+    const int row_bytes = pw / 4;
+    for (int j = 0; j < ph; j++) {
+        int panel_y = py + j;
+        int lx = GFX_W - 1 - panel_y;
+        uint8_t *dst = win + (size_t)j * (size_t)row_bytes;
+        for (int i = 0; i < pw; i++) {
+            int panel_x = px + i;
+            int ly = panel_x;
+            uint8_t c = gfx_get_pixel(g, lx, ly);
+            int shift = 6 - 2 * (i % 4);
+            dst[i / 4] = (uint8_t)((dst[i / 4] & ~(0x03u << shift)) | ((c & 0x03) << shift));
+        }
+    }
+
+    esp_err_t err = epd_display_partial_fast(px, py, pw, ph, win);
+    free(win);
+    return err;
+}

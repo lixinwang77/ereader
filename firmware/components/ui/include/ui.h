@@ -15,9 +15,18 @@ extern "C" {
 typedef enum {
     UI_SCREEN_BOOKSHELF = 0,
     UI_SCREEN_READING,
+    UI_SCREEN_READ_MENU,
+    UI_SCREEN_TOC,
+    UI_SCREEN_BOOKMARKS,
+    UI_SCREEN_JUMP,
     UI_SCREEN_TRANSFER,
     UI_SCREEN_BLANK,
 } ui_screen_t;
+
+typedef struct {
+    uint32_t text_pos;
+    char title[48];
+} ui_chapter_t;
 
 typedef struct {
     gfx_t gfx;
@@ -26,8 +35,8 @@ typedef struct {
     /* Bookshelf */
     storage_book_info_t books[64];
     size_t book_count;
-    int cursor;      /* 0 = 传书, 1..book_count = books */
-    int page;        /* page of list (excluding sticky 传书 on first page of design: we paginate all rows) */
+    int cursor; /* 0 = 传书, 1..book_count = books */
+    int page;
     bool dirty;
     int64_t last_input_ms;
     bool flush_pending;
@@ -41,6 +50,24 @@ typedef struct {
     size_t page_starts[512];
     size_t page_count;
     size_t page_index;
+    int font_scale;  /* 1..3 */
+    int line_extra;  /* 0..24 px */
+    int ghost_turns; /* partial_fast turns since last OTP full */
+
+    /* TOC (EBK or heuristic) */
+    ui_chapter_t *chapters;
+    size_t chapter_count;
+    int chapter_cursor;
+    int chapter_page;
+
+    /* Bookmarks */
+    uint32_t bookmarks[STORAGE_BOOKMARKS_MAX];
+    size_t bookmark_count;
+    int bookmark_cursor;
+
+    /* Menus */
+    int menu_cursor;
+    int jump_pct;
 
     /* Transfer */
     bool transfer_active;
@@ -56,8 +83,8 @@ void ui_request_flush(ui_state_t *ui);
 void ui_handle_event(ui_state_t *ui, const input_event_t *ev);
 
 /**
- * Periodic tick: coalesce bookshelf cursor redraws (~400 ms after last move),
- * then full-refresh when pending.
+ * Periodic tick: coalesce bookshelf / menu cursor redraws (~400 ms after last
+ * move), then refresh when pending.
  */
 void ui_tick(ui_state_t *ui);
 

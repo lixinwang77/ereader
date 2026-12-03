@@ -9,17 +9,27 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "font.h"
+#include "font_data.h"
 #include "transfer.h"
 
 static const char *TAG = "ui";
 
 /* Design metrics (墨水屏阅读器 UI 设计稿 · 书架) */
-#define UI_MARGIN_X     24
-#define UI_HEADER_H     72
-#define UI_ROW_H        64
-#define UI_FOOTER_H     44
-#define UI_ROWS         10 /* 传书 + books visible */
+#define UI_MARGIN_X      24
+#define UI_HEADER_H      72
+#define UI_ROW_H         64
+#define UI_FOOTER_H      44
+#define UI_ROWS          10
 #define UI_FLUSH_IDLE_MS 400
+
+/* Reading page turns: partial_fast body; OTP full every N turns clears ghosting. */
+#define UI_GHOST_CLEAR_EVERY 12
+
+#define READ_MARGIN_X 24
+#define READ_TOP      28
+#define UI_CHAPTERS_MAX 512
+#define UI_MENU_ROWS  6
+#define UI_LIST_ROWS  10
 
 static int64_t now_ms(void)
 {
@@ -28,7 +38,6 @@ static int64_t now_ms(void)
 
 static void draw_wifi_icon(gfx_t *g, int x, int y, uint8_t color)
 {
-    /* Simple 3-arc Wi-Fi mark ~30×30 */
     for (int r = 4; r <= 14; r += 5) {
         for (int a = -r; a <= r; a++) {
             int yy = y + 16 - (r / 2);
@@ -45,7 +54,7 @@ static void draw_wifi_icon(gfx_t *g, int x, int y, uint8_t color)
 
 static int total_rows(const ui_state_t *ui)
 {
-    return 1 + (int)ui->book_count; /* 传书 + books */
+    return 1 + (int)ui->book_count;
 }
 
 static int rows_on_page(const ui_state_t *ui, int page)
@@ -59,7 +68,7 @@ static int rows_on_page(const ui_state_t *ui, int page)
     return n > UI_ROWS ? UI_ROWS : n;
 }
 
-static int page_count(const ui_state_t *ui)
+static int bookshelf_page_count(const ui_state_t *ui)
 {
     int total = total_rows(ui);
     return total <= 0 ? 1 : (total + UI_ROWS - 1) / UI_ROWS;
@@ -97,89 +106,66 @@ void ui_request_flush(ui_state_t *ui)
     ui->last_input_ms = now_ms();
 }
 
-static void render_bookshelf(ui_state_t *ui)
+static int read_line_h(const ui_state_t *ui)
 {
-    gfx_t *g = &ui->gfx;
-    gfx_clear(g, EPD_COLOR_WHITE);
-
-    font_style_t title_st, meta_st, item_st, prog_st;
-    font_style_default(&title_st);
-    title_st.scale = 2; /* ~32px */
-    font_style_default(&meta_st);
-    meta_st.scale = 1; /* ~16→looks ~20 with padding */
-    font_style_default(&item_st);
-    item_st.scale = 2;
-    font_style_default(&prog_st);
-    prog_st.scale = 1;
-
-    /* Header */
-    font_draw_text(g, UI_MARGIN_X, 20, "书架", &title_st, 0);
-    char count_buf[32];
-    snprintf(count_buf, sizeof(count_buf), "共 %u 本", (unsigned)ui->book_count);
-    font_draw_text_right(g, GFX_W - UI_MARGIN_X, 28, count_buf, &meta_st);
-    gfx_draw_hline(g, UI_MARGIN_X, UI_HEADER_H - 2, GFX_W - 2 * UI_MARGIN_X, EPD_COLOR_BLACK);
-    gfx_draw_hline(g, UI_MARGIN_X, UI_HEADER_H - 1, GFX_W - 2 * UI_MARGIN_X, EPD_COLOR_BLACK);
-
-    int start = ui->page * UI_ROWS;
-    int n = rows_on_page(ui, ui->page);
-    for (int i = 0; i < n; i++) {
-        int row_index = start + i;
-        int y = UI_HEADER_H + i * UI_ROW_H;
-        bool selected = (row_index == ui->cursor);
-
-        if (selected) {
-            gfx_fill_rect(g, 0, y, GFX_W, UI_ROW_H, EPD_COLOR_BLACK);
-            item_st.fg = EPD_COLOR_WHITE;
-            item_st.bg = EPD_COLOR_BLACK;
-            item_st.opaque = false;
-            prog_st.fg = EPD_COLOR_WHITE;
-        } else {
-            item_st.fg = EPD_COLOR_BLACK;
-            prog_st.fg = EPD_COLOR_BLACK;
-            gfx_draw_hline(g, UI_MARGIN_X, y + UI_ROW_H - 1, GFX_W - 2 * UI_MARGIN_X,
-                           EPD_COLOR_BLACK);
-        }
-
-        int text_y = y + (UI_ROW_H - 32) / 2;
-        if (row_index == 0) {
-            /* 传书 */
-            uint8_t ic = selected ? EPD_COLOR_WHITE : EPD_COLOR_BLACK;
-            draw_wifi_icon(g, UI_MARGIN_X, y + 17, ic);
-            item_st.scale = 2;
-            font_draw_text(g, UI_MARGIN_X + 40, text_y, "传书", &item_st, GFX_W - UI_MARGIN_X);
-        } else {
-            const storage_book_info_t *b = &ui->books[row_index - 1];
-            font_draw_text(g, UI_MARGIN_X, text_y, b->title[0] ? b->title : b->id, &item_st,
-                           GFX_W - UI_MARGIN_X - 80);
-            char prog[16];
-            if (b->progress_pct == 0) {
-                snprintf(prog, sizeof(prog), "未读");
-            } else {
-                snprintf(prog, sizeof(prog), "%u%%", (unsigned)b->progress_pct);
-            }
-            prog_st.scale = 2;
-            /* Design uses 24px for %; scale 1 of 16 is small — use scale 1.5≈ keep scale 1 + pad */
-            prog_st.scale = 1;
-            font_draw_text_right(g, GFX_W - UI_MARGIN_X, text_y + 8, prog, &prog_st);
-        }
+    int scale = ui->font_scale;
+    if (scale < 1) {
+        scale = 1;
     }
-
-    /* Footer page indicator */
-    char foot[24];
-    int pages = page_count(ui);
-    snprintf(foot, sizeof(foot), "%d / %d", ui->page + 1, pages);
-    font_style_t foot_st;
-    font_style_default(&foot_st);
-    foot_st.scale = 1;
-    int fw = font_text_width(foot, foot_st.scale);
-    font_draw_text(g, (GFX_W - fw) / 2, GFX_H - UI_FOOTER_H + 12, foot, &foot_st, 0);
+    if (scale > 3) {
+        scale = 3;
+    }
+    /* 16px glyph × scale + base pad (~22 at scale 2 → 54px line) + line_extra */
+    return (int)FONT_GLYPH_PX * scale + 22 + ui->line_extra;
 }
 
-/* ---- Minimal .ebk body loader ---- */
+static int read_body_h(void)
+{
+    return GFX_H - READ_TOP - UI_FOOTER_H;
+}
+
+static int read_lines(const ui_state_t *ui)
+{
+    int lh = read_line_h(ui);
+    if (lh <= 0) {
+        return 1;
+    }
+    int n = read_body_h() / lh;
+    return n > 0 ? n : 1;
+}
+
+static const char *scale_label(int scale)
+{
+    if (scale <= 1) {
+        return "小";
+    }
+    if (scale == 2) {
+        return "中";
+    }
+    return "大";
+}
+
+static const char *spacing_label(int extra)
+{
+    if (extra <= 0) {
+        return "紧";
+    }
+    if (extra <= 8) {
+        return "标准";
+    }
+    if (extra <= 16) {
+        return "宽";
+    }
+    return "更宽";
+}
+
+/* ---- Minimal .ebk body + TOC loader ---- */
 
 typedef struct {
     uint32_t text_offset;
     uint32_t text_len;
+    uint32_t chapter_cnt;
+    uint32_t toc_offset;
 } ebk_info_t;
 
 static esp_err_t ebk_read_info(FILE *f, ebk_info_t *info, char *title, size_t title_len)
@@ -222,10 +208,10 @@ static esp_err_t ebk_read_info(FILE *f, ebk_info_t *info, char *title, size_t ti
         fread(&text_crc, 4, 1, f) != 1) {
         return ESP_FAIL;
     }
-    (void)chapter_cnt;
-    (void)toc_offset;
     info->text_offset = text_offset;
     info->text_len = text_len;
+    info->chapter_cnt = chapter_cnt;
+    info->toc_offset = toc_offset;
     return ESP_OK;
 }
 
@@ -252,12 +238,231 @@ static const char *utf8_next_cp(const char *s, const char *end, uint32_t *cp)
     return s + 1;
 }
 
-#define READ_MARGIN_X 24
-#define READ_TOP      28
-#define READ_BODY_H   648
-#define READ_LINE_H   54
-#define READ_LINES    12
-#define READ_FONT_SCALE 2
+static bool is_cjk_digit(uint32_t cp)
+{
+    switch (cp) {
+    case 0x4E00: /* 一 */
+    case 0x4E8C: /* 二 */
+    case 0x4E09: /* 三 */
+    case 0x56DB: /* 四 */
+    case 0x4E94: /* 五 */
+    case 0x516D: /* 六 */
+    case 0x4E03: /* 七 */
+    case 0x516B: /* 八 */
+    case 0x4E5D: /* 九 */
+    case 0x96F6: /* 零 */
+    case 0x3007: /* 〇 */
+    case 0x5341: /* 十 */
+    case 0x767E: /* 百 */
+    case 0x5343: /* 千 */
+    case 0x4E24: /* 两 */
+        return true;
+    default:
+        return (cp >= '0' && cp <= '9');
+    }
+}
+
+static bool is_chapter_unit(uint32_t cp)
+{
+    return cp == 0x56DE /* 回 */ || cp == 0x7AE0 /* 章 */ || cp == 0x8282 /* 节 */ ||
+           cp == 0x5377 /* 卷 */;
+}
+
+static void free_chapters(ui_state_t *ui)
+{
+    free(ui->chapters);
+    ui->chapters = NULL;
+    ui->chapter_count = 0;
+}
+
+static esp_err_t alloc_chapters(ui_state_t *ui, size_t n)
+{
+    free_chapters(ui);
+    if (n == 0) {
+        return ESP_OK;
+    }
+    if (n > UI_CHAPTERS_MAX) {
+        n = UI_CHAPTERS_MAX;
+    }
+    ui->chapters = heap_caps_calloc(n, sizeof(ui_chapter_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!ui->chapters) {
+        ui->chapters = calloc(n, sizeof(ui_chapter_t));
+    }
+    if (!ui->chapters) {
+        return ESP_ERR_NO_MEM;
+    }
+    ui->chapter_count = n;
+    return ESP_OK;
+}
+
+static esp_err_t load_toc_from_ebk(ui_state_t *ui, FILE *f, const ebk_info_t *info)
+{
+    if (info->chapter_cnt == 0 || info->chapter_cnt > UI_CHAPTERS_MAX) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+    ESP_RETURN_ON_ERROR(alloc_chapters(ui, info->chapter_cnt), TAG, "chapters");
+    if (fseek(f, (long)info->toc_offset, SEEK_SET) != 0) {
+        free_chapters(ui);
+        return ESP_FAIL;
+    }
+    for (size_t i = 0; i < ui->chapter_count; i++) {
+        uint32_t pos = 0;
+        uint16_t tlen = 0;
+        if (fread(&pos, 4, 1, f) != 1 || fread(&tlen, 2, 1, f) != 1) {
+            free_chapters(ui);
+            return ESP_FAIL;
+        }
+        ui->chapters[i].text_pos = pos;
+        size_t n = tlen;
+        if (n >= sizeof(ui->chapters[i].title)) {
+            n = sizeof(ui->chapters[i].title) - 1;
+        }
+        if (n && fread(ui->chapters[i].title, 1, n, f) != n) {
+            free_chapters(ui);
+            return ESP_FAIL;
+        }
+        ui->chapters[i].title[n] = '\0';
+        if (tlen > n) {
+            fseek(f, (long)(tlen - n), SEEK_CUR);
+        }
+    }
+    return ESP_OK;
+}
+
+static void build_toc_heuristic(ui_state_t *ui)
+{
+    free_chapters(ui);
+    if (!ui->text || ui->text_len == 0) {
+        return;
+    }
+    /* First pass: count */
+    const char *base = (const char *)ui->text;
+    const char *end = base + ui->text_len;
+    const char *p = base;
+    size_t count = 0;
+    bool at_line = true;
+    while (p < end && count < UI_CHAPTERS_MAX) {
+        if (at_line) {
+            const char *q = p;
+            uint32_t cp = 0;
+            q = utf8_next_cp(q, end, &cp);
+            if (cp == 0x7B2C) { /* 第 */
+                bool got_num = false;
+                while (q < end) {
+                    const char *n = utf8_next_cp(q, end, &cp);
+                    if (cp == '\n' || cp == '\r') {
+                        break;
+                    }
+                    if (is_cjk_digit(cp)) {
+                        got_num = true;
+                        q = n;
+                        continue;
+                    }
+                    if (got_num && is_chapter_unit(cp)) {
+                        count++;
+                    }
+                    break;
+                }
+            }
+        }
+        uint32_t cp = 0;
+        const char *n = utf8_next_cp(p, end, &cp);
+        at_line = (cp == '\n');
+        p = n;
+    }
+    if (count == 0) {
+        return;
+    }
+    if (alloc_chapters(ui, count) != ESP_OK) {
+        return;
+    }
+    /* Second pass: fill */
+    p = base;
+    at_line = true;
+    size_t idx = 0;
+    while (p < end && idx < ui->chapter_count) {
+        if (at_line) {
+            const char *q = p;
+            uint32_t cp = 0;
+            q = utf8_next_cp(q, end, &cp);
+            if (cp == 0x7B2C) {
+                bool got_num = false;
+                const char *unit = NULL;
+                while (q < end) {
+                    const char *n = utf8_next_cp(q, end, &cp);
+                    if (cp == '\n' || cp == '\r') {
+                        break;
+                    }
+                    if (is_cjk_digit(cp)) {
+                        got_num = true;
+                        q = n;
+                        continue;
+                    }
+                    if (got_num && is_chapter_unit(cp)) {
+                        unit = n;
+                    }
+                    break;
+                }
+                if (unit) {
+                    ui->chapters[idx].text_pos = (uint32_t)(p - base);
+                    /* title = line up to newline, truncated */
+                    const char *line_end = unit;
+                    while (line_end < end) {
+                        uint32_t c2 = 0;
+                        const char *nn = utf8_next_cp(line_end, end, &c2);
+                        if (c2 == '\n' || c2 == '\r') {
+                            break;
+                        }
+                        line_end = nn;
+                    }
+                    size_t tlen = (size_t)(line_end - p);
+                    if (tlen >= sizeof(ui->chapters[idx].title)) {
+                        tlen = sizeof(ui->chapters[idx].title) - 1;
+                    }
+                    /* trim trailing spaces */
+                    while (tlen > 0 &&
+                           (p[tlen - 1] == ' ' || p[tlen - 1] == '\t' ||
+                            (uint8_t)p[tlen - 1] == 0xA0)) {
+                        tlen--;
+                    }
+                    memcpy(ui->chapters[idx].title, p, tlen);
+                    ui->chapters[idx].title[tlen] = '\0';
+                    idx++;
+                }
+            }
+        }
+        uint32_t cp = 0;
+        const char *n = utf8_next_cp(p, end, &cp);
+        at_line = (cp == '\n');
+        p = n;
+    }
+    ui->chapter_count = idx;
+    ESP_LOGI(TAG, "heuristic TOC chapters=%u", (unsigned)ui->chapter_count);
+}
+
+static void load_chapters(ui_state_t *ui, FILE *f, const ebk_info_t *info)
+{
+    free_chapters(ui);
+    bool use_ebk = false;
+    if (info->chapter_cnt >= 2) {
+        if (load_toc_from_ebk(ui, f, info) == ESP_OK) {
+            use_ebk = true;
+        }
+    } else if (info->chapter_cnt == 1) {
+        /* Single stub chapter (title @ 0) is common from minimal packer — prefer heuristic. */
+        if (load_toc_from_ebk(ui, f, info) == ESP_OK && ui->chapter_count == 1 &&
+            ui->chapters[0].text_pos == 0) {
+            free_chapters(ui);
+        } else if (ui->chapter_count >= 1) {
+            use_ebk = true;
+        }
+    }
+    if (!use_ebk) {
+        build_toc_heuristic(ui);
+    }
+    ESP_LOGI(TAG, "TOC source=%s count=%u", use_ebk ? "ebk" : "heuristic",
+             (unsigned)ui->chapter_count);
+}
 
 static void build_page_index(ui_state_t *ui)
 {
@@ -269,10 +474,12 @@ static void build_page_index(ui_state_t *ui)
     const char *end = base + ui->text_len;
     const char *p = base;
     int max_w = GFX_W - 2 * READ_MARGIN_X;
+    int lines = read_lines(ui);
+    int scale = ui->font_scale;
 
     while (p < end && ui->page_count < (sizeof(ui->page_starts) / sizeof(ui->page_starts[0]))) {
         ui->page_starts[ui->page_count++] = (size_t)(p - base);
-        for (int line = 0; line < READ_LINES && p < end; line++) {
+        for (int line = 0; line < lines && p < end; line++) {
             int x = 0;
             bool first = true;
             while (p < end) {
@@ -286,7 +493,7 @@ static void build_page_index(ui_state_t *ui)
                     p = next;
                     continue;
                 }
-                int adv = font_glyph_advance(cp, READ_FONT_SCALE);
+                int adv = font_glyph_advance(cp, scale);
                 if (!first && x + adv > max_w) {
                     break;
                 }
@@ -298,7 +505,6 @@ static void build_page_index(ui_state_t *ui)
         if (p >= end) {
             break;
         }
-        /* avoid infinite loop on empty page */
         if (ui->page_count > 1 &&
             ui->page_starts[ui->page_count - 1] == (size_t)(p - base)) {
             p++;
@@ -306,68 +512,191 @@ static void build_page_index(ui_state_t *ui)
     }
 }
 
-static void render_reading(ui_state_t *ui)
+static size_t page_index_for_offset(const ui_state_t *ui, uint32_t off)
+{
+    size_t best = 0;
+    for (size_t i = 0; i < ui->page_count; i++) {
+        if (ui->page_starts[i] <= off) {
+            best = i;
+        } else {
+            break;
+        }
+    }
+    return best;
+}
+
+static void persist_progress(ui_state_t *ui)
+{
+    if (ui->reading_id[0]) {
+        (void)storage_save_progress(ui->reading_id, (uint32_t)ui->text_offset);
+    }
+}
+
+static void persist_bookmarks(ui_state_t *ui)
+{
+    if (ui->reading_id[0]) {
+        (void)storage_save_bookmarks(ui->reading_id, ui->bookmarks, ui->bookmark_count);
+    }
+}
+
+static void persist_settings(ui_state_t *ui)
+{
+    storage_read_settings_t s = {
+        .font_scale = (uint8_t)ui->font_scale,
+        .line_extra = (uint8_t)ui->line_extra,
+    };
+    (void)storage_save_read_settings(&s);
+}
+
+static void rebuild_pages_keep_offset(ui_state_t *ui)
+{
+    uint32_t off = (uint32_t)ui->text_offset;
+    build_page_index(ui);
+    ui->page_index = page_index_for_offset(ui, off);
+    if (ui->page_count) {
+        ui->text_offset = ui->page_starts[ui->page_index];
+    }
+}
+
+/* ---- Renderers ---- */
+
+static void render_bookshelf(ui_state_t *ui)
 {
     gfx_t *g = &ui->gfx;
     gfx_clear(g, EPD_COLOR_WHITE);
 
+    font_style_t title_st, meta_st, item_st, prog_st;
+    font_style_default(&title_st);
+    title_st.scale = 2;
+    font_style_default(&meta_st);
+    meta_st.scale = 1;
+    font_style_default(&item_st);
+    item_st.scale = 2;
+    font_style_default(&prog_st);
+    prog_st.scale = 1;
+
+    font_draw_text(g, UI_MARGIN_X, 20, "书架", &title_st, 0);
+    char count_buf[32];
+    snprintf(count_buf, sizeof(count_buf), "共 %u 本", (unsigned)ui->book_count);
+    font_draw_text_right(g, GFX_W - UI_MARGIN_X, 28, count_buf, &meta_st);
+    gfx_draw_hline(g, UI_MARGIN_X, UI_HEADER_H - 2, GFX_W - 2 * UI_MARGIN_X, EPD_COLOR_BLACK);
+    gfx_draw_hline(g, UI_MARGIN_X, UI_HEADER_H - 1, GFX_W - 2 * UI_MARGIN_X, EPD_COLOR_BLACK);
+
+    int start = ui->page * UI_ROWS;
+    int n = rows_on_page(ui, ui->page);
+    for (int i = 0; i < n; i++) {
+        int row_index = start + i;
+        int y = UI_HEADER_H + i * UI_ROW_H;
+        bool selected = (row_index == ui->cursor);
+
+        if (selected) {
+            gfx_fill_rect(g, 0, y, GFX_W, UI_ROW_H, EPD_COLOR_BLACK);
+            item_st.fg = EPD_COLOR_WHITE;
+            item_st.bg = EPD_COLOR_BLACK;
+            item_st.opaque = false;
+            prog_st.fg = EPD_COLOR_WHITE;
+        } else {
+            item_st.fg = EPD_COLOR_BLACK;
+            prog_st.fg = EPD_COLOR_BLACK;
+            gfx_draw_hline(g, UI_MARGIN_X, y + UI_ROW_H - 1, GFX_W - 2 * UI_MARGIN_X,
+                           EPD_COLOR_BLACK);
+        }
+
+        int text_y = y + (UI_ROW_H - 32) / 2;
+        if (row_index == 0) {
+            uint8_t ic = selected ? EPD_COLOR_WHITE : EPD_COLOR_BLACK;
+            draw_wifi_icon(g, UI_MARGIN_X, y + 17, ic);
+            item_st.scale = 2;
+            font_draw_text(g, UI_MARGIN_X + 40, text_y, "传书", &item_st, GFX_W - UI_MARGIN_X);
+        } else {
+            const storage_book_info_t *b = &ui->books[row_index - 1];
+            font_draw_text(g, UI_MARGIN_X, text_y, b->title[0] ? b->title : b->id, &item_st,
+                           GFX_W - UI_MARGIN_X - 80);
+            char prog[16];
+            if (b->progress_pct == 0) {
+                snprintf(prog, sizeof(prog), "未读");
+            } else {
+                snprintf(prog, sizeof(prog), "%u%%", (unsigned)b->progress_pct);
+            }
+            prog_st.scale = 1;
+            font_draw_text_right(g, GFX_W - UI_MARGIN_X, text_y + 8, prog, &prog_st);
+        }
+    }
+
+    char foot[24];
+    int pages = bookshelf_page_count(ui);
+    snprintf(foot, sizeof(foot), "%d / %d", ui->page + 1, pages);
+    font_style_t foot_st;
+    font_style_default(&foot_st);
+    foot_st.scale = 1;
+    int fw = font_text_width(foot, foot_st.scale);
+    font_draw_text(g, (GFX_W - fw) / 2, GFX_H - UI_FOOTER_H + 12, foot, &foot_st, 0);
+}
+
+static void render_reading_body(ui_state_t *ui)
+{
+    gfx_t *g = &ui->gfx;
     font_style_t body;
     font_style_default(&body);
-    body.scale = READ_FONT_SCALE;
+    body.scale = ui->font_scale;
 
     if (!ui->text || ui->page_count == 0) {
         font_draw_text(g, READ_MARGIN_X, READ_TOP, "(空)", &body, 0);
-    } else {
-        if (ui->page_index >= ui->page_count) {
-            ui->page_index = ui->page_count - 1;
-        }
-        const char *base = (const char *)ui->text;
-        const char *end = base + ui->text_len;
-        const char *p = base + ui->page_starts[ui->page_index];
-        const char *page_end = (ui->page_index + 1 < ui->page_count)
-                                   ? base + ui->page_starts[ui->page_index + 1]
-                                   : end;
-        int max_w = GFX_W - 2 * READ_MARGIN_X;
-        int y = READ_TOP;
-        for (int line = 0; line < READ_LINES && p < page_end; line++) {
-            int x = READ_MARGIN_X;
-            while (p < page_end) {
-                uint32_t cp = 0;
-                const char *next = utf8_next_cp(p, page_end, &cp);
-                if (cp == '\n') {
-                    p = next;
-                    break;
-                }
-                if (cp == '\r') {
-                    p = next;
-                    continue;
-                }
-                int adv = font_glyph_advance(cp, body.scale);
-                if (x > READ_MARGIN_X && x + adv > READ_MARGIN_X + max_w) {
-                    break;
-                }
-                char tmp[5] = {0};
-                /* draw via font_draw_text one char — reconstruct UTF-8 */
-                if (cp < 0x80) {
-                    tmp[0] = (char)cp;
-                } else if (cp < 0x800) {
-                    tmp[0] = (char)(0xC0 | (cp >> 6));
-                    tmp[1] = (char)(0x80 | (cp & 0x3F));
-                } else {
-                    tmp[0] = (char)(0xE0 | (cp >> 12));
-                    tmp[1] = (char)(0x80 | ((cp >> 6) & 0x3F));
-                    tmp[2] = (char)(0x80 | (cp & 0x3F));
-                }
-                font_draw_text(g, x, y, tmp, &body, 0);
-                x += adv;
-                p = next;
-            }
-            y += READ_LINE_H;
-        }
-        ui->text_offset = ui->page_starts[ui->page_index];
+        return;
     }
+    if (ui->page_index >= ui->page_count) {
+        ui->page_index = ui->page_count - 1;
+    }
+    const char *base = (const char *)ui->text;
+    const char *end = base + ui->text_len;
+    const char *p = base + ui->page_starts[ui->page_index];
+    const char *page_end = (ui->page_index + 1 < ui->page_count)
+                               ? base + ui->page_starts[ui->page_index + 1]
+                               : end;
+    int max_w = GFX_W - 2 * READ_MARGIN_X;
+    int y = READ_TOP;
+    int lh = read_line_h(ui);
+    int lines = read_lines(ui);
+    for (int line = 0; line < lines && p < page_end; line++) {
+        int x = READ_MARGIN_X;
+        while (p < page_end) {
+            uint32_t cp = 0;
+            const char *next = utf8_next_cp(p, page_end, &cp);
+            if (cp == '\n') {
+                p = next;
+                break;
+            }
+            if (cp == '\r') {
+                p = next;
+                continue;
+            }
+            int adv = font_glyph_advance(cp, body.scale);
+            if (x > READ_MARGIN_X && x + adv > READ_MARGIN_X + max_w) {
+                break;
+            }
+            char tmp[5] = {0};
+            if (cp < 0x80) {
+                tmp[0] = (char)cp;
+            } else if (cp < 0x800) {
+                tmp[0] = (char)(0xC0 | (cp >> 6));
+                tmp[1] = (char)(0x80 | (cp & 0x3F));
+            } else {
+                tmp[0] = (char)(0xE0 | (cp >> 12));
+                tmp[1] = (char)(0x80 | ((cp >> 6) & 0x3F));
+                tmp[2] = (char)(0x80 | (cp & 0x3F));
+            }
+            font_draw_text(g, x, y, tmp, &body, 0);
+            x += adv;
+            p = next;
+        }
+        y += lh;
+    }
+    ui->text_offset = ui->page_starts[ui->page_index];
+}
 
-    /* Footer */
+static void render_reading_footer(ui_state_t *ui)
+{
+    gfx_t *g = &ui->gfx;
     gfx_draw_hline(g, UI_MARGIN_X, GFX_H - UI_FOOTER_H, GFX_W - 2 * UI_MARGIN_X, EPD_COLOR_BLACK);
     gfx_draw_hline(g, UI_MARGIN_X, GFX_H - UI_FOOTER_H + 1, GFX_W - 2 * UI_MARGIN_X,
                    EPD_COLOR_BLACK);
@@ -375,12 +704,178 @@ static void render_reading(ui_state_t *ui)
     font_style_default(&foot);
     foot.scale = 1;
     font_draw_text(g, UI_MARGIN_X, GFX_H - UI_FOOTER_H + 12,
-                   ui->reading_title[0] ? ui->reading_title : ui->reading_id, &foot,
-                   GFX_W / 2);
+                   ui->reading_title[0] ? ui->reading_title : ui->reading_id, &foot, GFX_W / 2);
     char pg[24];
     snprintf(pg, sizeof(pg), "%u / %u", (unsigned)(ui->page_index + 1),
              (unsigned)(ui->page_count ? ui->page_count : 1));
     font_draw_text_right(g, GFX_W - UI_MARGIN_X, GFX_H - UI_FOOTER_H + 12, pg, &foot);
+}
+
+static void render_reading(ui_state_t *ui)
+{
+    gfx_clear(&ui->gfx, EPD_COLOR_WHITE);
+    render_reading_body(ui);
+    render_reading_footer(ui);
+}
+
+static void draw_menu_row(gfx_t *g, int y, const char *left, const char *right, bool selected)
+{
+    font_style_t st, rst;
+    font_style_default(&st);
+    st.scale = 2;
+    font_style_default(&rst);
+    rst.scale = 1;
+    if (selected) {
+        gfx_fill_rect(g, 0, y, GFX_W, UI_ROW_H, EPD_COLOR_BLACK);
+        st.fg = EPD_COLOR_WHITE;
+        rst.fg = EPD_COLOR_WHITE;
+    } else {
+        gfx_draw_hline(g, UI_MARGIN_X, y + UI_ROW_H - 1, GFX_W - 2 * UI_MARGIN_X, EPD_COLOR_BLACK);
+    }
+    int text_y = y + (UI_ROW_H - 32) / 2;
+    font_draw_text(g, UI_MARGIN_X, text_y, left, &st, GFX_W - UI_MARGIN_X - 100);
+    if (right && right[0]) {
+        font_draw_text_right(g, GFX_W - UI_MARGIN_X, text_y + 8, right, &rst);
+    }
+}
+
+static void render_read_menu(ui_state_t *ui)
+{
+    /* Bottom panel over reading (redraw full for now; flush region covers panel). */
+    render_reading(ui);
+    gfx_t *g = &ui->gfx;
+    int panel_top = GFX_H - UI_FOOTER_H - UI_MENU_ROWS * UI_ROW_H;
+    if (panel_top < READ_TOP) {
+        panel_top = READ_TOP;
+    }
+    gfx_fill_rect(g, 0, panel_top, GFX_W, GFX_H - panel_top, EPD_COLOR_WHITE);
+    gfx_draw_hline(g, UI_MARGIN_X, panel_top + 1, GFX_W - 2 * UI_MARGIN_X, EPD_COLOR_BLACK);
+    gfx_draw_hline(g, UI_MARGIN_X, panel_top + 2, GFX_W - 2 * UI_MARGIN_X, EPD_COLOR_BLACK);
+
+    font_style_t hdr;
+    font_style_default(&hdr);
+    hdr.scale = 1;
+    font_draw_text(g, UI_MARGIN_X, panel_top + 8, "阅读菜单", &hdr, 0);
+
+    const char *labels[UI_MENU_ROWS] = {"目录", "书签", "跳转进度", "字号", "行距", "返回阅读"};
+    char right[16];
+    for (int i = 0; i < UI_MENU_ROWS; i++) {
+        int y = panel_top + 28 + i * UI_ROW_H;
+        right[0] = '\0';
+        if (i == 3) {
+            snprintf(right, sizeof(right), "%s", scale_label(ui->font_scale));
+        } else if (i == 4) {
+            snprintf(right, sizeof(right), "%s", spacing_label(ui->line_extra));
+        }
+        draw_menu_row(g, y, labels[i], right, ui->menu_cursor == i);
+    }
+}
+
+static void render_list_screen(ui_state_t *ui, const char *title, int total, int cursor, int page,
+                               void (*row_text)(ui_state_t *, int index, char *buf, size_t buflen))
+{
+    gfx_t *g = &ui->gfx;
+    gfx_clear(g, EPD_COLOR_WHITE);
+    font_style_t title_st, meta;
+    font_style_default(&title_st);
+    title_st.scale = 2;
+    font_style_default(&meta);
+    meta.scale = 1;
+    font_draw_text(g, UI_MARGIN_X, 20, title, &title_st, 0);
+    char cnt[24];
+    snprintf(cnt, sizeof(cnt), "%d", total);
+    font_draw_text_right(g, GFX_W - UI_MARGIN_X, 28, cnt, &meta);
+    gfx_draw_hline(g, UI_MARGIN_X, UI_HEADER_H - 2, GFX_W - 2 * UI_MARGIN_X, EPD_COLOR_BLACK);
+
+    int pages = total <= 0 ? 1 : (total + UI_LIST_ROWS - 1) / UI_LIST_ROWS;
+    if (page < 0) {
+        page = 0;
+    }
+    if (page >= pages) {
+        page = pages - 1;
+    }
+    int start = page * UI_LIST_ROWS;
+    int n = total - start;
+    if (n > UI_LIST_ROWS) {
+        n = UI_LIST_ROWS;
+    }
+    if (n < 0) {
+        n = 0;
+    }
+    for (int i = 0; i < n; i++) {
+        int idx = start + i;
+        int y = UI_HEADER_H + i * UI_ROW_H;
+        char buf[64];
+        row_text(ui, idx, buf, sizeof(buf));
+        draw_menu_row(g, y, buf, NULL, idx == cursor);
+    }
+
+    char foot[24];
+    snprintf(foot, sizeof(foot), "%d / %d", page + 1, pages);
+    font_style_t foot_st;
+    font_style_default(&foot_st);
+    foot_st.scale = 1;
+    int fw = font_text_width(foot, foot_st.scale);
+    font_draw_text(g, (GFX_W - fw) / 2, GFX_H - UI_FOOTER_H + 12, foot, &foot_st, 0);
+}
+
+static void toc_row_text(ui_state_t *ui, int index, char *buf, size_t buflen)
+{
+    if (index < 0 || (size_t)index >= ui->chapter_count) {
+        snprintf(buf, buflen, "-");
+        return;
+    }
+    snprintf(buf, buflen, "%s", ui->chapters[index].title);
+}
+
+static void bm_row_text(ui_state_t *ui, int index, char *buf, size_t buflen)
+{
+    if (index == 0) {
+        snprintf(buf, buflen, "添加此处书签");
+        return;
+    }
+    int bi = index - 1;
+    if (bi < 0 || (size_t)bi >= ui->bookmark_count) {
+        snprintf(buf, buflen, "-");
+        return;
+    }
+    uint32_t off = ui->bookmarks[bi];
+    size_t pg = page_index_for_offset(ui, off);
+    uint32_t pct = ui->text_len ? (uint32_t)((uint64_t)off * 100ull / (uint64_t)ui->text_len) : 0;
+    if (pct > 100) {
+        pct = 100;
+    }
+    snprintf(buf, buflen, "页%u · %u%%", (unsigned)(pg + 1), (unsigned)pct);
+}
+
+static void render_toc(ui_state_t *ui)
+{
+    render_list_screen(ui, "目录", (int)ui->chapter_count, ui->chapter_cursor, ui->chapter_page,
+                       toc_row_text);
+}
+
+static void render_bookmarks(ui_state_t *ui)
+{
+    int total = 1 + (int)ui->bookmark_count;
+    int page = ui->bookmark_cursor / UI_LIST_ROWS;
+    render_list_screen(ui, "书签", total, ui->bookmark_cursor, page, bm_row_text);
+}
+
+static void render_jump(ui_state_t *ui)
+{
+    gfx_t *g = &ui->gfx;
+    gfx_clear(g, EPD_COLOR_WHITE);
+    font_style_t t, s;
+    font_style_default(&t);
+    t.scale = 2;
+    font_style_default(&s);
+    s.scale = 1;
+    font_draw_text(g, UI_MARGIN_X, 40, "跳转进度", &t, 0);
+    char buf[32];
+    snprintf(buf, sizeof(buf), "%d%%", ui->jump_pct);
+    font_draw_text(g, UI_MARGIN_X, 160, buf, &t, 0);
+    font_draw_text(g, UI_MARGIN_X, 280, "左右调 确认跳", &s, 0);
+    font_draw_text(g, UI_MARGIN_X, 320, "长按左返回", &s, 0);
 }
 
 static void render_transfer(ui_state_t *ui)
@@ -411,7 +906,6 @@ static void render_transfer(ui_state_t *ui)
 static void render_blank(ui_state_t *ui)
 {
     gfx_t *g = &ui->gfx;
-    /* Simple 4-colour lock pattern (placeholder for user image) */
     gfx_clear(g, EPD_COLOR_BLACK);
     gfx_fill_rect(g, 40, 80, GFX_W - 80, 200, EPD_COLOR_YELLOW);
     gfx_fill_rect(g, 40, 300, GFX_W - 80, 200, EPD_COLOR_RED);
@@ -423,7 +917,13 @@ static void render_blank(ui_state_t *ui)
     font_draw_text(g, UI_MARGIN_X + 80, 580, "息屏", &st, 0);
 }
 
-static esp_err_t flush_screen(ui_state_t *ui)
+typedef enum {
+    FLUSH_FAST = 0,
+    FLUSH_PARTIAL_FAST,
+    FLUSH_OTP_FULL,
+} flush_mode_t;
+
+static void render_current(ui_state_t *ui)
 {
     switch (ui->screen) {
     case UI_SCREEN_BOOKSHELF:
@@ -432,6 +932,18 @@ static esp_err_t flush_screen(ui_state_t *ui)
     case UI_SCREEN_READING:
         render_reading(ui);
         break;
+    case UI_SCREEN_READ_MENU:
+        render_read_menu(ui);
+        break;
+    case UI_SCREEN_TOC:
+        render_toc(ui);
+        break;
+    case UI_SCREEN_BOOKMARKS:
+        render_bookmarks(ui);
+        break;
+    case UI_SCREEN_JUMP:
+        render_jump(ui);
+        break;
     case UI_SCREEN_TRANSFER:
         render_transfer(ui);
         break;
@@ -439,9 +951,42 @@ static esp_err_t flush_screen(ui_state_t *ui)
         render_blank(ui);
         break;
     }
-    /* Fast R20 LUT for interactive UI; OTP full for privacy blank cover. */
-    esp_err_t err = (ui->screen == UI_SCREEN_BLANK) ? gfx_flush_full(&ui->gfx)
-                                                    : gfx_flush_fast(&ui->gfx);
+}
+
+static esp_err_t flush_screen_mode(ui_state_t *ui, flush_mode_t mode)
+{
+    render_current(ui);
+    esp_err_t err = ESP_OK;
+    if (mode == FLUSH_OTP_FULL || ui->screen == UI_SCREEN_BLANK) {
+        err = gfx_flush_full(&ui->gfx);
+        ui->ghost_turns = 0;
+    } else if (mode == FLUSH_PARTIAL_FAST) {
+        if (ui->screen == UI_SCREEN_READ_MENU) {
+            int panel_top = GFX_H - UI_FOOTER_H - UI_MENU_ROWS * UI_ROW_H;
+            if (panel_top < READ_TOP) {
+                panel_top = READ_TOP;
+            }
+            /* Align height so panel_w (=h) is multiple of 4 after rotation. */
+            int h = GFX_H - panel_top;
+            h = (h + 3) & ~3;
+            if (panel_top + h > GFX_H) {
+                panel_top = GFX_H - h;
+                if (panel_top < 0) {
+                    panel_top = 0;
+                    h = GFX_H & ~3;
+                }
+            }
+            err = gfx_flush_region_fast(&ui->gfx, 0, panel_top, GFX_W, h);
+        } else {
+            err = gfx_flush_region_fast(&ui->gfx, 0, 0, GFX_W, GFX_H);
+        }
+        if (err != ESP_OK) {
+            ESP_LOGW(TAG, "partial_fast fallback → fast: %s", esp_err_to_name(err));
+            err = gfx_flush_fast(&ui->gfx);
+        }
+    } else {
+        err = gfx_flush_fast(&ui->gfx);
+    }
     ui->dirty = false;
     ui->flush_pending = false;
     if (err != ESP_OK) {
@@ -461,7 +1006,14 @@ esp_err_t ui_init(ui_state_t *ui)
         return err;
     }
     ui->screen = UI_SCREEN_BOOKSHELF;
-    ui->cursor = 1; /* prefer first book when present; adjusted after reload */
+    ui->cursor = 1;
+    ui->font_scale = 2;
+    ui->line_extra = 0;
+    storage_read_settings_t s;
+    if (storage_load_read_settings(&s) == ESP_OK) {
+        ui->font_scale = s.font_scale;
+        ui->line_extra = s.line_extra;
+    }
     return ESP_OK;
 }
 
@@ -472,6 +1024,7 @@ void ui_deinit(ui_state_t *ui)
     }
     free(ui->text);
     ui->text = NULL;
+    free_chapters(ui);
     gfx_destroy(&ui->gfx);
 }
 
@@ -483,7 +1036,7 @@ esp_err_t ui_show_bookshelf(ui_state_t *ui)
         ui->cursor = 1;
     }
     ensure_cursor_visible(ui);
-    return flush_screen(ui);
+    return flush_screen_mode(ui, FLUSH_FAST);
 }
 
 esp_err_t ui_enter_reading(ui_state_t *ui, const storage_book_info_t *book)
@@ -496,6 +1049,9 @@ esp_err_t ui_enter_reading(ui_state_t *ui, const storage_book_info_t *book)
     ui->text_len = 0;
     ui->page_count = 0;
     ui->page_index = 0;
+    free_chapters(ui);
+    ui->bookmark_count = 0;
+    ui->ghost_turns = 0;
 
     strncpy(ui->reading_id, book->id, sizeof(ui->reading_id) - 1);
     strncpy(ui->reading_title, book->title, sizeof(ui->reading_title) - 1);
@@ -535,23 +1091,29 @@ esp_err_t ui_enter_reading(ui_state_t *ui, const storage_book_info_t *book)
         fclose(f);
         return ESP_FAIL;
     }
-    fclose(f);
     ui->text[info.text_len] = '\0';
     ui->text_len = info.text_len;
+
+    load_chapters(ui, f, &info);
+    fclose(f);
+
+    size_t bmc = 0;
+    if (storage_load_bookmarks(book->id, ui->bookmarks, STORAGE_BOOKMARKS_MAX, &bmc) == ESP_OK) {
+        ui->bookmark_count = bmc;
+    }
 
     build_page_index(ui);
 
     uint32_t off = 0;
     (void)storage_load_progress(book->id, &off);
-    ui->page_index = 0;
-    for (size_t i = 0; i < ui->page_count; i++) {
-        if (ui->page_starts[i] <= off) {
-            ui->page_index = i;
-        }
+    ui->page_index = page_index_for_offset(ui, off);
+    if (ui->page_count) {
+        ui->text_offset = ui->page_starts[ui->page_index];
     }
 
     ui->screen = UI_SCREEN_READING;
-    return flush_screen(ui);
+    /* First open: OTP full for clean page, then partial_fast for turns. */
+    return flush_screen_mode(ui, FLUSH_OTP_FULL);
 }
 
 static void on_transfer_committed(const char *book_id, const char *title, size_t bytes, void *user)
@@ -577,7 +1139,7 @@ esp_err_t ui_enter_transfer(ui_state_t *ui)
     }
     ui->transfer_active = true;
     ui->screen = UI_SCREEN_TRANSFER;
-    return flush_screen(ui);
+    return flush_screen_mode(ui, FLUSH_FAST);
 }
 
 esp_err_t ui_exit_transfer(ui_state_t *ui)
@@ -591,15 +1153,18 @@ esp_err_t ui_exit_transfer(ui_state_t *ui)
 
 esp_err_t ui_enter_blank(ui_state_t *ui)
 {
-    if (ui->screen == UI_SCREEN_READING && ui->reading_id[0]) {
-        (void)storage_save_progress(ui->reading_id, (uint32_t)ui->text_offset);
+    if ((ui->screen == UI_SCREEN_READING || ui->screen == UI_SCREEN_READ_MENU ||
+         ui->screen == UI_SCREEN_TOC || ui->screen == UI_SCREEN_BOOKMARKS ||
+         ui->screen == UI_SCREEN_JUMP) &&
+        ui->reading_id[0]) {
+        persist_progress(ui);
     }
     if (ui->transfer_active) {
         (void)transfer_stop();
         ui->transfer_active = false;
     }
     ui->screen = UI_SCREEN_BLANK;
-    return flush_screen(ui);
+    return flush_screen_mode(ui, FLUSH_OTP_FULL);
 }
 
 static void bookshelf_move(ui_state_t *ui, int delta)
@@ -620,7 +1185,7 @@ static void bookshelf_move(ui_state_t *ui, int delta)
 
 static void bookshelf_page(ui_state_t *ui, int delta)
 {
-    int pages = page_count(ui);
+    int pages = bookshelf_page_count(ui);
     ui->page += delta;
     if (ui->page < 0) {
         ui->page = pages - 1;
@@ -649,9 +1214,154 @@ static void reading_turn(ui_state_t *ui, int delta)
         ui->page_index++;
     }
     ui->text_offset = ui->page_starts[ui->page_index];
-    (void)storage_save_progress(ui->reading_id, (uint32_t)ui->text_offset);
-    /* Reading: flush immediately (full page change) */
-    (void)flush_screen(ui);
+    persist_progress(ui);
+    ui->ghost_turns++;
+    flush_mode_t mode = FLUSH_PARTIAL_FAST;
+    if (ui->ghost_turns >= UI_GHOST_CLEAR_EVERY) {
+        mode = FLUSH_OTP_FULL;
+        ESP_LOGI(TAG, "ghost clear OTP after %d turns", ui->ghost_turns);
+    }
+    (void)flush_screen_mode(ui, mode);
+}
+
+static void open_read_menu(ui_state_t *ui)
+{
+    ui->menu_cursor = 0;
+    ui->screen = UI_SCREEN_READ_MENU;
+    (void)flush_screen_mode(ui, FLUSH_PARTIAL_FAST);
+}
+
+static void return_to_reading(ui_state_t *ui)
+{
+    ui->screen = UI_SCREEN_READING;
+    (void)flush_screen_mode(ui, FLUSH_PARTIAL_FAST);
+}
+
+static void jump_to_offset(ui_state_t *ui, uint32_t off)
+{
+    if (off > ui->text_len) {
+        off = (uint32_t)ui->text_len;
+    }
+    ui->page_index = page_index_for_offset(ui, off);
+    if (ui->page_count) {
+        ui->text_offset = ui->page_starts[ui->page_index];
+    } else {
+        ui->text_offset = off;
+    }
+    persist_progress(ui);
+    ui->screen = UI_SCREEN_READING;
+    ui->ghost_turns = 0;
+    (void)flush_screen_mode(ui, FLUSH_OTP_FULL);
+}
+
+static void cycle_font_scale(ui_state_t *ui, int delta)
+{
+    int s = ui->font_scale + delta;
+    if (s > 3) {
+        s = 1;
+    }
+    if (s < 1) {
+        s = 3;
+    }
+    if (s == ui->font_scale) {
+        return;
+    }
+    ui->font_scale = s;
+    persist_settings(ui);
+    rebuild_pages_keep_offset(ui);
+}
+
+static void cycle_line_extra(ui_state_t *ui, int delta)
+{
+    static const int steps[] = {0, 8, 16, 24};
+    int idx = 0;
+    for (int i = 0; i < 4; i++) {
+        if (ui->line_extra == steps[i]) {
+            idx = i;
+            break;
+        }
+        if (ui->line_extra > steps[i]) {
+            idx = i;
+        }
+    }
+    idx += delta;
+    if (idx > 3) {
+        idx = 0;
+    }
+    if (idx < 0) {
+        idx = 3;
+    }
+    if (steps[idx] == ui->line_extra) {
+        return;
+    }
+    ui->line_extra = steps[idx];
+    persist_settings(ui);
+    rebuild_pages_keep_offset(ui);
+}
+
+static void list_move(int *cursor, int *page, int total, int delta, int rows_per_page)
+{
+    if (total <= 0) {
+        *cursor = 0;
+        *page = 0;
+        return;
+    }
+    *cursor += delta;
+    if (*cursor < 0) {
+        *cursor = total - 1;
+    } else if (*cursor >= total) {
+        *cursor = 0;
+    }
+    *page = *cursor / rows_per_page;
+}
+
+static void list_page(int *cursor, int *page, int total, int delta, int rows_per_page)
+{
+    int pages = total <= 0 ? 1 : (total + rows_per_page - 1) / rows_per_page;
+    *page += delta;
+    if (*page < 0) {
+        *page = pages - 1;
+    } else if (*page >= pages) {
+        *page = 0;
+    }
+    *cursor = *page * rows_per_page;
+    if (*cursor >= total && total > 0) {
+        *cursor = total - 1;
+        *page = *cursor / rows_per_page;
+    }
+}
+
+static void add_bookmark_here(ui_state_t *ui)
+{
+    uint32_t off = (uint32_t)ui->text_offset;
+    for (size_t i = 0; i < ui->bookmark_count; i++) {
+        if (ui->bookmarks[i] == off) {
+            return;
+        }
+    }
+    if (ui->bookmark_count >= STORAGE_BOOKMARKS_MAX) {
+        /* drop oldest */
+        memmove(ui->bookmarks, ui->bookmarks + 1,
+                (STORAGE_BOOKMARKS_MAX - 1) * sizeof(uint32_t));
+        ui->bookmark_count = STORAGE_BOOKMARKS_MAX - 1;
+    }
+    ui->bookmarks[ui->bookmark_count++] = off;
+    persist_bookmarks(ui);
+}
+
+static void delete_bookmark_at(ui_state_t *ui, size_t bi)
+{
+    if (bi >= ui->bookmark_count) {
+        return;
+    }
+    memmove(&ui->bookmarks[bi], &ui->bookmarks[bi + 1],
+            (ui->bookmark_count - bi - 1) * sizeof(uint32_t));
+    ui->bookmark_count--;
+    persist_bookmarks(ui);
+    int total = 1 + (int)ui->bookmark_count;
+    if (ui->bookmark_cursor >= total) {
+        ui->bookmark_cursor = total > 0 ? total - 1 : 0;
+    }
 }
 
 void ui_handle_event(ui_state_t *ui, const input_event_t *ev)
@@ -691,8 +1401,10 @@ void ui_handle_event(ui_state_t *ui, const input_event_t *ev)
     case UI_SCREEN_READING:
         if (ev->type == INPUT_EVT_LONG &&
             (ev->key == INPUT_KEY_OK || ev->key == INPUT_KEY_PREV)) {
-            (void)storage_save_progress(ui->reading_id, (uint32_t)ui->text_offset);
+            persist_progress(ui);
             (void)ui_show_bookshelf(ui);
+        } else if (ev->type == INPUT_EVT_SHORT && ev->key == INPUT_KEY_OK) {
+            open_read_menu(ui);
         } else if (ev->type == INPUT_EVT_SHORT && ev->key == INPUT_KEY_PREV) {
             reading_turn(ui, -1);
         } else if ((ev->type == INPUT_EVT_SHORT || ev->type == INPUT_EVT_REPEAT) &&
@@ -701,11 +1413,162 @@ void ui_handle_event(ui_state_t *ui, const input_event_t *ev)
         } else if (ev->type == INPUT_EVT_LONG && ev->key == INPUT_KEY_NEXT) {
             reading_turn(ui, +1);
         }
-        /* Home short = reading menu — deferred; ignore for this slice */
+        break;
+
+    case UI_SCREEN_READ_MENU:
+        if (ev->type == INPUT_EVT_LONG && ev->key == INPUT_KEY_OK) {
+            persist_progress(ui);
+            (void)ui_show_bookshelf(ui);
+        } else if (ev->type == INPUT_EVT_LONG && ev->key == INPUT_KEY_PREV) {
+            return_to_reading(ui);
+        } else if (ev->type == INPUT_EVT_SHORT && ev->key == INPUT_KEY_PREV) {
+            ui->menu_cursor = (ui->menu_cursor + UI_MENU_ROWS - 1) % UI_MENU_ROWS;
+            ui_request_flush(ui);
+        } else if (ev->type == INPUT_EVT_SHORT && ev->key == INPUT_KEY_NEXT) {
+            ui->menu_cursor = (ui->menu_cursor + 1) % UI_MENU_ROWS;
+            ui_request_flush(ui);
+        } else if (ev->type == INPUT_EVT_LONG && ev->key == INPUT_KEY_NEXT) {
+            ui->menu_cursor = (ui->menu_cursor + 1) % UI_MENU_ROWS;
+            ui_request_flush(ui);
+        } else if (ev->type == INPUT_EVT_SHORT && ev->key == INPUT_KEY_OK) {
+            switch (ui->menu_cursor) {
+            case 0: /* TOC */
+                ui->chapter_cursor = 0;
+                ui->chapter_page = 0;
+                ui->screen = UI_SCREEN_TOC;
+                (void)flush_screen_mode(ui, FLUSH_FAST);
+                break;
+            case 1: /* bookmarks */
+                ui->bookmark_cursor = 0;
+                ui->screen = UI_SCREEN_BOOKMARKS;
+                (void)flush_screen_mode(ui, FLUSH_FAST);
+                break;
+            case 2: /* jump */
+                if (ui->text_len > 0) {
+                    ui->jump_pct =
+                        (int)((uint64_t)ui->text_offset * 100ull / (uint64_t)ui->text_len);
+                } else {
+                    ui->jump_pct = 0;
+                }
+                ui->screen = UI_SCREEN_JUMP;
+                (void)flush_screen_mode(ui, FLUSH_FAST);
+                break;
+            case 3: /* 字号: Home cycles 小→中→大 */
+                cycle_font_scale(ui, +1);
+                (void)flush_screen_mode(ui, FLUSH_PARTIAL_FAST);
+                break;
+            case 4: /* 行距: Home cycles 紧→标准→宽→更宽 */
+                cycle_line_extra(ui, +1);
+                (void)flush_screen_mode(ui, FLUSH_PARTIAL_FAST);
+                break;
+            case 5:
+            default:
+                return_to_reading(ui);
+                break;
+            }
+        }
+        break;
+
+    case UI_SCREEN_TOC:
+        if (ev->type == INPUT_EVT_LONG && ev->key == INPUT_KEY_OK) {
+            persist_progress(ui);
+            (void)ui_show_bookshelf(ui);
+        } else if (ev->type == INPUT_EVT_LONG && ev->key == INPUT_KEY_PREV) {
+            open_read_menu(ui);
+        } else if (ev->type == INPUT_EVT_SHORT && ev->key == INPUT_KEY_PREV) {
+            list_move(&ui->chapter_cursor, &ui->chapter_page, (int)ui->chapter_count, -1,
+                      UI_LIST_ROWS);
+            ui_request_flush(ui);
+        } else if (ev->type == INPUT_EVT_SHORT && ev->key == INPUT_KEY_NEXT) {
+            list_move(&ui->chapter_cursor, &ui->chapter_page, (int)ui->chapter_count, +1,
+                      UI_LIST_ROWS);
+            ui_request_flush(ui);
+        } else if (ev->type == INPUT_EVT_LONG && ev->key == INPUT_KEY_NEXT) {
+            list_page(&ui->chapter_cursor, &ui->chapter_page, (int)ui->chapter_count, +1,
+                      UI_LIST_ROWS);
+            ui_request_flush(ui);
+        } else if (ev->type == INPUT_EVT_SHORT && ev->key == INPUT_KEY_OK) {
+            if (ui->chapter_count > 0 && (size_t)ui->chapter_cursor < ui->chapter_count) {
+                jump_to_offset(ui, ui->chapters[ui->chapter_cursor].text_pos);
+            }
+        }
+        break;
+
+    case UI_SCREEN_BOOKMARKS: {
+        int total = 1 + (int)ui->bookmark_count;
+        int page = ui->bookmark_cursor / UI_LIST_ROWS;
+        if (ev->type == INPUT_EVT_LONG && ev->key == INPUT_KEY_OK) {
+            persist_progress(ui);
+            (void)ui_show_bookshelf(ui);
+        } else if (ev->type == INPUT_EVT_LONG && ev->key == INPUT_KEY_PREV) {
+            open_read_menu(ui);
+        } else if (ev->type == INPUT_EVT_SHORT && ev->key == INPUT_KEY_PREV) {
+            list_move(&ui->bookmark_cursor, &page, total, -1, UI_LIST_ROWS);
+            ui_request_flush(ui);
+        } else if (ev->type == INPUT_EVT_SHORT && ev->key == INPUT_KEY_NEXT) {
+            list_move(&ui->bookmark_cursor, &page, total, +1, UI_LIST_ROWS);
+            ui_request_flush(ui);
+        } else if (ev->type == INPUT_EVT_LONG && ev->key == INPUT_KEY_NEXT) {
+            if (ui->bookmark_cursor > 0) {
+                delete_bookmark_at(ui, (size_t)(ui->bookmark_cursor - 1));
+                ui_request_flush(ui);
+            } else {
+                list_page(&ui->bookmark_cursor, &page, total, +1, UI_LIST_ROWS);
+                ui_request_flush(ui);
+            }
+        } else if (ev->type == INPUT_EVT_SHORT && ev->key == INPUT_KEY_OK) {
+            if (ui->bookmark_cursor == 0) {
+                add_bookmark_here(ui);
+                ui_request_flush(ui);
+            } else {
+                size_t bi = (size_t)(ui->bookmark_cursor - 1);
+                if (bi < ui->bookmark_count) {
+                    jump_to_offset(ui, ui->bookmarks[bi]);
+                }
+            }
+        }
+        break;
+    }
+
+    case UI_SCREEN_JUMP:
+        /* Docs §4 jump: short ±1%, long ±10%, OK confirm, long OK → shelf.
+         * Back to reading menu: long PREV is −10% here; cancel via long OK→shelf
+         * then re-open, or confirm current % with OK. */
+        if (ev->type == INPUT_EVT_LONG && ev->key == INPUT_KEY_OK) {
+            persist_progress(ui);
+            (void)ui_show_bookshelf(ui);
+        } else if (ev->type == INPUT_EVT_SHORT && ev->key == INPUT_KEY_PREV) {
+            ui->jump_pct -= 1;
+            if (ui->jump_pct < 0) {
+                ui->jump_pct = 0;
+            }
+            ui_request_flush(ui);
+        } else if (ev->type == INPUT_EVT_LONG && ev->key == INPUT_KEY_PREV) {
+            ui->jump_pct -= 10;
+            if (ui->jump_pct < 0) {
+                ui->jump_pct = 0;
+            }
+            ui_request_flush(ui);
+        } else if (ev->type == INPUT_EVT_SHORT && ev->key == INPUT_KEY_NEXT) {
+            ui->jump_pct += 1;
+            if (ui->jump_pct > 100) {
+                ui->jump_pct = 100;
+            }
+            ui_request_flush(ui);
+        } else if (ev->type == INPUT_EVT_LONG && ev->key == INPUT_KEY_NEXT) {
+            ui->jump_pct += 10;
+            if (ui->jump_pct > 100) {
+                ui->jump_pct = 100;
+            }
+            ui_request_flush(ui);
+        } else if (ev->type == INPUT_EVT_SHORT && ev->key == INPUT_KEY_OK) {
+            uint32_t off =
+                (uint32_t)((uint64_t)ui->jump_pct * (uint64_t)ui->text_len / 100ull);
+            jump_to_offset(ui, off);
+        }
         break;
 
     case UI_SCREEN_TRANSFER:
-        /* Any nav key exits */
         if (ev->key != INPUT_KEY_POWER) {
             (void)ui_exit_transfer(ui);
         }
@@ -721,10 +1584,14 @@ void ui_tick(ui_state_t *ui)
     if (!ui || !ui->flush_pending) {
         return;
     }
-    if (ui->screen != UI_SCREEN_BOOKSHELF) {
+    if (ui->screen != UI_SCREEN_BOOKSHELF && ui->screen != UI_SCREEN_READ_MENU &&
+        ui->screen != UI_SCREEN_TOC && ui->screen != UI_SCREEN_BOOKMARKS &&
+        ui->screen != UI_SCREEN_JUMP) {
         return;
     }
     if ((now_ms() - ui->last_input_ms) >= UI_FLUSH_IDLE_MS) {
-        (void)flush_screen(ui);
+        flush_mode_t mode =
+            (ui->screen == UI_SCREEN_READ_MENU) ? FLUSH_PARTIAL_FAST : FLUSH_FAST;
+        (void)flush_screen_mode(ui, mode);
     }
 }

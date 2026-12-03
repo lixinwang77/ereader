@@ -412,6 +412,124 @@ esp_err_t storage_save_progress(const char *id, uint32_t offset)
     return ok ? ESP_OK : ESP_FAIL;
 }
 
+static int cmp_u32(const void *a, const void *b)
+{
+    uint32_t x = *(const uint32_t *)a;
+    uint32_t y = *(const uint32_t *)b;
+    return (x > y) - (x < y);
+}
+
+esp_err_t storage_load_bookmarks(const char *id, uint32_t *offsets, size_t max, size_t *count)
+{
+    if (!storage_valid_id(id) || !offsets || !count || max == 0) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    *count = 0;
+    char path[176];
+    snprintf(path, sizeof(path), "%s/%s.bm", s_books_dir, id);
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        return ESP_ERR_NOT_FOUND;
+    }
+    size_t n = 0;
+    while (n < max && n < STORAGE_BOOKMARKS_MAX) {
+        uint32_t off = 0;
+        if (fread(&off, sizeof(off), 1, f) != 1) {
+            break;
+        }
+        offsets[n++] = off;
+    }
+    fclose(f);
+    *count = n;
+    return ESP_OK;
+}
+
+esp_err_t storage_save_bookmarks(const char *id, const uint32_t *offsets, size_t count)
+{
+    if (!storage_valid_id(id) || (count > 0 && !offsets)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (count > STORAGE_BOOKMARKS_MAX) {
+        count = STORAGE_BOOKMARKS_MAX;
+    }
+    uint32_t tmp[STORAGE_BOOKMARKS_MAX];
+    size_t n = 0;
+    if (count) {
+        memcpy(tmp, offsets, count * sizeof(uint32_t));
+        qsort(tmp, count, sizeof(uint32_t), cmp_u32);
+        for (size_t i = 0; i < count; i++) {
+            if (n == 0 || tmp[i] != tmp[n - 1]) {
+                tmp[n++] = tmp[i];
+            }
+        }
+    }
+    char path[176];
+    snprintf(path, sizeof(path), "%s/%s.bm", s_books_dir, id);
+    if (n == 0) {
+        unlink(path);
+        return ESP_OK;
+    }
+    FILE *f = fopen(path, "wb");
+    if (!f) {
+        return ESP_FAIL;
+    }
+    bool ok = fwrite(tmp, sizeof(uint32_t), n, f) == n;
+    fclose(f);
+    return ok ? ESP_OK : ESP_FAIL;
+}
+
+esp_err_t storage_load_read_settings(storage_read_settings_t *out)
+{
+    if (!out) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    out->font_scale = 2;
+    out->line_extra = 0;
+    char path[96];
+    snprintf(path, sizeof(path), "%s/read_settings.bin", s_books_dir);
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        return ESP_ERR_NOT_FOUND;
+    }
+    storage_read_settings_t s;
+    bool ok = fread(&s, sizeof(s), 1, f) == 1;
+    fclose(f);
+    if (!ok) {
+        return ESP_FAIL;
+    }
+    if (s.font_scale < 1 || s.font_scale > 3) {
+        s.font_scale = 2;
+    }
+    if (s.line_extra > 24) {
+        s.line_extra = 24;
+    }
+    *out = s;
+    return ESP_OK;
+}
+
+esp_err_t storage_save_read_settings(const storage_read_settings_t *in)
+{
+    if (!in) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    storage_read_settings_t s = *in;
+    if (s.font_scale < 1 || s.font_scale > 3) {
+        s.font_scale = 2;
+    }
+    if (s.line_extra > 24) {
+        s.line_extra = 24;
+    }
+    char path[96];
+    snprintf(path, sizeof(path), "%s/read_settings.bin", s_books_dir);
+    FILE *f = fopen(path, "wb");
+    if (!f) {
+        return ESP_FAIL;
+    }
+    bool ok = fwrite(&s, sizeof(s), 1, f) == 1;
+    fclose(f);
+    return ok ? ESP_OK : ESP_FAIL;
+}
+
 esp_err_t storage_delete_book(const char *id)
 {
     if (!storage_valid_id(id)) {
@@ -421,12 +539,14 @@ esp_err_t storage_delete_book(const char *id)
     paths_for_id(id, ebk, sizeof(ebk), part, sizeof(part), meta, sizeof(meta));
     unlink(part);
     unlink(meta);
-    /* page-cache / progress placeholders for later milestones */
-    char cache[176], prog[176];
+    /* page-cache / progress / bookmarks */
+    char cache[176], prog[176], bm[176];
     snprintf(cache, sizeof(cache), "%s/%s.pages", s_books_dir, id);
     snprintf(prog, sizeof(prog), "%s/%s.progress", s_books_dir, id);
+    snprintf(bm, sizeof(bm), "%s/%s.bm", s_books_dir, id);
     unlink(cache);
     unlink(prog);
+    unlink(bm);
     if (unlink(ebk) != 0) {
         struct stat st;
         if (stat(ebk, &st) != 0) {
