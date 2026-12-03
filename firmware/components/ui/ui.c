@@ -51,20 +51,33 @@ static int64_t now_ms(void)
     return esp_timer_get_time() / 1000;
 }
 
+/* Wi-Fi glyph before 「传书」. Thin 1px arcs vanish on BWRY e-ink; use ~3px
+ * solid black stroke + fat hub (~34×30 box) so the icon reads as a clear mark. */
 static void draw_wifi_icon(gfx_t *g, int x, int y, uint8_t color)
 {
-    for (int r = 4; r <= 14; r += 5) {
-        for (int a = -r; a <= r; a++) {
-            int yy = y + 16 - (r / 2);
-            int xx = x + 15 + a;
-            int dy = (r / 2);
-            if (a * a + dy * dy >= (r - 1) * (r - 1) && a * a + dy * dy <= (r + 1) * (r + 1) &&
-                a * a <= r * r) {
-                gfx_set_pixel(g, xx, yy - (14 - r), color);
+    const int cx = x + 17;
+    const int cy = y + 26;
+    const int stroke = 3;
+    static const int radii[] = {7, 13, 19};
+
+    for (size_t i = 0; i < sizeof(radii) / sizeof(radii[0]); i++) {
+        int r = radii[i];
+        int r_in = r - stroke;
+        if (r_in < 1) {
+            r_in = 1;
+        }
+        int r_in2 = r_in * r_in;
+        int r_out2 = r * r;
+        for (int dy = 0; dy <= r; dy++) {
+            for (int dx = -r; dx <= r; dx++) {
+                int d2 = dx * dx + dy * dy;
+                if (d2 >= r_in2 && d2 <= r_out2) {
+                    gfx_set_pixel(g, cx + dx, cy - dy, color);
+                }
             }
         }
     }
-    gfx_fill_rect(g, x + 13, y + 22, 4, 4, color);
+    gfx_fill_rect(g, cx - 3, cy - 3, 6, 6, color);
 }
 
 static int total_rows(const ui_state_t *ui)
@@ -621,10 +634,11 @@ static void render_bookshelf(ui_state_t *ui)
 
         int text_y = y + (UI_ROW_H - 32) / 2;
         if (row_index == 0) {
+            /* Solid black (white when row inverted); never yellow — too faint. */
             uint8_t ic = selected ? EPD_COLOR_WHITE : EPD_COLOR_BLACK;
-            draw_wifi_icon(g, UI_MARGIN_X, y + 17, ic);
+            draw_wifi_icon(g, UI_MARGIN_X, y + 16, ic);
             item_st.scale = 2;
-            font_draw_text(g, UI_MARGIN_X + 40, text_y, "传书", &item_st, GFX_W - UI_MARGIN_X);
+            font_draw_text(g, UI_MARGIN_X + 48, text_y, "传书", &item_st, GFX_W - UI_MARGIN_X);
         } else {
             const storage_book_info_t *b = &ui->books[row_index - 1];
             font_draw_text(g, UI_MARGIN_X, text_y, b->title[0] ? b->title : b->id, &item_st,
