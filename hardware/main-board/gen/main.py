@@ -36,6 +36,8 @@ place('U11','ereader:TP4056','TP4056',g(24),g(66),{'4':'VBUS','8':'VBUS','1':'GN
 R('R12','2k',g(40),g(80),'PROG','GND')
 C('C21','10uF',g(46),g(80),'VBAT','GND',FP['C1206'])
 place('D11','Device:LED','红 充电',g(54),g(62),{'1':'CHG_STAT','2':'LED_R'},FP['LED'])
+# GPIO2 经 BAT54 读 CHRG（内部上拉，低=充电中），避免 CHG_STAT 经红灯被拉到 VBUS 而过压
+place('D13','Diode:BAT54','BAT54',g(70),g(56),{'1':'CHG_STAT_IO','3':'CHG_STAT','2':'NC'},FP['SOT23'],extra={'LCSC':'C2931736'})
 R('R13','1k',g(62),g(56),'VBUS','LED_R')
 place('D12','Device:LED','绿 充满',g(54),g(72),{'1':'STDBY','2':'LED_G'},FP['LED'])
 R('R14','1k',g(62),g(76),'VBUS','LED_G')
@@ -57,7 +59,7 @@ R('R19','100k',g(34),g(132),'VBUS','VBUS_DET'); R('R20','150k',g(34),g(142),'VBU
 
 # ===== D. 主控 =====
 text('D. 主控 ESP32-S3-WROOM-1-N16R8（GPIO35/36/37 被 Octal PSRAM 占用）',g(110),g(8))
-esp={'1':'GND','40':'GND','41':'GND','2':'+3V3','3':'EN','27':'IO0','39':'VBAT_ADC','38':'CHG_STAT','15':'NC',
+esp={'1':'GND','40':'GND','41':'GND','2':'+3V3','3':'EN','27':'IO0','39':'VBAT_ADC','38':'CHG_STAT_IO','15':'NC',
  '4':'KEY_PREV','5':'KEY_OK','6':'KEY_NEXT','7':'KEY_POWER','12':'EPD_RST','17':'EPD_DC','18':'EPD_CS','19':'EPD_DIN','20':'EPD_SCK','21':'EPD_BUSY',
  '22':'SD_CLK','8':'SD_CMD','9':'SD_D0','10':'SD_D1','11':'SD_D2','23':'SD_D3','13':'USB_DN','14':'USB_DP',
  '37':'U0TXD','36':'U0RXD','28':'NC','29':'NC','30':'NC','31':'VBUS_DET','32':'SD_PWR_EN','33':'EPD_PWR_EN','34':'SD_CD','35':'NC','26':'NC','16':'NC','24':'NC','25':'NC'}

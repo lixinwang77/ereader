@@ -41,7 +41,7 @@
                 "Description": "连接器类型:Type-C;协议标准:-;公母:母;安装方式:卧贴;触点数量:16P;端口数量:1;额定电流 - 电源:3A;工作温度:-25℃~+85℃;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1103",
+                "Channel ID": "$1I1279",
                 "DeviceName": "TYPE-C 16PIN 2MD(073)",
                 "FootprintName": "USB-C-SMD_TYPE-C-16PIN-2MD-073"
             },
@@ -103,7 +103,7 @@
                 "A5": {
                     "name": "CC1",
                     "number": "A5",
-                    "net": "$1N1115",
+                    "net": "$1N1300",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -163,7 +163,7 @@
                 "B5": {
                     "name": "CC2",
                     "number": "B5",
-                    "net": "$1N1114",
+                    "net": "$1N1299",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -224,7 +224,7 @@
                 "Description": "电阻类型:厚膜电阻;阻值:5.1kΩ;精度:±1%;功率:125mW;工作电压:150V;温度系数:±100ppm/℃;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1104",
+                "Channel ID": "$1I1280",
                 "DeviceName": "0805W8F5101T5E",
                 "FootprintName": "R0805"
             },
@@ -236,7 +236,7 @@
                 "1": {
                     "name": "1",
                     "number": "1",
-                    "net": "$1N1114",
+                    "net": "$1N1299",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -287,7 +287,7 @@
                 "Description": "电阻类型:厚膜电阻;阻值:5.1kΩ;精度:±1%;功率:125mW;工作电压:150V;温度系数:±100ppm/℃;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1105",
+                "Channel ID": "$1I1281",
                 "DeviceName": "0805W8F5101T5E",
                 "FootprintName": "R0805"
             },
@@ -299,7 +299,7 @@
                 "1": {
                     "name": "1",
                     "number": "1",
-                    "net": "$1N1115",
+                    "net": "$1N1300",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -356,7 +356,7 @@
                 "Description": "耐压(Vmax):16V;最大电流(Imax):100A;保持电流(Ihold):1.1A;跳闸电流(Itrip):2.2A;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1106",
+                "Channel ID": "$1I1282",
                 "DeviceName": "SMD1206P110TF/16",
                 "FootprintName": "F1206"
             },
@@ -416,7 +416,7 @@
                 "Description": "容值:10uF;精度:±10%;额定电压:50V;温度系数:X5R;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1107",
+                "Channel ID": "$1I1283",
                 "DeviceName": "CL31A106KBHNNNE",
                 "FootprintName": "C1206"
             },
@@ -483,7 +483,7 @@
                 "Description": "极性:单向;反向截止电压(Vrwm):5.25V;钳位电压:17V;峰值脉冲电流(Ipp):5A;击穿电压(VBR):6V;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1108",
+                "Channel ID": "$1I1284",
                 "DeviceName": "USBLC6-2SC6_C7519",
                 "FootprintName": "SOT-23-6_L2.9-W1.6-P0.95-LS2.8-BL"
             },
@@ -593,7 +593,7 @@
                 "Description": "工作电压:4V~8V;最大充电电流:1A;电池类型:锂电池;电池节数:1;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1109",
+                "Channel ID": "$1I1285",
                 "DeviceName": "TP4056-42-ESOP8",
                 "FootprintName": "ESOP-8_L4.9-W3.9-P1.27-LS6.0-BL-EP"
             },
@@ -615,7 +615,7 @@
                 "2": {
                     "name": "PROG",
                     "number": "2",
-                    "net": "$1N1130",
+                    "net": "$1N1315",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -655,7 +655,7 @@
                 "6": {
                     "name": "STDBY#",
                     "number": "6",
-                    "net": "$1N1126",
+                    "net": "$1N1311",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -737,7 +737,7 @@
                 "Description": "灯头类型:1.2mm方形灯头;发光颜色:红色;正向压降(Vf):1.6V~2.6V;功率:65mW;测试电流:25mA;波长:615nm~630nm;二极管配置:独立二极管;透镜颜色:无色透明透镜;色温:-;发光强度:195mcd;发光角度:130°;载带方式:正贴;工作温度:-30℃~+85℃;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1110",
+                "Channel ID": "$1I1286",
                 "DeviceName": "NCD0805R1",
                 "FootprintName": "LED0805-RD"
             },
@@ -759,7 +759,7 @@
                 "2": {
                     "name": "+",
                     "number": "2",
-                    "net": "$1N1127",
+                    "net": "$1N1312",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -807,7 +807,7 @@
                 "Description": "灯头类型:2mmx1.25mm方形灯头;发光颜色:翠绿色;正向压降(Vf):2.6V~3.1V;功率:100mW;正向电流:5mA;波长:513nm~528nm;二极管配置:独立二极管;透镜颜色:无色透明透镜;色温:-;发光强度:430mcd;发光角度:120°;载带方式:-;工作温度:-40℃~+85℃;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1111",
+                "Channel ID": "$1I1287",
                 "DeviceName": "KT-0805G",
                 "FootprintName": "LED0805-R-RD"
             },
@@ -819,7 +819,7 @@
                 "1": {
                     "name": "A",
                     "number": "1",
-                    "net": "$1N1128",
+                    "net": "$1N1313",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -829,7 +829,7 @@
                 "2": {
                     "name": "K",
                     "number": "2",
-                    "net": "$1N1126",
+                    "net": "$1N1311",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -870,7 +870,7 @@
                 "Description": "电阻类型:厚膜电阻;阻值:1kΩ;精度:±1%;功率:125mW;最大工作电压:150V;温度系数:±100ppm/℃;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1112",
+                "Channel ID": "$1I1288",
                 "DeviceName": "0805W8F1001T5E",
                 "FootprintName": "R0805"
             },
@@ -892,7 +892,7 @@
                 "2": {
                     "name": "2",
                     "number": "2",
-                    "net": "$1N1127",
+                    "net": "$1N1312",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -933,7 +933,7 @@
                 "Description": "电阻类型:厚膜电阻;阻值:1kΩ;精度:±1%;功率:125mW;最大工作电压:150V;温度系数:±100ppm/℃;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1113",
+                "Channel ID": "$1I1289",
                 "DeviceName": "0805W8F1001T5E",
                 "FootprintName": "R0805"
             },
@@ -955,7 +955,7 @@
                 "2": {
                     "name": "2",
                     "number": "2",
-                    "net": "$1N1128",
+                    "net": "$1N1313",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -996,7 +996,7 @@
                 "Description": "电阻类型:厚膜电阻;阻值:2kΩ;精度:±1%;功率:125mW;工作电压:150V;温度系数:±100ppm/℃;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1114",
+                "Channel ID": "$1I1290",
                 "DeviceName": "0805W8F2001T5E",
                 "FootprintName": "R0805"
             },
@@ -1008,7 +1008,7 @@
                 "1": {
                     "name": "1",
                     "number": "1",
-                    "net": "$1N1130",
+                    "net": "$1N1315",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -1056,7 +1056,7 @@
                 "Description": "容值:10uF;精度:±10%;额定电压:50V;温度系数:X5R;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1115",
+                "Channel ID": "$1I1291",
                 "DeviceName": "CL31A106KBHNNNE",
                 "FootprintName": "C1206"
             },
@@ -1132,7 +1132,7 @@
                 "Description": "插针结构:1x2P;间距:2mm;安装方式:直插;参考系列:PH;总PIN数:2P;排数:1;每排PIN数:2;行距:-;额定电流:2A;触头材质:黄铜;触头镀层:锡;工作温度:-25℃~+85℃;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1116",
+                "Channel ID": "$1I1292",
                 "DeviceName": "B2B-PH-K-S(LF)(SN)",
                 "FootprintName": "CONN-TH_B2B-PH-K-S"
             },
@@ -1200,7 +1200,7 @@
                 "Description": "数量:1个P沟道;漏源电压(Vdss):30V;连续漏极电流(Id):4A;导通电阻(RDS(on)):47mΩ@10V；85mΩ@2.5V；60mΩ@4.5V;耗散功率(Pd):-;阈值电压(Vgs(th)):900mV;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1117",
+                "Channel ID": "$1I1293",
                 "DeviceName": "AO3401A_C15127",
                 "FootprintName": "SOT-23_L2.9-W1.3-P1.90-LS2.4-BR"
             },
@@ -1274,7 +1274,7 @@
                 "Description": "二极管配置:独立式;正向压降(Vf):550mV@1A;直流反向耐压(Vr):40V;整流电流:1A;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1118",
+                "Channel ID": "$1I1294",
                 "DeviceName": "SS14_C2480",
                 "FootprintName": "SMA_L4.2-W2.6-LS5.0-RD_1"
             },
@@ -1335,7 +1335,7 @@
                 "Description": "电阻类型:-;阻值:100kΩ;精度:±1%;功率:-;最大工作电压:-;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1119",
+                "Channel ID": "$1I1295",
                 "DeviceName": "0805W8F1003T5E (SMT业务专用)",
                 "FootprintName": "R0805"
             },
@@ -1403,7 +1403,7 @@
                 "Description": "输出极性:正极;工作电压:5.5V;输出电压:3.3V;输出电流:600mA;电源纹波抑制比(PSRR):75dB@(1kHz);输出类型:固定;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1120",
+                "Channel ID": "$1I1296",
                 "DeviceName": "RT9080-33GJ5",
                 "FootprintName": "TSOT-23-5_L2.9-W1.6-P0.95-LS2.8-BL"
             },
@@ -1493,7 +1493,7 @@
                 "Description": "容值:10uF;精度:±10%;额定电压:50V;温度系数:X5R;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1121",
+                "Channel ID": "$1I1297",
                 "DeviceName": "CL31A106KBHNNNE",
                 "FootprintName": "C1206"
             },
@@ -1553,7 +1553,7 @@
                 "Description": "容值:22uF;精度:±10%;额定电压:25V;温度系数:X5R;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1122",
+                "Channel ID": "$1I1298",
                 "DeviceName": "CL31A226KAHNNNE",
                 "FootprintName": "C1206"
             },
@@ -1613,7 +1613,7 @@
                 "Description": "容值:100nF;精度:±10%;额定电压:50V;温度系数:X7R;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1123",
+                "Channel ID": "$1I1299",
                 "DeviceName": "CC0805KRX7R9BB104",
                 "FootprintName": "C0805"
             },
@@ -1676,7 +1676,7 @@
                 "Description": "电阻类型:厚膜电阻;阻值:1MΩ;精度:±1%;功率:125mW;工作电压:150V;温度系数:±100ppm/℃;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1124",
+                "Channel ID": "$1I1300",
                 "DeviceName": "0805W8F1004T5E",
                 "FootprintName": "R0805"
             },
@@ -1739,7 +1739,7 @@
                 "Description": "电阻类型:厚膜电阻;阻值:1MΩ;精度:±1%;功率:125mW;工作电压:150V;温度系数:±100ppm/℃;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1125",
+                "Channel ID": "$1I1301",
                 "DeviceName": "0805W8F1004T5E",
                 "FootprintName": "R0805"
             },
@@ -1799,7 +1799,7 @@
                 "Description": "容值:100nF;精度:±10%;额定电压:50V;温度系数:X7R;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1126",
+                "Channel ID": "$1I1302",
                 "DeviceName": "CC0805KRX7R9BB104",
                 "FootprintName": "C0805"
             },
@@ -1860,7 +1860,7 @@
                 "Description": "电阻类型:-;阻值:100kΩ;精度:±1%;功率:-;最大工作电压:-;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1127",
+                "Channel ID": "$1I1303",
                 "DeviceName": "0805W8F1003T5E (SMT业务专用)",
                 "FootprintName": "R0805"
             },
@@ -1923,7 +1923,7 @@
                 "Description": "电阻类型:厚膜电阻;阻值:150kΩ;精度:±1%;功率:125mW;工作电压:150V;温度系数:±100ppm/℃;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1128",
+                "Channel ID": "$1I1304",
                 "DeviceName": "0805W8F1503T5E",
                 "FootprintName": "R0805"
             },
@@ -1989,7 +1989,7 @@
                 "Description": "核心芯片:ESP32-S3R8;频率:2.4GHz;天线形式:板载PCB天线;发射功率:20.5dBm;接收灵敏度:-103.5dBm;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1129",
+                "Channel ID": "$1I1305",
                 "DeviceName": "ESP32-S3-WROOM-1-N16R8",
                 "FootprintName": "WIRELM-SMD_ESP32-S3-WROOM-1"
             },
@@ -2021,7 +2021,7 @@
                 "3": {
                     "name": "EN",
                     "number": "3",
-                    "net": "$1N1147",
+                    "net": "$1N1332",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -2261,7 +2261,7 @@
                 "27": {
                     "name": "IO0",
                     "number": "27",
-                    "net": "$1N1177",
+                    "net": "$1N1362",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -2371,7 +2371,7 @@
                 "38": {
                     "name": "IO2",
                     "number": "38",
-                    "net": "CHG_STAT",
+                    "net": "CHG_STAT_IO",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -2439,7 +2439,7 @@
                 "Description": "容值:10uF;精度:±10%;额定电压:50V;温度系数:X5R;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1130",
+                "Channel ID": "$1I1306",
                 "DeviceName": "CL31A106KBHNNNE",
                 "FootprintName": "C1206"
             },
@@ -2499,7 +2499,7 @@
                 "Description": "容值:100nF;精度:±10%;额定电压:50V;温度系数:X7R;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1131",
+                "Channel ID": "$1I1307",
                 "DeviceName": "CC0805KRX7R9BB104",
                 "FootprintName": "C0805"
             },
@@ -2562,7 +2562,7 @@
                 "Description": "电阻类型:厚膜电阻;阻值:10kΩ;精度:±1%;功率:125mW;工作电压:150V;温度系数:±100ppm/℃;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1132",
+                "Channel ID": "$1I1308",
                 "DeviceName": "0805W8F1002T5E_C17414",
                 "FootprintName": "R0805"
             },
@@ -2584,7 +2584,7 @@
                 "2": {
                     "name": "2",
                     "number": "2",
-                    "net": "$1N1147",
+                    "net": "$1N1332",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -2622,7 +2622,7 @@
                 "Description": "容值:1uF;精度:±10%;额定电压:50V;温度系数:X7R;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1133",
+                "Channel ID": "$1I1309",
                 "DeviceName": "CL21B105KBFNNNE",
                 "FootprintName": "C0805"
             },
@@ -2634,7 +2634,7 @@
                 "1": {
                     "name": "1",
                     "number": "1",
-                    "net": "$1N1147",
+                    "net": "$1N1332",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -2693,7 +2693,7 @@
                 "Description": "电路结构:单刀单掷;按钮形状:圆形按钮;作用力:1.6N;安装方式:立贴;开关长度:4.2mm;开关宽度:3.35mm;开关高度:2.5mm;带支架:不带支架;触点电流:50mA;额定电压:12V;带灯:无;工作寿命:3万次;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1134",
+                "Channel ID": "$1I1310",
                 "DeviceName": "HX 3x4x2.5-PA-1.6N",
                 "FootprintName": "SW-SMD_4P-L4.2-W3.4-P2.15-LS5.2"
             },
@@ -2705,7 +2705,7 @@
                 "1": {
                     "name": "1",
                     "number": "1",
-                    "net": "$1N1147",
+                    "net": "$1N1332",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -2776,7 +2776,7 @@
                 "Description": "电阻类型:厚膜电阻;阻值:10kΩ;精度:±1%;功率:125mW;工作电压:150V;温度系数:±100ppm/℃;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1135",
+                "Channel ID": "$1I1311",
                 "DeviceName": "0805W8F1002T5E_C17414",
                 "FootprintName": "R0805"
             },
@@ -2798,7 +2798,7 @@
                 "2": {
                     "name": "2",
                     "number": "2",
-                    "net": "$1N1177",
+                    "net": "$1N1362",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -2847,7 +2847,7 @@
                 "Description": "电路结构:单刀单掷;按钮形状:圆形按钮;作用力:1.6N;安装方式:立贴;开关长度:4.2mm;开关宽度:3.35mm;开关高度:2.5mm;带支架:不带支架;触点电流:50mA;额定电压:12V;带灯:无;工作寿命:3万次;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1136",
+                "Channel ID": "$1I1312",
                 "DeviceName": "HX 3x4x2.5-PA-1.6N",
                 "FootprintName": "SW-SMD_4P-L4.2-W3.4-P2.15-LS5.2"
             },
@@ -2859,7 +2859,7 @@
                 "1": {
                     "name": "1",
                     "number": "1",
-                    "net": "$1N1177",
+                    "net": "$1N1362",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -2926,7 +2926,7 @@
                 "Description": "测试针  高温尼龙/磷青铜镀银 5003测试点 100x80mm",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1137",
+                "Channel ID": "$1I1313",
                 "DeviceName": "RH-5003",
                 "FootprintName": "TESTPOINT_TH_BD2.5-D1.2"
             },
@@ -2975,7 +2975,7 @@
                 "Description": "测试针  高温尼龙/磷青铜镀银 5003测试点 100x80mm",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1138",
+                "Channel ID": "$1I1314",
                 "DeviceName": "RH-5003",
                 "FootprintName": "TESTPOINT_TH_BD2.5-D1.2"
             },
@@ -3024,7 +3024,7 @@
                 "Description": "测试针  高温尼龙/磷青铜镀银 5003测试点 100x80mm",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1139",
+                "Channel ID": "$1I1315",
                 "DeviceName": "RH-5003",
                 "FootprintName": "TESTPOINT_TH_BD2.5-D1.2"
             },
@@ -3073,7 +3073,7 @@
                 "Description": "测试针  高温尼龙/磷青铜镀银 5003测试点 100x80mm",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1140",
+                "Channel ID": "$1I1316",
                 "DeviceName": "RH-5003",
                 "FootprintName": "TESTPOINT_TH_BD2.5-D1.2"
             },
@@ -3124,7 +3124,7 @@
                 "Description": "电阻类型:-;阻值:100kΩ;精度:±1%;功率:-;最大工作电压:-;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1141",
+                "Channel ID": "$1I1317",
                 "DeviceName": "0805W8F1003T5E (SMT业务专用)",
                 "FootprintName": "R0805"
             },
@@ -3187,7 +3187,7 @@
                 "Description": "电阻类型:厚膜电阻;阻值:1kΩ;精度:±1%;功率:125mW;最大工作电压:150V;温度系数:±100ppm/℃;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1142",
+                "Channel ID": "$1I1318",
                 "DeviceName": "0805W8F1001T5E",
                 "FootprintName": "R0805"
             },
@@ -3247,7 +3247,7 @@
                 "Description": "容值:100nF;精度:±10%;额定电压:50V;温度系数:X7R;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1143",
+                "Channel ID": "$1I1319",
                 "DeviceName": "CC0805KRX7R9BB104",
                 "FootprintName": "C0805"
             },
@@ -3315,7 +3315,7 @@
                 "Description": "电路结构:单刀单掷;按钮形状:圆形按钮;作用力:2.5N;安装方式:立贴;开关长度:6mm;开关宽度:6mm;开关高度:5mm;触点电流:50mA;额定电压:12V;带灯:-;工作寿命:10万次;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1144",
+                "Channel ID": "$1I1320",
                 "DeviceName": "K2-1102SP-C4SC-04",
                 "FootprintName": "KEY-SMD_4P-L6.0-W6.0-P4.50-LS9.5-BL"
             },
@@ -3396,7 +3396,7 @@
                 "Description": "电阻类型:-;阻值:100kΩ;精度:±1%;功率:-;最大工作电压:-;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1145",
+                "Channel ID": "$1I1321",
                 "DeviceName": "0805W8F1003T5E (SMT业务专用)",
                 "FootprintName": "R0805"
             },
@@ -3459,7 +3459,7 @@
                 "Description": "电阻类型:厚膜电阻;阻值:1kΩ;精度:±1%;功率:125mW;最大工作电压:150V;温度系数:±100ppm/℃;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1146",
+                "Channel ID": "$1I1322",
                 "DeviceName": "0805W8F1001T5E",
                 "FootprintName": "R0805"
             },
@@ -3519,7 +3519,7 @@
                 "Description": "容值:100nF;精度:±10%;额定电压:50V;温度系数:X7R;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1147",
+                "Channel ID": "$1I1323",
                 "DeviceName": "CC0805KRX7R9BB104",
                 "FootprintName": "C0805"
             },
@@ -3587,7 +3587,7 @@
                 "Description": "电路结构:单刀单掷;按钮形状:圆形按钮;作用力:2.5N;安装方式:立贴;开关长度:6mm;开关宽度:6mm;开关高度:5mm;触点电流:50mA;额定电压:12V;带灯:-;工作寿命:10万次;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1148",
+                "Channel ID": "$1I1324",
                 "DeviceName": "K2-1102SP-C4SC-04",
                 "FootprintName": "KEY-SMD_4P-L6.0-W6.0-P4.50-LS9.5-BL"
             },
@@ -3668,7 +3668,7 @@
                 "Description": "电阻类型:-;阻值:100kΩ;精度:±1%;功率:-;最大工作电压:-;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1149",
+                "Channel ID": "$1I1325",
                 "DeviceName": "0805W8F1003T5E (SMT业务专用)",
                 "FootprintName": "R0805"
             },
@@ -3731,7 +3731,7 @@
                 "Description": "电阻类型:厚膜电阻;阻值:1kΩ;精度:±1%;功率:125mW;最大工作电压:150V;温度系数:±100ppm/℃;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1150",
+                "Channel ID": "$1I1326",
                 "DeviceName": "0805W8F1001T5E",
                 "FootprintName": "R0805"
             },
@@ -3791,7 +3791,7 @@
                 "Description": "容值:100nF;精度:±10%;额定电压:50V;温度系数:X7R;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1151",
+                "Channel ID": "$1I1327",
                 "DeviceName": "CC0805KRX7R9BB104",
                 "FootprintName": "C0805"
             },
@@ -3859,7 +3859,7 @@
                 "Description": "电路结构:单刀单掷;按钮形状:圆形按钮;作用力:2.5N;安装方式:立贴;开关长度:6mm;开关宽度:6mm;开关高度:5mm;触点电流:50mA;额定电压:12V;带灯:-;工作寿命:10万次;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1152",
+                "Channel ID": "$1I1328",
                 "DeviceName": "K2-1102SP-C4SC-04",
                 "FootprintName": "KEY-SMD_4P-L6.0-W6.0-P4.50-LS9.5-BL"
             },
@@ -3940,7 +3940,7 @@
                 "Description": "电阻类型:-;阻值:100kΩ;精度:±1%;功率:-;最大工作电压:-;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1153",
+                "Channel ID": "$1I1329",
                 "DeviceName": "0805W8F1003T5E (SMT业务专用)",
                 "FootprintName": "R0805"
             },
@@ -4003,7 +4003,7 @@
                 "Description": "电阻类型:厚膜电阻;阻值:1kΩ;精度:±1%;功率:125mW;最大工作电压:150V;温度系数:±100ppm/℃;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1154",
+                "Channel ID": "$1I1330",
                 "DeviceName": "0805W8F1001T5E",
                 "FootprintName": "R0805"
             },
@@ -4063,7 +4063,7 @@
                 "Description": "容值:100nF;精度:±10%;额定电压:50V;温度系数:X7R;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1155",
+                "Channel ID": "$1I1331",
                 "DeviceName": "CC0805KRX7R9BB104",
                 "FootprintName": "C0805"
             },
@@ -4131,7 +4131,7 @@
                 "Description": "电路结构:单刀单掷;按钮形状:圆形按钮;作用力:2.5N;安装方式:立贴;开关长度:6mm;开关宽度:6mm;开关高度:5mm;触点电流:50mA;额定电压:12V;带灯:-;工作寿命:10万次;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1156",
+                "Channel ID": "$1I1332",
                 "DeviceName": "K2-1102SP-C4SC-04",
                 "FootprintName": "KEY-SMD_4P-L6.0-W6.0-P4.50-LS9.5-BL"
             },
@@ -4223,7 +4223,7 @@
                 "Description": "插针结构:1x5P;间距:2.54mm;行距:-;圆针/方针:方针;安装方式:直插;排数:单排;总PIN位数:5P;额定电流:3A;额定电压:250V;配合针长度:6.1mm;塑高:2.5mm;端接针长度:3mm;触头材质:黄铜;触头镀层:金;工作温度:-40℃~+105℃;颜色:黑色;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1157",
+                "Channel ID": "$1I1333",
                 "DeviceName": "PZ254V-11-05P",
                 "FootprintName": "HDR-TH_5P-P2.54-V-M"
             },
@@ -4321,7 +4321,7 @@
                 "Description": "数量:1个P沟道;漏源电压(Vdss):30V;连续漏极电流(Id):4A;导通电阻(RDS(on)):47mΩ@10V；85mΩ@2.5V；60mΩ@4.5V;耗散功率(Pd):-;阈值电压(Vgs(th)):900mV;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1158",
+                "Channel ID": "$1I1334",
                 "DeviceName": "AO3401A_C15127",
                 "FootprintName": "SOT-23_L2.9-W1.3-P1.90-LS2.4-BR"
             },
@@ -4333,7 +4333,7 @@
                 "1": {
                     "name": "G",
                     "number": "1",
-                    "net": "$1N1206",
+                    "net": "$1N1391",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -4392,7 +4392,7 @@
                 "Description": "电阻类型:-;阻值:100kΩ;精度:±1%;功率:-;最大工作电压:-;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1159",
+                "Channel ID": "$1I1335",
                 "DeviceName": "0805W8F1003T5E (SMT业务专用)",
                 "FootprintName": "R0805"
             },
@@ -4414,7 +4414,7 @@
                 "2": {
                     "name": "2",
                     "number": "2",
-                    "net": "$1N1206",
+                    "net": "$1N1391",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -4452,7 +4452,7 @@
                 "Description": "容值:100nF;精度:±10%;额定电压:50V;温度系数:X7R;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1160",
+                "Channel ID": "$1I1336",
                 "DeviceName": "CC0805KRX7R9BB104",
                 "FootprintName": "C0805"
             },
@@ -4474,7 +4474,7 @@
                 "2": {
                     "name": "2",
                     "number": "2",
-                    "net": "$1N1206",
+                    "net": "$1N1391",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -4515,7 +4515,7 @@
                 "Description": "电阻类型:厚膜电阻;阻值:10kΩ;精度:±1%;功率:125mW;工作电压:150V;温度系数:±100ppm/℃;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1161",
+                "Channel ID": "$1I1337",
                 "DeviceName": "0805W8F1002T5E_C17414",
                 "FootprintName": "R0805"
             },
@@ -4527,7 +4527,7 @@
                 "1": {
                     "name": "1",
                     "number": "1",
-                    "net": "$1N1206",
+                    "net": "$1N1391",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -4575,7 +4575,7 @@
                 "Description": "容值:10uF;精度:±10%;额定电压:50V;温度系数:X5R;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1162",
+                "Channel ID": "$1I1338",
                 "DeviceName": "CL31A106KBHNNNE",
                 "FootprintName": "C1206"
             },
@@ -4635,7 +4635,7 @@
                 "Description": "容值:100nF;精度:±10%;额定电压:50V;温度系数:X7R;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1163",
+                "Channel ID": "$1I1339",
                 "DeviceName": "CC0805KRX7R9BB104",
                 "FootprintName": "C0805"
             },
@@ -4698,7 +4698,7 @@
                 "Description": "卡连接方式:自弹式;卡类型:MicroSD卡(TF卡);连接器类型:卡座;本体最大高度:1.85mm;工作温度:-;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1164",
+                "Channel ID": "$1I1340",
                 "DeviceName": "TF-01A_C91145",
                 "FootprintName": "TF-SMD_TF-01A"
             },
@@ -4750,7 +4750,7 @@
                 "5": {
                     "name": "CLK(SCLK)",
                     "number": "5",
-                    "net": "$1N1219",
+                    "net": "$1N1404",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -4871,7 +4871,7 @@
                 "Description": "电阻类型:厚膜电阻;阻值:10kΩ;精度:±1%;功率:125mW;工作电压:150V;温度系数:±100ppm/℃;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1165",
+                "Channel ID": "$1I1341",
                 "DeviceName": "0805W8F1002T5E_C17414",
                 "FootprintName": "R0805"
             },
@@ -4934,7 +4934,7 @@
                 "Description": "电阻类型:厚膜电阻;阻值:10kΩ;精度:±1%;功率:125mW;工作电压:150V;温度系数:±100ppm/℃;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1166",
+                "Channel ID": "$1I1342",
                 "DeviceName": "0805W8F1002T5E_C17414",
                 "FootprintName": "R0805"
             },
@@ -4997,7 +4997,7 @@
                 "Description": "电阻类型:厚膜电阻;阻值:10kΩ;精度:±1%;功率:125mW;工作电压:150V;温度系数:±100ppm/℃;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1167",
+                "Channel ID": "$1I1343",
                 "DeviceName": "0805W8F1002T5E_C17414",
                 "FootprintName": "R0805"
             },
@@ -5060,7 +5060,7 @@
                 "Description": "电阻类型:厚膜电阻;阻值:10kΩ;精度:±1%;功率:125mW;工作电压:150V;温度系数:±100ppm/℃;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1168",
+                "Channel ID": "$1I1344",
                 "DeviceName": "0805W8F1002T5E_C17414",
                 "FootprintName": "R0805"
             },
@@ -5123,7 +5123,7 @@
                 "Description": "电阻类型:厚膜电阻;阻值:10kΩ;精度:±1%;功率:125mW;工作电压:150V;温度系数:±100ppm/℃;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1169",
+                "Channel ID": "$1I1345",
                 "DeviceName": "0805W8F1002T5E_C17414",
                 "FootprintName": "R0805"
             },
@@ -5186,7 +5186,7 @@
                 "Description": "电阻类型:厚膜电阻;阻值:33Ω;精度:±1%;功率:125mW;工作电压:150V;温度系数:±200ppm/℃;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1170",
+                "Channel ID": "$1I1346",
                 "DeviceName": "0805W8F330JT5E",
                 "FootprintName": "R0805"
             },
@@ -5208,7 +5208,7 @@
                 "2": {
                     "name": "2",
                     "number": "2",
-                    "net": "$1N1219",
+                    "net": "$1N1404",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -5249,7 +5249,7 @@
                 "Description": "电阻类型:厚膜电阻;阻值:1MΩ;精度:±1%;功率:125mW;工作电压:150V;温度系数:±100ppm/℃;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1171",
+                "Channel ID": "$1I1347",
                 "DeviceName": "0805W8F1004T5E",
                 "FootprintName": "R0805"
             },
@@ -5309,7 +5309,7 @@
                 "Description": "容值:100nF;精度:±10%;额定电压:50V;温度系数:X7R;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1172",
+                "Channel ID": "$1I1348",
                 "DeviceName": "CC0805KRX7R9BB104",
                 "FootprintName": "C0805"
             },
@@ -5377,7 +5377,7 @@
                 "Description": "数量:1个P沟道;漏源电压(Vdss):30V;连续漏极电流(Id):4A;导通电阻(RDS(on)):47mΩ@10V；85mΩ@2.5V；60mΩ@4.5V;耗散功率(Pd):-;阈值电压(Vgs(th)):900mV;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1173",
+                "Channel ID": "$1I1349",
                 "DeviceName": "AO3401A_C15127",
                 "FootprintName": "SOT-23_L2.9-W1.3-P1.90-LS2.4-BR"
             },
@@ -5389,7 +5389,7 @@
                 "1": {
                     "name": "G",
                     "number": "1",
-                    "net": "$1N1228",
+                    "net": "$1N1413",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -5448,7 +5448,7 @@
                 "Description": "电阻类型:-;阻值:100kΩ;精度:±1%;功率:-;最大工作电压:-;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1174",
+                "Channel ID": "$1I1350",
                 "DeviceName": "0805W8F1003T5E (SMT业务专用)",
                 "FootprintName": "R0805"
             },
@@ -5470,7 +5470,7 @@
                 "2": {
                     "name": "2",
                     "number": "2",
-                    "net": "$1N1228",
+                    "net": "$1N1413",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -5508,7 +5508,7 @@
                 "Description": "容值:100nF;精度:±10%;额定电压:50V;温度系数:X7R;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1175",
+                "Channel ID": "$1I1351",
                 "DeviceName": "CC0805KRX7R9BB104",
                 "FootprintName": "C0805"
             },
@@ -5530,7 +5530,7 @@
                 "2": {
                     "name": "2",
                     "number": "2",
-                    "net": "$1N1228",
+                    "net": "$1N1413",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -5571,7 +5571,7 @@
                 "Description": "电阻类型:厚膜电阻;阻值:10kΩ;精度:±1%;功率:125mW;工作电压:150V;温度系数:±100ppm/℃;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1176",
+                "Channel ID": "$1I1352",
                 "DeviceName": "0805W8F1002T5E_C17414",
                 "FootprintName": "R0805"
             },
@@ -5583,7 +5583,7 @@
                 "1": {
                     "name": "1",
                     "number": "1",
-                    "net": "$1N1228",
+                    "net": "$1N1413",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -5634,7 +5634,7 @@
                 "Description": "电阻类型:厚膜电阻;阻值:0Ω;精度:±1%;功率:125mW;工作电压:150V;温度系数:±800ppm/℃;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1177",
+                "Channel ID": "$1I1353",
                 "DeviceName": "0805W8F0000T5E",
                 "FootprintName": "R0805"
             },
@@ -5694,7 +5694,7 @@
                 "Description": "容值:4.7uF;精度:±10%;额定电压:50V;温度系数:X7R;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1178",
+                "Channel ID": "$1I1354",
                 "DeviceName": "CL31B475KBHNNNE",
                 "FootprintName": "C1206"
             },
@@ -5756,7 +5756,7 @@
                 "Description": "电感值:47uH;精度:±20%;额定电流:420mA;饱和电流(Isat):570mA;类型:-;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1179",
+                "Channel ID": "$1I1355",
                 "DeviceName": "NR4018T470M",
                 "FootprintName": "IND-SMD_L4.0-W4.0_HPC4018BM"
             },
@@ -5778,7 +5778,7 @@
                 "2": {
                     "name": "2",
                     "number": "2",
-                    "net": "$1N1231",
+                    "net": "$1N1416",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -5826,7 +5826,7 @@
                 "Description": "数量:1个N沟道;漏源电压(Vdss):30V;连续漏极电流(Id):1.5A;导通电阻(RDS(on)):132mΩ@10V;耗散功率(Pd):400mW;阈值电压(Vgs(th)):1.5V;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1180",
+                "Channel ID": "$1I1356",
                 "DeviceName": "SI1308EDL-T1-GE3",
                 "FootprintName": "SOT-323_L2.0-W1.3-P1.30-LS2.1-BR"
             },
@@ -5858,7 +5858,7 @@
                 "3": {
                     "name": "D",
                     "number": "3",
-                    "net": "$1N1231",
+                    "net": "$1N1416",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -5899,7 +5899,7 @@
                 "Description": "电阻类型:厚膜电阻;阻值:2.2Ω;精度:±1%;功率:125mW;工作电压:150V;温度系数:±200ppm/℃;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1181",
+                "Channel ID": "$1I1357",
                 "DeviceName": "RC0805FR-072R2L",
                 "FootprintName": "R0805"
             },
@@ -5962,7 +5962,7 @@
                 "Description": "电阻类型:厚膜电阻;阻值:10kΩ;精度:±1%;功率:125mW;工作电压:150V;温度系数:±100ppm/℃;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1182",
+                "Channel ID": "$1I1358",
                 "DeviceName": "0805W8F1002T5E",
                 "FootprintName": "R0805"
             },
@@ -6024,7 +6024,7 @@
                 "Description": "正向压降(Vf):430mV@500mA;直流反向耐压(Vr):30V;整流电流:500mA;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1183",
+                "Channel ID": "$1I1359",
                 "DeviceName": "MBR0530T1G",
                 "FootprintName": "SOD-123_L2.7-W1.6-LS3.7-RD-1"
             },
@@ -6046,7 +6046,7 @@
                 "2": {
                     "name": "A",
                     "number": "2",
-                    "net": "$1N1231",
+                    "net": "$1N1416",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -6084,7 +6084,7 @@
                 "Description": "容值:4.7uF;精度:±10%;额定电压:50V;温度系数:X7R;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1184",
+                "Channel ID": "$1I1360",
                 "DeviceName": "0805B475K500NT",
                 "FootprintName": "C0805"
             },
@@ -6144,7 +6144,7 @@
                 "Description": "容值:4.7uF;精度:±10%;额定电压:50V;温度系数:X7R;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1185",
+                "Channel ID": "$1I1361",
                 "DeviceName": "0805B475K500NT",
                 "FootprintName": "C0805"
             },
@@ -6156,7 +6156,7 @@
                 "1": {
                     "name": "1",
                     "number": "1",
-                    "net": "$1N1231",
+                    "net": "$1N1416",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -6166,7 +6166,7 @@
                 "2": {
                     "name": "2",
                     "number": "2",
-                    "net": "$1N1235",
+                    "net": "$1N1420",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -6206,7 +6206,7 @@
                 "Description": "正向压降(Vf):430mV@500mA;直流反向耐压(Vr):30V;整流电流:500mA;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1186",
+                "Channel ID": "$1I1362",
                 "DeviceName": "MBR0530T1G",
                 "FootprintName": "SOD-123_L2.7-W1.6-LS3.7-RD-1"
             },
@@ -6228,7 +6228,7 @@
                 "2": {
                     "name": "A",
                     "number": "2",
-                    "net": "$1N1235",
+                    "net": "$1N1420",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -6268,7 +6268,7 @@
                 "Description": "正向压降(Vf):430mV@500mA;直流反向耐压(Vr):30V;整流电流:500mA;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1187",
+                "Channel ID": "$1I1363",
                 "DeviceName": "MBR0530T1G",
                 "FootprintName": "SOD-123_L2.7-W1.6-LS3.7-RD-1"
             },
@@ -6280,7 +6280,7 @@
                 "1": {
                     "name": "C",
                     "number": "1",
-                    "net": "$1N1235",
+                    "net": "$1N1420",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -6328,7 +6328,7 @@
                 "Description": "容值:4.7uF;精度:±10%;额定电压:50V;温度系数:X7R;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1188",
+                "Channel ID": "$1I1364",
                 "DeviceName": "0805B475K500NT",
                 "FootprintName": "C0805"
             },
@@ -6397,7 +6397,7 @@
                 "Description": "插针结构:1x24P;间距:2.54mm;圆针/方针:方针;安装方式:直插;排数:单排;总PIN位数:24P;额定电流:3A;配合针长度:6.1mm;塑高:2.5mm;端接针长度:3mm;触头材质:黄铜;工作温度:-40℃~+105℃;颜色:黑色;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1189",
+                "Channel ID": "$1I1365",
                 "DeviceName": "PZ254V-11-24P",
                 "FootprintName": "HDR-TH_24P-P2.54-V-M"
             },
@@ -6439,7 +6439,7 @@
                 "4": {
                     "name": "4",
                     "number": "4",
-                    "net": "$1N1256",
+                    "net": "$1N1441",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -6449,7 +6449,7 @@
                 "5": {
                     "name": "5",
                     "number": "5",
-                    "net": "$1N1255",
+                    "net": "$1N1440",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -6579,7 +6579,7 @@
                 "18": {
                     "name": "18",
                     "number": "18",
-                    "net": "$1N1254",
+                    "net": "$1N1439",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -6589,7 +6589,7 @@
                 "19": {
                     "name": "19",
                     "number": "19",
-                    "net": "$1N1253",
+                    "net": "$1N1438",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -6599,7 +6599,7 @@
                 "20": {
                     "name": "20",
                     "number": "20",
-                    "net": "$1N1252",
+                    "net": "$1N1437",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -6619,7 +6619,7 @@
                 "22": {
                     "name": "22",
                     "number": "22",
-                    "net": "$1N1251",
+                    "net": "$1N1436",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -6639,7 +6639,7 @@
                 "24": {
                     "name": "24",
                     "number": "24",
-                    "net": "$1N1250",
+                    "net": "$1N1435",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -6677,7 +6677,7 @@
                 "Description": "容值:1uF;精度:±10%;额定电压:25V;温度系数:X7R;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1190",
+                "Channel ID": "$1I1366",
                 "DeviceName": "CL21B105KAFNNNE",
                 "FootprintName": "C0805"
             },
@@ -6689,7 +6689,7 @@
                 "1": {
                     "name": "1",
                     "number": "1",
-                    "net": "$1N1250",
+                    "net": "$1N1435",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -6737,7 +6737,7 @@
                 "Description": "容值:1uF;精度:±10%;额定电压:25V;温度系数:X7R;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1191",
+                "Channel ID": "$1I1367",
                 "DeviceName": "CL21B105KAFNNNE",
                 "FootprintName": "C0805"
             },
@@ -6749,7 +6749,7 @@
                 "1": {
                     "name": "1",
                     "number": "1",
-                    "net": "$1N1251",
+                    "net": "$1N1436",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -6797,7 +6797,7 @@
                 "Description": "容值:1uF;精度:±10%;额定电压:25V;温度系数:X7R;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1192",
+                "Channel ID": "$1I1368",
                 "DeviceName": "CL21B105KAFNNNE",
                 "FootprintName": "C0805"
             },
@@ -6809,7 +6809,7 @@
                 "1": {
                     "name": "1",
                     "number": "1",
-                    "net": "$1N1252",
+                    "net": "$1N1437",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -6857,7 +6857,7 @@
                 "Description": "容值:1uF;精度:±10%;额定电压:25V;温度系数:X7R;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1193",
+                "Channel ID": "$1I1369",
                 "DeviceName": "CL21B105KAFNNNE",
                 "FootprintName": "C0805"
             },
@@ -6869,7 +6869,7 @@
                 "1": {
                     "name": "1",
                     "number": "1",
-                    "net": "$1N1253",
+                    "net": "$1N1438",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -6917,7 +6917,7 @@
                 "Description": "容值:1uF;精度:±10%;额定电压:25V;温度系数:X7R;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1194",
+                "Channel ID": "$1I1370",
                 "DeviceName": "CL21B105KAFNNNE",
                 "FootprintName": "C0805"
             },
@@ -6929,7 +6929,7 @@
                 "1": {
                     "name": "1",
                     "number": "1",
-                    "net": "$1N1254",
+                    "net": "$1N1439",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -6977,7 +6977,7 @@
                 "Description": "容值:1uF;精度:±10%;额定电压:25V;温度系数:X7R;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1195",
+                "Channel ID": "$1I1371",
                 "DeviceName": "CL21B105KAFNNNE",
                 "FootprintName": "C0805"
             },
@@ -7037,7 +7037,7 @@
                 "Description": "容值:1uF;精度:±10%;额定电压:25V;温度系数:X7R;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1196",
+                "Channel ID": "$1I1372",
                 "DeviceName": "CL21B105KAFNNNE",
                 "FootprintName": "C0805"
             },
@@ -7097,7 +7097,7 @@
                 "Description": "容值:1uF;精度:±10%;额定电压:25V;温度系数:X7R;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1197",
+                "Channel ID": "$1I1373",
                 "DeviceName": "CL21B105KAFNNNE",
                 "FootprintName": "C0805"
             },
@@ -7109,7 +7109,7 @@
                 "1": {
                     "name": "1",
                     "number": "1",
-                    "net": "$1N1255",
+                    "net": "$1N1440",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -7157,7 +7157,7 @@
                 "Description": "容值:1uF;精度:±10%;额定电压:25V;温度系数:X7R;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I1198",
+                "Channel ID": "$1I1374",
                 "DeviceName": "CL21B105KAFNNNE",
                 "FootprintName": "C0805"
             },
@@ -7169,7 +7169,7 @@
                 "1": {
                     "name": "1",
                     "number": "1",
-                    "net": "$1N1256",
+                    "net": "$1N1441",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -7184,6 +7184,80 @@
                     "pinDifferentialPairClass": "",
                     "props": {
                         "Pin Number": "2"
+                    }
+                }
+            }
+        },
+        "D13": {
+            "props": {
+                "Unique ID": "",
+                "Add into BOM": "yes",
+                "Convert to PCB": "yes",
+                "Device": "e26291ea74517a5e",
+                "Footprint": "7aff13af5a8e6719",
+                "PCB Layer": "Default",
+                "Symbol": "ba354cc92d49e29a",
+                "Designator": "D13",
+                "LCSC Part Name": "电压:30V 电流:200mA",
+                "Supplier Part": "C2931736",
+                "Manufacturer": "Doeshare(德芯)",
+                "Manufacturer Part": "BAT54",
+                "Supplier Footprint": "SOT-23",
+                "JLCPCB Part Class": "Extended Part",
+                "Datasheet": "https://item.szlcsc.com/datasheet/BAT54/3273419.html",
+                "Supplier": "LCSC",
+                "3D Model": "c62791f0466c4ae2a892c056b845b0ca|0819f05c4eef4c71ace90d822a990e87",
+                "3D Model Title": "SOT-23-3P_L2.9-W1.3-H1.0-LS2.4-P0.95",
+                "3D Model Transform": "98.425,114.173,0,180,0,0,0.0005,-0.0005,0",
+                "Diode Configuration": "1个独立式",
+                "Voltage - Forward(Vf@If)": "1V@100mA",
+                "Voltage - DC Reverse(Vr)": "30V",
+                "Current - Rectified": "200mA",
+                "Reverse Leakage Current (Ir)": "2uA@25V",
+                "Operating Junction Temperature Range": "-",
+                "Non-Repetitive Peak Forward Surge Current": "600mA",
+                "Power Dissipation": "200mW",
+                "Name": "={Manufacturer Part}",
+                "Description": "二极管配置:1个独立式;正向压降(Vf):1V@100mA;直流反向耐压(Vr):30V;整流电流:200mA;",
+                "Reuse Block": "",
+                "Group ID": "",
+                "Channel ID": "$1I1375",
+                "DeviceName": "BAT54",
+                "FootprintName": "SOT-23-3_L2.9-W1.3-P1.90-LS2.4-BR"
+            },
+            "altLibs": {
+                "devices": [],
+                "footprints": []
+            },
+            "pinInfoMap": {
+                "1": {
+                    "name": "A",
+                    "number": "1",
+                    "net": "CHG_STAT_IO",
+                    "pinClass": "",
+                    "pinDifferentialPairClass": "",
+                    "props": {
+                        "Pin Number": "1"
+                    }
+                },
+                "2": {
+                    "name": "NC",
+                    "number": "2",
+                    "net": "",
+                    "pinClass": "",
+                    "pinDifferentialPairClass": "",
+                    "props": {
+                        "Pin Number": "2"
+                    }
+                },
+                "3": {
+                    "name": "K",
+                    "number": "3",
+                    "net": "CHG_STAT",
+                    "pinClass": "",
+                    "pinDifferentialPairClass": "",
+                    "props": {
+                        "Pin Number": "3"
                     }
                 }
             }
@@ -7241,14 +7315,14 @@
                     "TrackPhysics": ""
                 }
             },
-            "$1N1114": {
-                "net": "$1N1114",
+            "$1N1299": {
+                "net": "$1N1299",
                 "ruleMap": {
                     "TrackPhysics": ""
                 }
             },
-            "$1N1115": {
-                "net": "$1N1115",
+            "$1N1300": {
+                "net": "$1N1300",
                 "ruleMap": {
                     "TrackPhysics": ""
                 }
@@ -7265,26 +7339,26 @@
                     "TrackPhysics": ""
                 }
             },
-            "$1N1126": {
-                "net": "$1N1126",
+            "$1N1311": {
+                "net": "$1N1311",
                 "ruleMap": {
                     "TrackPhysics": ""
                 }
             },
-            "$1N1127": {
-                "net": "$1N1127",
+            "$1N1312": {
+                "net": "$1N1312",
                 "ruleMap": {
                     "TrackPhysics": ""
                 }
             },
-            "$1N1128": {
-                "net": "$1N1128",
+            "$1N1313": {
+                "net": "$1N1313",
                 "ruleMap": {
                     "TrackPhysics": ""
                 }
             },
-            "$1N1130": {
-                "net": "$1N1130",
+            "$1N1315": {
+                "net": "$1N1315",
                 "ruleMap": {
                     "TrackPhysics": ""
                 }
@@ -7319,8 +7393,8 @@
                     "TrackPhysics": ""
                 }
             },
-            "$1N1147": {
-                "net": "$1N1147",
+            "$1N1332": {
+                "net": "$1N1332",
                 "ruleMap": {
                     "TrackPhysics": ""
                 }
@@ -7451,8 +7525,14 @@
                     "TrackPhysics": ""
                 }
             },
-            "$1N1177": {
-                "net": "$1N1177",
+            "CHG_STAT_IO": {
+                "net": "CHG_STAT_IO",
+                "ruleMap": {
+                    "TrackPhysics": ""
+                }
+            },
+            "$1N1362": {
+                "net": "$1N1362",
                 "ruleMap": {
                     "TrackPhysics": ""
                 }
@@ -7481,8 +7561,8 @@
                     "TrackPhysics": ""
                 }
             },
-            "$1N1206": {
-                "net": "$1N1206",
+            "$1N1391": {
+                "net": "$1N1391",
                 "ruleMap": {
                     "TrackPhysics": ""
                 }
@@ -7493,14 +7573,14 @@
                     "TrackPhysics": ""
                 }
             },
-            "$1N1219": {
-                "net": "$1N1219",
+            "$1N1404": {
+                "net": "$1N1404",
                 "ruleMap": {
                     "TrackPhysics": ""
                 }
             },
-            "$1N1228": {
-                "net": "$1N1228",
+            "$1N1413": {
+                "net": "$1N1413",
                 "ruleMap": {
                     "TrackPhysics": ""
                 }
@@ -7511,8 +7591,8 @@
                     "TrackPhysics": ""
                 }
             },
-            "$1N1231": {
-                "net": "$1N1231",
+            "$1N1416": {
+                "net": "$1N1416",
                 "ruleMap": {
                     "TrackPhysics": ""
                 }
@@ -7535,8 +7615,8 @@
                     "TrackPhysics": ""
                 }
             },
-            "$1N1235": {
-                "net": "$1N1235",
+            "$1N1420": {
+                "net": "$1N1420",
                 "ruleMap": {
                     "TrackPhysics": ""
                 }
@@ -7547,44 +7627,44 @@
                     "TrackPhysics": ""
                 }
             },
-            "$1N1250": {
-                "net": "$1N1250",
+            "$1N1435": {
+                "net": "$1N1435",
                 "ruleMap": {
                     "TrackPhysics": ""
                 }
             },
-            "$1N1251": {
-                "net": "$1N1251",
+            "$1N1436": {
+                "net": "$1N1436",
                 "ruleMap": {
                     "TrackPhysics": ""
                 }
             },
-            "$1N1252": {
-                "net": "$1N1252",
+            "$1N1437": {
+                "net": "$1N1437",
                 "ruleMap": {
                     "TrackPhysics": ""
                 }
             },
-            "$1N1253": {
-                "net": "$1N1253",
+            "$1N1438": {
+                "net": "$1N1438",
                 "ruleMap": {
                     "TrackPhysics": ""
                 }
             },
-            "$1N1254": {
-                "net": "$1N1254",
+            "$1N1439": {
+                "net": "$1N1439",
                 "ruleMap": {
                     "TrackPhysics": ""
                 }
             },
-            "$1N1255": {
-                "net": "$1N1255",
+            "$1N1440": {
+                "net": "$1N1440",
                 "ruleMap": {
                     "TrackPhysics": ""
                 }
             },
-            "$1N1256": {
-                "net": "$1N1256",
+            "$1N1441": {
+                "net": "$1N1441",
                 "ruleMap": {
                     "TrackPhysics": ""
                 }

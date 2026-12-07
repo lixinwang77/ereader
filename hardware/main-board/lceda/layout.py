@@ -145,7 +145,7 @@ lab((2000, 1370), 'VBUS_DET', 'R', 50)
 
 # ============ D. 主控 ESP32-S3 ============
 P.rect(30, 640, 940, 1160, 'D. 主控 ESP32-S3-WROOM-1-N16R8（GPIO35/36/37 被 Octal PSRAM 占用）')
-esp = {'1': 'GND', '40': 'GND', '41': 'GND', '2': '+3V3', '3': 'EN', '27': 'IO0', '39': 'VBAT_ADC', '38': 'CHG_STAT',
+esp = {'1': 'GND', '40': 'GND', '41': 'GND', '2': '+3V3', '3': 'EN', '27': 'IO0', '39': 'VBAT_ADC', '38': 'CHG_STAT_IO',
        '15': 'NC', '4': 'KEY_PREV', '5': 'KEY_OK', '6': 'KEY_NEXT', '7': 'KEY_POWER', '12': 'EPD_RST', '17': 'EPD_DC',
        '18': 'EPD_CS', '19': 'EPD_DIN', '20': 'EPD_SCK', '21': 'EPD_BUSY', '22': 'SD_CLK', '8': 'SD_CMD', '9': 'SD_D0',
        '10': 'SD_D1', '11': 'SD_D2', '23': 'SD_D3', '13': 'USB_DN', '14': 'USB_DP', '37': 'U0TXD', '36': 'U0RXD',
@@ -390,6 +390,11 @@ pwr((pin('C2', 1)[0] + 20, p16[1]), 'EPD_3V3', 'U', 10)
 
 # ---- extra labels ----
 lab((905, pin('U11', 7)[1]), 'CHG_STAT', 'D', 15)
+# D13 BAT54 isolates GPIO2 from CHG_STAT (pulled toward VBUS through the red LED)
+P.comp('D13', 'BAT54', 900, 1440, 270, nets={'1': 'CHG_STAT_IO', '3': 'CHG_STAT', '2': 'NC'}, value='BAT54')
+W((905, pin('U11', 7)[1]), pin('D13', 3))
+W(pin('D13', 1), (905, 1470))
+lab((905, 1470), 'CHG_STAT_IO', 'L', 40)
 for i, (k, _) in enumerate(keys):
     x0 = 1060 + i * 140
     lab((x0, 920), f'KEY_{k}_RAW', 'R', 40)
@@ -402,7 +407,8 @@ notes = [
     '2. 网表与 hardware/main-board/gen/main.py（v0.1）一致；屏幕升压部分位号、取值、LCSC 编号照抄验证板 V1.0。',
     '3. P1 暂用 2.54mm 24P 排针占位，正式版换成驱动板的 24P_golden_finger 封装（脚序不变）。',
     '4. GPIO：EPD 8–13，按键 4–7，SD 14–18/21，USB 19/20，电池 ADC 1，充电状态 2，USB 检测 38，SD 电源 39，屏电源 40。',
-    '5. J12 第 9 脚 CD 卡检测接 GPIO41（SD_CD，1M 上拉到 +3V3）；U12 第 4 脚 NC。',
+    '5. J12 第 9 脚 CD 卡检测接 GPIO41（SD_CD，1M 上拉到 +3V3）；U12 第 4 脚、D13 第 2 脚 NC。',
+    '6. GPIO2 经 D13（BAT54）读 TP4056 CHRG：用内部上拉，低 = 充电中，高 = 未充电/充满/无 USB。',
 ]
 for i, t in enumerate(notes):
     P.text(1390, 590 - i * 28, t, 12 if i == 0 else 10)
