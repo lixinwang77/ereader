@@ -93,6 +93,8 @@ Portrait **552×768** bookshelf matching the uploaded UI design (restacked on fa
 
 Reading draw: **white paper** (`EPD_COLOR_WHITE`=0x01) + **black glyphs** (`EPD_COLOR_BLACK`=0x00); packing codes not swapped. Selection rows stay inverted (white-on-black).
 
+Full-frame DTM (OTP + fast): TRES is 768×600 — driver writes visible 768×552 then **white-pads gates 552..599** so DRF never scans undefined border SRAM (under-send caused H-stripes even on POWER blank OTP).
+
 Tradeoff: page turns stay ~1 s (fast LUT); every 4th turn is a slow OTP clear (~8–15 s) so DU gray horizontal residue does not accumulate. Previously every turn used windowed `partial_fast` with OTP only every 12 turns.
 
 Progress: `{id}.progress` byte offset. Bookmarks: `{id}.bm` (≤16). Typography: `read_settings.bin` (font scale 1–3, line extra 0/8/16/24). Prefer SD; LittleFS fallback OK.

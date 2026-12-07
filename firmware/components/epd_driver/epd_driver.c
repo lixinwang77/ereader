@@ -10,6 +10,9 @@
  *
  * Colour codes: 0=black 1=white 2=yellow 3=red. BUSY is active-low.
  * A1 uses TRES 768×600 gates; visible glass is 768×552 sequential.
+ * Full DTM must feed all TRES gates (552 visible + 48 white pad) — sending
+ * only 552 then DRF'ing 600 left border SRAM undefined and caused fine
+ * horizontal residue / 花屏 even on OTP blank (Natsuki docs/02 §7).
  */
 #include "epd_driver.h"
 
@@ -722,7 +725,12 @@ static esp_err_t write_frame_a1(const uint8_t *buf)
              gpio_get_level(s_cfg.busy), saw);
     ESP_RETURN_ON_ERROR(epd_wait_busy(BUSY_TIMEOUT_REFRESH_MS), TAG, "pwr");
 
-    epd_set_window(EPD_VISIBLE_W, 0, EPD_VISIBLE_H - 1);
+    /*
+     * TRES is 768×600. Open full gate window and send 600 rows: visible
+     * 768×552 (180° mirrored) then white pad for gates 552..599 so DRF does
+     * not scan undefined border SRAM (H-stripe / 花屏 on OTP+fast).
+     */
+    epd_set_window(EPD_VISIBLE_W, 0, EPD_A1_GATES - 1);
     epd_cmd(0x10, NULL, 0);
 
     gpio_set_level(s_cfg.dc, 1);
@@ -732,6 +740,12 @@ static esp_err_t write_frame_a1(const uint8_t *buf)
         /* Logical top row → panel bottom (180° buffer convention). */
         row_pack_mirrored(row, buf + (size_t)(EPD_VISIBLE_H - 1 - j) * ROW_BYTES);
         err = spi_tx(row, ROW_BYTES);
+    }
+    if (err == ESP_OK) {
+        memset(row, 0x55, ROW_BYTES); /* EPD_COLOR_WHITE packed */
+        for (int j = EPD_VISIBLE_H; j < EPD_A1_GATES && err == ESP_OK; j++) {
+            err = spi_tx(row, ROW_BYTES);
+        }
     }
     gpio_set_level(s_cfg.cs, 1);
     return err;

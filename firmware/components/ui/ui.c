@@ -1144,8 +1144,8 @@ static esp_err_t flush_screen_mode(ui_state_t *ui, flush_mode_t mode)
     if (mode == FLUSH_OTP_FULL || ui->screen == UI_SCREEN_BLANK) {
         err = gfx_flush_full(&ui->gfx);
         ui->ghost_turns = 0;
-        /* Open-book OTP has failed before; still show white+black via fast. */
-        if (err != ESP_OK && ui->screen != UI_SCREEN_BLANK) {
+        /* OTP short-BUSY has failed before (open book / blank); still paint via fast. */
+        if (err != ESP_OK) {
             ESP_LOGW(TAG, "OTP full failed → fast: %s", esp_err_to_name(err));
             err = gfx_flush_fast(&ui->gfx);
         }
