@@ -142,7 +142,7 @@ void epd_set_full_pll(uint8_t pll)
 }
 
 static int s_wave_variant = 1;
-static int s_wave_black = 8;    /* phase A scans (P12 overdrives → grey cells) */
+static int s_wave_black = 16;   /* phase A scans: P8 text measured grey (L 70 vs OTP 14), P16 ≈ 22 */
 static int s_wave_white = 24;   /* phase D scans */
 static uint8_t s_wave_vsn1 = 0x3A; /* 0x50 → yellow cells, 0x24 → pink residue */
 static uint8_t *s_hist;         /* per frame byte: 4-bit mask of black pixels */
