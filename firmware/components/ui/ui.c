@@ -150,7 +150,8 @@ void ui_request_flush(ui_state_t *ui)
     ui->last_input_ms = now_ms();
 }
 
-static int read_line_h(const ui_state_t *ui)
+/* Line pitch before the page is spread to fill the body (see read_line_h). */
+static int read_line_base_h(const ui_state_t *ui)
 {
     int scale = ui->font_scale;
     if (scale >= FONT_EXT_MIN_PX) {
@@ -171,6 +172,7 @@ static int read_line_h(const ui_state_t *ui)
 /* Native reading sizes, smallest first; only those with a font file are offered. */
 static const int k_native_px[] = {32, 36, 40};
 #define NATIVE_PX_DEFAULT 36
+#define READ_FOOTER_PX 24 /* book title and page number under the text */
 
 /* Closing punctuation may hang past the right margin instead of starting a
  * line (its ink sits in the left half of the cell). */
@@ -200,17 +202,33 @@ static bool is_hanging_punct(uint32_t cp)
 
 static int read_body_h(void)
 {
-    return GFX_H - READ_TOP - UI_FOOTER_H;
+    /* 12 px clear above the footer rule so the last line never touches it */
+    return GFX_H - READ_TOP - UI_FOOTER_H - 12;
 }
 
+/* The last line needs only its glyph cell, not the spacing below it. */
 static int read_lines(const ui_state_t *ui)
 {
-    int lh = read_line_h(ui);
-    if (lh <= 0) {
+    int lh = read_line_base_h(ui);
+    int cell = font_cell_px(ui->font_scale);
+    if (lh <= 0 || read_body_h() < cell) {
         return 1;
     }
-    int n = read_body_h() / lh;
-    return n > 0 ? n : 1;
+    return (read_body_h() - cell) / lh + 1;
+}
+
+/* Pitch used on the page: the base pitch plus the space left under the last
+ * line shared out between the lines, so the text fills the body evenly
+ * instead of leaving a gap above the footer. */
+static int read_line_h(const ui_state_t *ui)
+{
+    int lh = read_line_base_h(ui);
+    int n = read_lines(ui);
+    if (n <= 1) {
+        return lh;
+    }
+    int spare = read_body_h() - font_cell_px(ui->font_scale) - (n - 1) * lh;
+    return lh + (spare > 0 ? spare / (n - 1) : 0);
 }
 
 static const char *scale_label(int scale)
@@ -351,6 +369,227 @@ static bool is_chapter_unit(uint32_t cp)
 {
     return cp == 0x56DE /* 回 */ || cp == 0x7AE0 /* 章 */ || cp == 0x8282 /* 节 */ ||
            cp == 0x5377 /* 卷 */;
+}
+
+/* ---- Reflow of hard-wrapped plain text ----
+ *
+ * Many .txt books (Project Gutenberg in particular) break every line at a
+ * fixed column, so a page showed lines ending half-way across the screen.
+ * A newline is treated as a soft wrap, and the text continues on the same
+ * displayed line, when:
+ *   - the next line is not empty and is not a chapter heading (第…回/章);
+ *   - the previous line holds CJK text (a "-----" rule never joins);
+ *   - the previous line is about as wide as the widest of the 6 lines up to
+ *     it (stopping at a blank line, skipping lines without CJK) and the next
+ *     one: within 2 CJK characters, and at least 20 of them. Wrap width
+ *     varies inside one book, hence the local window;
+ *   - an indented next line (new paragraph) only joins inside an indented
+ *     block, where every line is indented; then only indented lines count
+ *     for the width and the repeated indent is skipped.
+ * Widths are in columns: CJK 2, ASCII 1. The text and its byte offsets are
+ * untouched, so saved progress and bookmarks stay valid.
+ */
+
+#define REFLOW_MIN_COLS 40
+#define REFLOW_SLACK_COLS 4
+#define REFLOW_WINDOW 6
+#define REFLOW_LINE_MAX 1024 /* bytes; longer lines are never joined */
+
+typedef struct {
+    const char *start;
+    const char *before; /* start of the line above; NULL until looked up */
+    const char *stop;   /* its terminating '\n' (or where the scan stopped) */
+    int16_t width;
+    bool indent;
+    bool cjk;
+} line_info_t;
+
+static line_info_t s_line_cache[16];
+static unsigned s_line_next;
+
+static void line_cache_reset(void)
+{
+    memset(s_line_cache, 0, sizeof(s_line_cache));
+    s_line_next = 0;
+}
+
+static bool cp_is_indent(uint32_t cp)
+{
+    return cp == 0x3000 || cp == ' ' || cp == '\t';
+}
+
+/* Width and kind of the line starting at s (s is at the text start or just
+ * after a '\n'). Cached: page building asks about each line a few times. */
+static line_info_t line_info(const char *s, const char *end)
+{
+    for (int i = 0; i < 16; i++) {
+        if (s_line_cache[i].start == s) {
+            return s_line_cache[i];
+        }
+    }
+    line_info_t li = {.start = s};
+    /* Byte walk (this runs over the whole book when paginating), width
+     * from the UTF-8 lead byte: U+3000–U+DFFF (CJK, kana, Hangul), the
+     * fullwidth forms and compatibility ideographs and planes 1+ are wide;
+     * other text, including “”…—, is narrow. */
+    const uint8_t *p = (const uint8_t *)s;
+    const uint8_t *e = (const uint8_t *)end;
+    if (e - p > REFLOW_LINE_MAX) {
+        e = p + REFLOW_LINE_MAX;
+    }
+    if (p < e) {
+        li.indent = (*p == ' ' || *p == '\t' ||
+                     (e - p >= 3 && p[0] == 0xE3 && p[1] == 0x80 && p[2] == 0x80));
+    }
+    int w = 0;
+    bool cjk = false;
+    while (p < e) {
+        uint8_t c = *p;
+        if (c < 0x80) {
+            if (c == '\n') {
+                break;
+            }
+            w += (c != '\r');
+            p++;
+        } else if (c < 0xE0) {
+            w += 1;
+            p += 2;
+        } else if (c < 0xF0) {
+            bool wide;
+            if (c >= 0xE3 && c <= 0xED) {
+                wide = true;
+                if (!(c == 0xE3 && p + 2 < e && p[1] == 0x80 && p[2] == 0x80)) {
+                    cjk = true; /* anything but U+3000 ideographic space */
+                }
+            } else if (c == 0xEF && p + 1 < e) {
+                wide = (p[1] >= 0xA4 && p[1] <= 0xAB) || p[1] == 0xBC || p[1] == 0xBD;
+            } else {
+                wide = false;
+            }
+            w += wide ? 2 : 1;
+            p += 3;
+        } else {
+            w += 2;
+            cjk = true;
+            p += 4;
+        }
+    }
+    li.width = (int16_t)w;
+    li.stop = (const char *)p;
+    /* A line cut off at REFLOW_LINE_MAX is never joined. */
+    li.cjk = cjk && (p < e || e == (const uint8_t *)end);
+    s_line_cache[s_line_next++ & 15] = li;
+    return li;
+}
+
+/* Start of the line that the '\n' at nl ends. */
+static const char *line_start_before(const char *base, const char *nl)
+{
+    const char *p = nl;
+    while (p > base && p[-1] != '\n' && nl - p < REFLOW_LINE_MAX) {
+        p--;
+    }
+    return p;
+}
+
+/* Start of the line above the one starting at ls (ls > base). */
+static const char *line_above(const char *base, const char *ls, const char *end)
+{
+    for (int i = 0; i < 16; i++) {
+        if (s_line_cache[i].start == ls) {
+            if (!s_line_cache[i].before) {
+                s_line_cache[i].before = line_start_before(base, ls - 1);
+            }
+            return s_line_cache[i].before;
+        }
+    }
+    (void)line_info(ls, end);
+    return line_above(base, ls, end);
+}
+
+static bool line_is_heading(const char *s, const char *end)
+{
+    uint32_t cp = 0;
+    const char *q = utf8_next_cp(s, end, &cp);
+    if (cp != 0x7B2C) { /* 第 */
+        return false;
+    }
+    bool got_num = false;
+    while (q < end) {
+        q = utf8_next_cp(q, end, &cp);
+        if (is_cjk_digit(cp)) {
+            got_num = true;
+            continue;
+        }
+        return got_num && is_chapter_unit(cp);
+    }
+    return false;
+}
+
+/* If the '\n' at nl only wraps a line, return where the text continues
+ * (past any repeated indent); NULL for a real line break. */
+static const char *soft_break(const char *base, const char *nl, const char *end)
+{
+    const char *next = nl + 1;
+    if (next >= end || *next == '\n' || *next == '\r' || line_is_heading(next, end)) {
+        return NULL;
+    }
+    const char *ps = NULL;
+    for (int i = 0; i < 16; i++) {
+        if (s_line_cache[i].start && s_line_cache[i].stop == nl) {
+            ps = s_line_cache[i].start;
+            break;
+        }
+    }
+    if (!ps) {
+        ps = line_start_before(base, nl);
+    }
+    line_info_t prev = line_info(ps, end);
+    if (!prev.cjk) {
+        return NULL;
+    }
+    line_info_t nx = line_info(next, end);
+    for (int i = 0; i < 16; i++) {
+        if (s_line_cache[i].start == next) {
+            s_line_cache[i].before = ps; /* saves a backward scan later */
+        }
+    }
+    if (nx.indent && !prev.indent) {
+        return NULL; /* new paragraph */
+    }
+    int wl = nx.width;
+    const char *ls = ps;
+    for (int k = 0; k < REFLOW_WINDOW; k++) {
+        line_info_t li = (k == 0) ? prev : line_info(ls, end);
+        if (li.width == 0) {
+            break; /* blank line: the lines above belong to another section */
+        }
+        /* Rules such as "-----" are not text and say nothing about the
+         * wrap column. */
+        if (li.cjk && (!nx.indent || li.indent)) {
+            if (li.width > wl) {
+                wl = li.width;
+            }
+        }
+        if (ls <= base) {
+            break;
+        }
+        ls = line_above(base, ls, end);
+    }
+    if (wl < REFLOW_MIN_COLS || prev.width < wl - REFLOW_SLACK_COLS) {
+        return NULL;
+    }
+    if (nx.indent) {
+        while (next < end) {
+            uint32_t cp = 0;
+            const char *n = utf8_next_cp(next, end, &cp);
+            if (!cp_is_indent(cp)) {
+                break;
+            }
+            next = n;
+        }
+    }
+    return next;
 }
 
 static void free_chapters(ui_state_t *ui)
@@ -585,7 +824,8 @@ static int read_lines(const ui_state_t *ui);
 
 static uint32_t cache_layout_key(const ui_state_t *ui)
 {
-    int32_t v[5] = {ui->font_scale, ui->line_extra, read_lines(ui), GFX_W, READ_MARGIN_X};
+    /* Last entry: layout rules version (2 = reflow of hard-wrapped lines, 3 = last line without bottom spacing). */
+    int32_t v[6] = {ui->font_scale, ui->line_extra, read_lines(ui), GFX_W, READ_MARGIN_X, 3};
     return fnv1a(2166136261u, v, sizeof(v));
 }
 
@@ -727,6 +967,7 @@ static void build_page_index(ui_state_t *ui)
     int lines = read_lines(ui);
     int scale = ui->font_scale;
     int64_t t0 = esp_timer_get_time();
+    line_cache_reset();
 
     /* Rough initial guess (~1 page per 512 B) to avoid most regrowth. */
     (void)page_index_reserve(ui, ui->text_len / 512 + 16);
@@ -743,6 +984,11 @@ static void build_page_index(ui_state_t *ui)
                 uint32_t cp = 0;
                 const char *next = utf8_next_cp(p, end, &cp);
                 if (cp == '\n') {
+                    const char *cont = soft_break(base, p, end);
+                    if (cont) {
+                        p = cont;
+                        continue;
+                    }
                     p = next;
                     break;
                 }
@@ -984,6 +1230,11 @@ static void render_reading_body(ui_state_t *ui)
             uint32_t cp = 0;
             const char *next = utf8_next_cp(p, page_end, &cp);
             if (cp == '\n') {
+                const char *cont = soft_break(base, p, end);
+                if (cont && cont <= page_end) {
+                    p = cont;
+                    continue;
+                }
                 p = next;
                 break;
             }
@@ -1023,13 +1274,17 @@ static void render_reading_footer(ui_state_t *ui)
     gfx_draw_hline(g, UI_MARGIN_X, GFX_H - UI_FOOTER_H + 1, GFX_W - 2 * UI_MARGIN_X,
                    EPD_COLOR_BLACK);
     font_style_t foot;
-    reading_style_bw(&foot, 1);
-    font_draw_text(g, UI_MARGIN_X, GFX_H - UI_FOOTER_H + 12,
-                   ui->reading_title[0] ? ui->reading_title : ui->reading_id, &foot, GFX_W / 2);
+    /* Native 24 px when its font file is there, else the built-in 16 px. */
+    int fpx = font_ext_available(READ_FOOTER_PX) ? READ_FOOTER_PX : 1;
+    reading_style_bw(&foot, fpx);
+    int fy = GFX_H - UI_FOOTER_H + (UI_FOOTER_H - font_cell_px(fpx)) / 2 + 1;
+    font_draw_text(g, UI_MARGIN_X, fy,
+                   ui->reading_title[0] ? ui->reading_title : ui->reading_id, &foot,
+                   GFX_W * 3 / 5);
     char pg[24];
     snprintf(pg, sizeof(pg), "%u / %u", (unsigned)(ui->page_index + 1),
              (unsigned)(ui->page_count ? ui->page_count : 1));
-    font_draw_text_right(g, GFX_W - UI_MARGIN_X, GFX_H - UI_FOOTER_H + 12, pg, &foot);
+    font_draw_text_right(g, GFX_W - UI_MARGIN_X, fy, pg, &foot);
 }
 
 static void render_reading(ui_state_t *ui)
@@ -1586,8 +1841,8 @@ static esp_err_t load_book(ui_state_t *ui, const storage_book_info_t *book, cons
     ui->bookmark_count = 0;
     ui->ghost_turns = 0;
 
-    strncpy(ui->reading_id, book->id, sizeof(ui->reading_id) - 1);
-    strncpy(ui->reading_title, book->title, sizeof(ui->reading_title) - 1);
+    snprintf(ui->reading_id, sizeof(ui->reading_id), "%s", book->id);
+    snprintf(ui->reading_title, sizeof(ui->reading_title), "%s", book->title);
 
     char path[160];
     ESP_RETURN_ON_ERROR(storage_book_path(book->id, path, sizeof(path)), TAG, "path");
@@ -1603,7 +1858,7 @@ static esp_err_t load_book(ui_state_t *ui, const storage_book_info_t *book, cons
         return err;
     }
     if (title[0]) {
-        strncpy(ui->reading_title, title, sizeof(ui->reading_title) - 1);
+        snprintf(ui->reading_title, sizeof(ui->reading_title), "%s", title);
     }
     if (info.text_len == 0 || info.text_len > 4 * 1024 * 1024) {
         fclose(f);
@@ -1626,6 +1881,7 @@ static esp_err_t load_book(ui_state_t *ui, const storage_book_info_t *book, cons
     }
     ui->text[info.text_len] = '\0';
     ui->text_len = info.text_len;
+    line_cache_reset();
 
     bool toc_cached = false, pages_cached = false;
     cache_load(ui, book->id, &toc_cached, &pages_cached);
@@ -2111,7 +2367,7 @@ void ui_snapshot(const ui_state_t *ui, ui_resume_state_t *out)
     out->ghost_turns = (int16_t)ui->ghost_turns;
     out->text_offset = (uint32_t)ui->text_offset;
     if (out->has_book) {
-        strncpy(out->book_id, ui->reading_id, sizeof(out->book_id) - 1);
+        snprintf(out->book_id, sizeof(out->book_id), "%s", ui->reading_id);
     }
 }
 
