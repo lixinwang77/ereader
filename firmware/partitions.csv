@@ -1,5 +1,5 @@
 # N16R8V 16MB flash
-# - factory: app (font ~270KB + WiFi SoftAP)
+# - factory: app (font ~350KB GB2312+sample-books + WiFi SoftAP)
 # - web: LittleFS static transfer page
 # - storage: LittleFS books fallback when SD is absent
 # Name,   Type, SubType,  Offset,   Size,     Flags
