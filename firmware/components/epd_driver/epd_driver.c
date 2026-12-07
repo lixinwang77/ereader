@@ -130,13 +130,17 @@ static const char *const k_lut_fast_name = "P12N24";
  *   5  as 4 with Mode0 N.
  *   6  differential, turning-white pixels get the P pre-pulse then Mode1 N.
  * Pixel codes sent to the panel in 1–3 (lanes H1..H4):
- *   00 → turn black, 01 → turn white, 10 → hold white, 11 → hold black.
+ *   00 → turn black, 01 → turn white, 10 → hold, 11 → touch-up white
+ *   (a pixel whitened in one of the last few refreshes gets a short extra N).
  */
 static int s_wave_variant = 1;
-static int s_wave_black = 12;   /* phase A scans */
+static int s_wave_black = 8;    /* phase A scans (P12 overdrives → grey cells) */
 static int s_wave_white = 24;   /* phase D scans */
 static uint8_t s_wave_vsn1 = 0x3A; /* 0x50 → yellow cells, 0x24 → pink residue */
 static uint8_t *s_hist;         /* per frame byte: 4-bit mask of black pixels */
+static uint8_t *s_age;          /* per frame byte: 4×2-bit touch-ups still owed */
+static int s_wave_touch_n = 2;  /* touch-ups after a pixel turns white */
+static int s_wave_touch = 6;    /* Mode1 N scans per touch-up */
 static bool s_hist_valid;
 
 static uint8_t lut_enc(uint8_t v)
@@ -172,8 +176,10 @@ static void lut_build_wave(uint8_t *lut, int variant)
     lut_put_state(lut, 1, 1, 0, fa, fd);          /* 00 turn black: L01 then L00 */
     /* 01 turn white: L00 (or L01 pre-pulse for 4/5) then L10 */
     lut_put_state(lut, 2, variant >= 4 ? 1 : 0, 2, fa, fd); /* 4/5/6 pre-pulse */
-    lut_put_state(lut, 3, 0, 0, fa, fd);          /* 10 hold white */
-    lut_put_state(lut, 4, 0, 0, fa, fd);          /* 11 hold black */
+    lut_put_state(lut, 3, 0, 0, fa, fd);          /* 10 hold (white or black) */
+    /* 11 touch-up white: short Mode1 N at the start of phase D, then L00 */
+    const uint8_t ft = (uint8_t)(s_wave_touch < fd ? s_wave_touch : fd);
+    lut_put_state(lut, 4, 0, ft ? 2 : 0, fa, ft ? ft : fd);
     const bool mode0_white = (variant == 2 || variant == 5);
     lut_put_state(lut, 5, 0, mode0_white ? 0 : 1, fa, fd); /* H5 Mode0 → Mode0/1 */
 }
@@ -205,6 +211,23 @@ void epd_fast_get_wave(int *variant, int *black_scans, int *white_scans, int *vs
     if (vsn1) *vsn1 = s_wave_vsn1;
 }
 
+void epd_fast_set_touch(int count, int scans)
+{
+    if (count >= 0 && count <= 3) {
+        s_wave_touch_n = count;
+    }
+    if (scans >= 0 && scans <= 120) {
+        s_wave_touch = scans;
+    }
+    ESP_LOGW(TAG, "touch-up count=%d scans=N%d", s_wave_touch_n, s_wave_touch);
+}
+
+void epd_fast_get_touch(int *count, int *scans)
+{
+    if (count) *count = s_wave_touch_n;
+    if (scans) *scans = s_wave_touch;
+}
+
 void epd_fast_invalidate(void)
 {
     s_hist_valid = false;
@@ -217,8 +240,6 @@ void epd_fast_invalidate(void)
 static uint32_t wave_encode(const uint8_t *frame, uint8_t *out, bool diff)
 {
     static uint8_t black_mask[256];   /* frame byte → 4-bit mask of black/red */
-    static uint8_t code_of[2][256];   /* [diff][tmask<<4|pmask] → code byte */
-    static uint8_t nchg[256];         /* changed pixels for tmask^pmask */
     static bool ready;
     if (!ready) {
         for (int v = 0; v < 256; v++) {
@@ -230,27 +251,44 @@ static uint32_t wave_encode(const uint8_t *frame, uint8_t *out, bool diff)
                 }
             }
             black_mask[v] = m;
-            nchg[v] = (uint8_t)__builtin_popcount(v & 0x0F);
-            for (int d = 0; d < 2; d++) {
-                uint8_t t = (uint8_t)(v >> 4), pm = (uint8_t)(v & 0x0F), o = 0;
-                for (int k = 0; k < 4; k++) {
-                    bool tb = t & (1u << k), pb = pm & (1u << k);
-                    uint8_t code = (!d || tb != pb) ? (tb ? 0 : 1) : (tb ? 3 : 2);
-                    o |= (uint8_t)(code << (6 - 2 * k));
-                }
-                code_of[d][v] = o;
-            }
         }
         ready = true;
     }
-    const uint8_t *tab = code_of[diff ? 1 : 0];
+    const uint8_t touch_n = (uint8_t)(s_wave_touch_n > 3 ? 3 : s_wave_touch_n);
     uint32_t changed = 0;
     for (size_t i = 0; i < EPD_FRAME_BYTES; i++) {
-        uint8_t t = black_mask[frame[i]];
-        uint8_t pm = s_hist[i];
-        out[i] = tab[(t << 4) | pm];
-        changed += nchg[t ^ pm];
+        const uint8_t t = black_mask[frame[i]];
+        const uint8_t pm = s_hist[i];
+        uint8_t age = s_age[i];
         s_hist[i] = t;
+        if (diff && t == pm && age == 0) {
+            out[i] = 0xAA; /* four holds */
+            continue;
+        }
+        uint8_t o = 0, nage = 0;
+        for (int k = 0; k < 4; k++) {
+            const bool tb = t & (1u << k), pb = pm & (1u << k);
+            uint8_t a2 = (age >> (2 * k)) & 3;
+            uint8_t code;
+            if (!diff) {
+                code = tb ? 0 : 1;
+                a2 = 0;
+            } else if (tb != pb) {
+                code = tb ? 0 : 1;
+                a2 = tb ? 0 : touch_n;   /* freshly whitened: touch up later */
+                changed++;
+            } else if (!tb && a2) {
+                code = 3;                /* touch-up white */
+                a2--;
+            } else {
+                code = 2;                /* hold */
+                a2 = 0;
+            }
+            o |= (uint8_t)(code << (6 - 2 * k));
+            nage |= (uint8_t)(a2 << (2 * k));
+        }
+        out[i] = o;
+        s_age[i] = nage;
     }
     return changed;
 }
@@ -1239,9 +1277,10 @@ esp_err_t epd_display_fast(const uint8_t *frame)
     if (variant != 0) {
         if (!s_hist) {
             s_hist = heap_caps_calloc(1, EPD_FRAME_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            s_age = heap_caps_calloc(1, EPD_FRAME_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
             codes = heap_caps_malloc(EPD_FRAME_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
             wave_lut = heap_caps_malloc(2048, MALLOC_CAP_8BIT);
-            if (!s_hist || !codes || !wave_lut) {
+            if (!s_hist || !s_age || !codes || !wave_lut) {
                 return ESP_ERR_NO_MEM;
             }
             s_hist_valid = false;

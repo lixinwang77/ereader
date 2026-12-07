@@ -109,6 +109,10 @@ esp_err_t epd_display_fast(const uint8_t *frame);
  */
 void epd_fast_set_wave(int variant, int black_scans, int white_scans, int vsn1);
 void epd_fast_get_wave(int *variant, int *black_scans, int *white_scans, int *vsn1);
+/** Touch-ups: a freshly whitened pixel gets `count` (0–3) extra Mode1 N pulses
+ *  of `scans` scans on the following fast refreshes. -1 keeps a field. */
+void epd_fast_set_touch(int count, int scans);
+void epd_fast_get_touch(int *count, int *scans);
 /** Forget the previous frame: the next fast refresh drives every pixel. */
 void epd_fast_invalidate(void);
 

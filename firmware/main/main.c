@@ -102,6 +102,7 @@ static bool boot_resume(ui_state_t *ui)
  *   wave [V B W VSN1]       show / set the experimental fast waveform
  *   full                    OTP four-colour redraw of the current screen
  *   white / whitefull       blank white screen via fast / OTP refresh
+ *   touch [COUNT SCANS]     show / set touch-ups for freshly whitened pixels
  *   inv                     next fast refresh drives every pixel
  *   sleep 0|1               disable / enable the idle sleep
  */
@@ -175,6 +176,13 @@ static bool bench_poll(ui_state_t *ui)
                 epd_fast_invalidate();
             }
             ESP_LOGW(TAG, "bench %s done: %s", line, esp_err_to_name(e));
+        } else if (!strncmp(line, "touch", 5)) {
+            sscanf(line + 5, "%d %d", &a, &b);
+            if (a >= 0 || b >= 0) {
+                epd_fast_set_touch(a, b);
+            }
+            epd_fast_get_touch(&a, &b);
+            ESP_LOGW(TAG, "bench touch count=%d N%d", a, b);
         } else if (!strcmp(line, "inv")) {
             epd_fast_invalidate();
             ESP_LOGW(TAG, "bench history cleared");
