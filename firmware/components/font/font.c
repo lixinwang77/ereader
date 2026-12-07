@@ -154,7 +154,25 @@ static const uint8_t *ext_glyph(uint32_t cp)
 
 bool font_ext_available(int px)
 {
-    return ext_select(px);
+    /* Probe without switching the loaded size (the 字号 menu asks for all). */
+    static uint64_t ok_mask;
+    if (px < FONT_EXT_MIN_PX || px > EXT_MAX_PX) {
+        return false;
+    }
+    if ((s_ext.f && s_ext.px == px) || (ok_mask & (1ULL << px))) {
+        return true;
+    }
+    if (s_ext_fail_mask & (1ULL << px)) {
+        return false;
+    }
+    FILE *f = ext_open_file(px);
+    if (!f) {
+        s_ext_fail_mask |= 1ULL << px;
+        return false;
+    }
+    fclose(f);
+    ok_mask |= 1ULL << px;
+    return true;
 }
 
 /* Built-in scale used when a native size is requested but missing. */
