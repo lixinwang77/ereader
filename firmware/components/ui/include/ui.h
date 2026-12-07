@@ -1,5 +1,6 @@
 #pragma once
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -57,6 +58,12 @@ typedef struct {
     int line_extra;  /* 0..24 px */
     int ghost_turns; /* fast page turns since last OTP full */
 
+    /* Coalesced progress writes (see UI_PROGRESS_* in ui.c). */
+    size_t progress_saved_offset; /* text_offset last written to storage */
+    bool progress_saved_valid;
+    int progress_unsaved_turns;   /* page turns since last write */
+    int64_t progress_dirty_ms;    /* time of last unsaved turn */
+
     /* TOC (EBK or heuristic) */
     ui_chapter_t *chapters;
     size_t chapter_count;
@@ -99,6 +106,12 @@ esp_err_t ui_enter_reading(ui_state_t *ui, const storage_book_info_t *book);
 esp_err_t ui_enter_transfer(ui_state_t *ui);
 esp_err_t ui_exit_transfer(ui_state_t *ui);
 esp_err_t ui_enter_blank(ui_state_t *ui);
+
+/**
+ * Write the current reading offset to storage if it changed. Page turns are only
+ * written every few pages / after idle; call this before deep sleep or power-off.
+ */
+void ui_flush_progress(ui_state_t *ui);
 
 #ifdef __cplusplus
 }

@@ -34,6 +34,12 @@ static const char *TAG = "ui";
  */
 #define UI_GHOST_CLEAR_EVERY 0
 
+/* Progress write coalescing (docs §5 睡眠与状态保存 / §9 频繁写进度 → 合并写入).
+ * Page turns only update RAM; the .progress file is written after N unsaved turns,
+ * after a short idle with no key, and always before leaving the book / blank / sleep. */
+#define UI_PROGRESS_SAVE_EVERY   10
+#define UI_PROGRESS_IDLE_MS      (5 * 1000)
+
 /* Transfer screen layout (portrait 552×768, mock). */
 #define XFER_BADGE_PAD_X 10
 #define XFER_BADGE_PAD_Y 6
@@ -610,10 +616,51 @@ static size_t page_index_for_offset(const ui_state_t *ui, uint32_t off)
     return lo;
 }
 
+/** Write progress now if it differs from what is on storage (leave book / blank / sleep). */
 static void persist_progress(ui_state_t *ui)
 {
-    if (ui->reading_id[0]) {
-        (void)storage_save_progress(ui->reading_id, (uint32_t)ui->text_offset);
+    if (!ui->reading_id[0] || !ui->text) {
+        return;
+    }
+    if (ui->progress_saved_valid && ui->progress_saved_offset == ui->text_offset) {
+        ui->progress_unsaved_turns = 0;
+        return;
+    }
+    esp_err_t err = storage_save_progress(ui->reading_id, (uint32_t)ui->text_offset);
+    if (err != ESP_OK) {
+        /* Keep dirty; retry after another idle period (or on exit), not every tick. */
+        ESP_LOGW(TAG, "save progress: %s", esp_err_to_name(err));
+        ui->progress_dirty_ms = now_ms();
+        return;
+    }
+    ui->progress_saved_offset = ui->text_offset;
+    ui->progress_saved_valid = true;
+    ui->progress_unsaved_turns = 0;
+}
+
+static bool progress_dirty(const ui_state_t *ui)
+{
+    return ui->reading_id[0] && ui->text &&
+           (!ui->progress_saved_valid || ui->progress_saved_offset != ui->text_offset);
+}
+
+/** Page turn: record in RAM, write only every UI_PROGRESS_SAVE_EVERY turns. */
+static void note_progress_turn(ui_state_t *ui)
+{
+    if (!progress_dirty(ui)) {
+        ui->progress_unsaved_turns = 0;
+        return;
+    }
+    ui->progress_dirty_ms = now_ms();
+    if (++ui->progress_unsaved_turns >= UI_PROGRESS_SAVE_EVERY) {
+        persist_progress(ui);
+    }
+}
+
+void ui_flush_progress(ui_state_t *ui)
+{
+    if (ui) {
+        persist_progress(ui);
     }
 }
 
@@ -1260,6 +1307,7 @@ void ui_deinit(ui_state_t *ui)
     if (!ui) {
         return;
     }
+    persist_progress(ui);
     free(ui->text);
     ui->text = NULL;
     free_page_index(ui);
@@ -1283,6 +1331,9 @@ esp_err_t ui_enter_reading(ui_state_t *ui, const storage_book_info_t *book)
     if (!ui || !book) {
         return ESP_ERR_INVALID_ARG;
     }
+    persist_progress(ui); /* previous book, if any, before its id is overwritten */
+    ui->progress_saved_valid = false;
+    ui->progress_unsaved_turns = 0;
     free(ui->text);
     ui->text = NULL;
     ui->text_len = 0;
@@ -1343,11 +1394,16 @@ esp_err_t ui_enter_reading(ui_state_t *ui, const storage_book_info_t *book)
     build_page_index(ui);
 
     uint32_t off = 0;
-    (void)storage_load_progress(book->id, &off);
+    esp_err_t perr = storage_load_progress(book->id, &off);
     ui->page_index = page_index_for_offset(ui, off);
     if (ui->page_count) {
         ui->text_offset = ui->page_starts[ui->page_index];
+    } else {
+        ui->text_offset = 0;
     }
+    /* Treat the stored value as saved so merely opening a book never writes. */
+    ui->progress_saved_offset = (perr == ESP_OK) ? (size_t)off : 0;
+    ui->progress_saved_valid = true;
 
     ui->screen = UI_SCREEN_READING;
     /* First open: OTP full for clean page, then partial_fast for turns. */
@@ -1498,7 +1554,7 @@ static void reading_turn(ui_state_t *ui, int delta)
         ui->page_index++;
     }
     ui->text_offset = ui->page_starts[ui->page_index];
-    persist_progress(ui);
+    note_progress_turn(ui);
     ui->ghost_turns++;
     /* Full-screen fast for page body; OTP when UI_GHOST_CLEAR_EVERY > 0. */
     flush_mode_t mode = FLUSH_FAST;
@@ -1870,6 +1926,11 @@ void ui_tick(ui_state_t *ui)
 {
     if (!ui) {
         return;
+    }
+
+    if (ui->progress_unsaved_turns > 0 &&
+        (now_ms() - ui->progress_dirty_ms) >= UI_PROGRESS_IDLE_MS) {
+        persist_progress(ui);
     }
 
     if (ui->screen == UI_SCREEN_TRANSFER && ui->transfer_active) {
