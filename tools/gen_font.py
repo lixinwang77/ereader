@@ -1,5 +1,14 @@
 #!/usr/bin/env python3
-"""Generate 16x16 1bpp GB2312+ASCII font for firmware/components/font/font_data.c."""
+"""Generate 16x16 1bpp CJK+ASCII font for firmware/components/font/font_data.c.
+
+Charset (V1, single 16px size):
+  - ASCII printable 0x20–0x7E
+  - Common CJK punctuation (fullwidth + typographic)
+  - Full GB2312 basic set (simplified)
+  - Every non-control codepoint in tools/sample_books/*.txt
+    (Gutenberg Traditional Chinese corpora — covers 蓋/聞 etc.)
+  - Hard-coded UI strings used by the firmware shell
+"""
 from __future__ import annotations
 
 from pathlib import Path
@@ -9,12 +18,48 @@ from PIL import Image, ImageDraw, ImageFont
 ROOT = Path(__file__).resolve().parents[1]
 OUT_C = ROOT / "firmware/components/font/font_data.c"
 OUT_H = ROOT / "firmware/components/font/include/font_data.h"
+SAMPLE_BOOKS = ROOT / "tools/sample_books"
 FONT_CANDIDATES = [
     ("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", True),
+    ("/usr/share/fonts/truetype/wqy/wqy-microhei.ttc", True),
     ("/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf", False),
 ]
 PX = 16
 BYTES = ((PX + 7) // 8) * PX
+
+# Fullwidth / CJK punctuation commonly seen in novels + UI
+PUNCTUATION = (
+    "\u3000"  # ideographic space (paragraph indent in novels)
+    "〇％／．、，。！？：；「」『』（）【】〔〕〖〗—…·•《》〈〉"
+    "“”‘’＇＂－─━｜‖～￥§°±×÷"
+)
+
+UI_STRINGS = (
+    "书架",
+    "传书",
+    "共",
+    "本",
+    "未读",
+    "页",
+    "返回",
+    "目录",
+    "书签",
+    "跳转",
+    "进度",
+    "息屏",
+    "热点",
+    "密码",
+    "网址",
+    "退出",
+    "第",
+    "章",
+    "回",
+    "节",
+    "卷",
+    "小說",
+    "章节",
+    "章節",
+)
 
 
 def gb2312_codepoints() -> list[int]:
@@ -30,6 +75,23 @@ def gb2312_codepoints() -> list[int]:
     return out
 
 
+def sample_book_codepoints() -> set[int]:
+    cps: set[int] = set()
+    if not SAMPLE_BOOKS.is_dir():
+        return cps
+    for path in sorted(SAMPLE_BOOKS.glob("*.txt")):
+        text = path.read_text(encoding="utf-8", errors="replace")
+        for ch in text:
+            cp = ord(ch)
+            # Skip controls / surrogates; keep NBSP and above-space printable.
+            if cp < 0x20 or (0xD800 <= cp <= 0xDFFF):
+                continue
+            if cp == 0x7F:
+                continue
+            cps.add(cp)
+    return cps
+
+
 def load_font() -> ImageFont.FreeTypeFont:
     for path, is_ttc in FONT_CANDIDATES:
         p = Path(path)
@@ -41,7 +103,12 @@ def load_font() -> ImageFont.FreeTypeFont:
                     f = ImageFont.truetype(str(p), PX, index=idx)
                     bbox = f.getbbox("汉")
                     if bbox and bbox[2] > bbox[0]:
-                        print(f"font {p} index {idx}")
+                        # Prefer a face that also has Traditional forms (蓋).
+                        bbox_t = f.getbbox("蓋")
+                        if bbox_t and bbox_t[2] > bbox_t[0]:
+                            print(f"font {p} index {idx}")
+                            return f
+                        print(f"font {p} index {idx} (no 蓋 probe, still using)")
                         return f
                 except Exception:
                     continue
@@ -53,37 +120,18 @@ def load_font() -> ImageFont.FreeTypeFont:
 
 def main() -> None:
     cps: set[int] = set(range(0x20, 0x7F))
-    for c in "％／．、，。！？：；「」『』（）【】—…·《》""''－":
-        cps.add(ord(c))
-    for s in (
-        "书架",
-        "传书",
-        "共",
-        "本",
-        "未读",
-        "页",
-        "返回",
-        "目录",
-        "书签",
-        "跳转",
-        "进度",
-        "息屏",
-        "热点",
-        "密码",
-        "网址",
-        "退出",
-        "第",
-        "章",
-        "回",
-        "节",
-        "卷",
-    ):
+    cps.update(ord(c) for c in PUNCTUATION)
+    for s in UI_STRINGS:
         cps.update(ord(ch) for ch in s)
-    cps.update(gb2312_codepoints())
+    gb = gb2312_codepoints()
+    cps.update(gb)
+    samples = sample_book_codepoints()
+    cps.update(samples)
     ordered = sorted(cps)
 
     font = load_font()
     glyphs: list[tuple[int, bytes]] = []
+    skipped_empty = 0
     for cp in ordered:
         ch = chr(cp)
         img = Image.new("L", (PX, PX), 0)
@@ -99,7 +147,10 @@ def main() -> None:
             for col in range(PX):
                 if img.getpixel((col, row)) > 128:
                     bits[row * 2 + (col // 8)] |= 0x80 >> (col % 8)
-        if cp != 0x20 and not any(bits):
+        # Keep ASCII space and ideographic space (U+3000) even when blank —
+        # sample books indent paragraphs with fullwidth spaces.
+        if cp not in (0x20, 0x3000) and not any(bits):
+            skipped_empty += 1
             continue
         glyphs.append((cp, bytes(bits)))
 
@@ -138,7 +189,13 @@ extern const font_glyph_t FONT_GLYPHS[];
 """,
         encoding="utf-8",
     )
-    print(f"wrote {OUT_C} glyphs={len(glyphs)} bytes~={len(glyphs) * (4 + BYTES)}")
+    flash_bytes = len(glyphs) * (4 + BYTES)
+    print(
+        f"wrote {OUT_C} glyphs={len(glyphs)} bytes~={flash_bytes} "
+        f"(candidates={len(ordered)} gb2312={len(set(gb))} "
+        f"sample_extra={len(samples - set(gb) - set(range(0x20, 0x7F)))} "
+        f"skipped_empty={skipped_empty})"
+    )
 
 
 if __name__ == "__main__":
