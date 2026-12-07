@@ -103,6 +103,7 @@ static bool boot_resume(ui_state_t *ui)
  *   full                    OTP four-colour redraw of the current screen
  *   white / whitefull       blank white screen via fast / OTP refresh
  *   touch [COUNT SCANS]     show / set touch-ups for freshly whitened pixels
+ *   wakepll HEX             OTP PLL for wake from poster (0 = fast wash)
  *   inv                     next fast refresh drives every pixel
  *   sleep 0|1               disable / enable the idle sleep
  */
@@ -183,6 +184,8 @@ static bool bench_poll(ui_state_t *ui)
             }
             epd_fast_get_touch(&a, &b);
             ESP_LOGW(TAG, "bench touch count=%d N%d", a, b);
+        } else if (sscanf(line, "wakepll %x", &a) == 1) {
+            ui_set_wake_pll(a);
         } else if (!strcmp(line, "inv")) {
             epd_fast_invalidate();
             ESP_LOGW(TAG, "bench history cleared");

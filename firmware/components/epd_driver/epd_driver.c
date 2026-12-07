@@ -133,6 +133,13 @@ static const char *const k_lut_fast_name = "P12N24";
  *   00 → turn black, 01 → turn white, 10 → hold, 11 → touch-up white
  *   (a pixel whitened in one of the last few refreshes gets a short extra N).
  */
+static uint8_t s_full_pll = 0x08; /* PLL for the OTP four-colour refresh */
+
+void epd_set_full_pll(uint8_t pll)
+{
+    s_full_pll = pll ? pll : 0x08;
+}
+
 static int s_wave_variant = 1;
 static int s_wave_black = 8;    /* phase A scans (P12 overdrives → grey cells) */
 static int s_wave_white = 24;   /* phase D scans */
@@ -795,7 +802,7 @@ static esp_err_t panel_init_a1(bool fast_lut)
     if (fast_lut) {
         C1(0x30, 0x07); /* PLL nominal 120 Hz for short custom LUT */
     } else {
-        C1(0x30, 0x08); /* PLL dynamic (OTP) — matches otp-vs-fast init */
+        C1(0x30, s_full_pll); /* 0x08 dynamic (OTP, ~15 s); 0x07 = 120 Hz (~6.4 s) */
     }
     C1(0x50, 0x3F);
 
@@ -1151,15 +1158,17 @@ esp_err_t epd_display_full(const uint8_t *frame)
          * this glass often loads profile-1 scale ~7930 ms (Natsuki MTP 742 vs
          * 1399 scans). Gate ≥7 s = real factory DRF, not soft-wait.
          */
-        if (s_cfg.variant == EPD_VARIANT_A1 && phase < 7000) {
+        /* A fixed faster PLL legitimately shortens it (120 Hz ≈ 6.4 s). */
+        const int64_t min_phase = (s_full_pll == 0x08) ? 7000 : 3000;
+        if (s_cfg.variant == EPD_VARIANT_A1 && phase < min_phase) {
             ESP_LOGW(TAG, "OTP BUSY short (%lld ms) attempt %d/3",
                      (long long)phase, attempt + 1);
             (void)epd_power_off();
             if (attempt < 2) {
                 continue;
             }
-            ESP_LOGE(TAG, "OTP factory waveform not restored (BUSY %lld ms < 7 s)",
-                     (long long)phase);
+            ESP_LOGE(TAG, "OTP factory waveform not restored (BUSY %lld ms < %lld ms)",
+                     (long long)phase, (long long)min_phase);
             return ESP_ERR_INVALID_RESPONSE;
         }
 

@@ -71,6 +71,13 @@ int epd_busy_level(void);
 esp_err_t epd_display_full(const uint8_t *frame);
 
 /**
+ * PLL (R30) used by the next epd_display_full() calls. 0 or 0x08 = OTP
+ * dynamic clock (~15 s DRF); 0x07 = 120 Hz runs the same factory four-colour
+ * waveform in ~6.4 s (Natsuki docs/06 §2).
+ */
+void epd_set_full_pll(uint8_t pll);
+
+/**
  * Windowed (partial) refresh via R83 PMODE — for page/UI region updates.
  *
  * `x,y,w,h` are visible-glass coordinates (origin top-left of the logical
