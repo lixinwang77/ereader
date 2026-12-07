@@ -57,7 +57,7 @@ pwr(pin('U13', 5), 'VBUS', 'R', 30)
 
 # ============ B. 充电 TP4056 ============
 P.rect(660, 1180, 1200, 1580, 'B. 锂电池充电 TP4056（RPROG 2k ≈ 580mA）')
-P.comp('U11', 'TP4056', 1000, 1400, 0, nets={'4': 'VBUS', '8': 'VBUS', '1': 'GND', '2': 'PROG', '5': 'VBAT_CELL',
+P.comp('U11', 'TP4056', 1000, 1400, 0, nets={'4': 'VBUS', '8': 'VBUS', '1': 'GND', '2': 'PROG', '5': 'VBAT',
                                              '7': 'CHG_STAT', '6': 'STDBY', '3': 'GND', '9': 'GND'})
 vcc, ce = pin('U11', 4), pin('U11', 8)
 W(vcc, X(vcc, -15), X(ce, -15), ce)
@@ -84,27 +84,24 @@ W(ep, (1120, ep[1]), (1120, temp[1]))
 W(temp, (1120, temp[1]), (1120, 1310))
 gnd((1120, 1310), n=0)
 gnd(pin('U11', 3), n=15)
-R('C21', 'C10u_1206', 1160, bat[1] - 30, 'VBAT_CELL', 'GND')
+R('C21', 'C10u_1206', 1160, bat[1] - 30, 'VBAT', 'GND')
 W(bat, (1160, bat[1]), pin('C21', 1))
 gnd(pin('C21', 2), n=0)
-P.labels.append((1090, bat[1], 'VBAT_CELL'))
+P.labels.append((1090, bat[1], 'VBAT'))
 
-# ============ C. 电池 / 总开关 / 负载分享 / RT9080 / 检测 ============
-P.rect(1220, 1180, 2310, 1580, 'C. 电池、总开关、负载分享、3.3V 稳压 RT9080、电量与 USB 检测')
-P.comp('SW10', 'SK12D07', 1300, 1520, 0, nets={'2': 'VBAT_CELL', '1': 'VBAT_SW', '3': 'NC', '4': 'NC', '5': 'NC'},
-       value='总开关')
-P.comp('J11', 'PH2', 1420, 1470, 0, True, nets={'1': 'VBAT_CELL', '2': 'GND'}, value='电池 PH2.0')
-s2 = pin('SW10', 2)
+# ============ C. 电池 / 负载分享 / RT9080 / 检测 ============
+P.rect(1220, 1180, 2310, 1580, 'C. 电池、负载分享、3.3V 稳压 RT9080、电量与 USB 检测')
+P.comp('J11', 'PH2', 1420, 1470, 0, True, nets={'1': 'VBAT', '2': 'GND'}, value='电池 PH2.0')
 j1, j2 = pin('J11', 1), pin('J11', 2)
-W(s2, (s2[0], j1[1]), j1)
-P.labels.append((1320, j1[1], 'VBAT_CELL'))
+s1 = (1290, 1500)  # battery rail column
+W(j1, (s1[0], j1[1]))
+P.labels.append((1320, j1[1], 'VBAT'))
 W(j2, X(j2, -15), X(j2, -15, -15))
 gnd(X(j2, -15, -15), n=0)
-s1 = pin('SW10', 1)
 # Q10 load-share PMOS: rot 270 -> D left, S right, G bottom
-P.comp('Q10', 'AO3401', 1420, 1370, 270, nets={'1': 'VBUS', '3': 'VBAT_SW', '2': 'VSYS'})
+P.comp('Q10', 'AO3401', 1420, 1370, 270, nets={'1': 'VBUS', '3': 'VBAT', '2': 'VSYS'})
 qd, qs, qg = pin('Q10', 3), pin('Q10', 2), pin('Q10', 1)
-W(s1, (s1[0], qd[1]), qd)
+W((s1[0], j1[1]), (s1[0], qd[1]), qd)
 P.comp('D10', 'SS14', 1500, 1320, 180, nets={'2': 'VBUS', '1': 'VSYS'})
 da, dk = pin('D10', 2), pin('D10', 1)
 W(qg, (qg[0], da[1]), da)
@@ -132,7 +129,7 @@ gnd(pin('C23', 2), n=0)
 gnd(pin('C24', 2), n=0)
 pwr((1880, vout[1]), '+3V3', 'U', 15)
 # battery voltage divider
-R('R17', 'R1M', s1[0], 1300, 'VBAT_SW', 'VBAT_ADC')
+R('R17', 'R1M', s1[0], 1300, 'VBAT', 'VBAT_ADC')
 R('R18', 'R1M', s1[0], 1230, 'VBAT_ADC', 'GND')
 W((s1[0], qd[1]), pin('R17', 1))
 W(pin('R17', 2), pin('R18', 1))
@@ -402,7 +399,7 @@ notes = [
     '2. 网表与 hardware/main-board/gen/main.py（v0.1）一致；屏幕升压部分位号、取值、LCSC 编号照抄验证板 V1.0。',
     '3. P1 暂用 2.54mm 24P 排针占位，正式版换成驱动板的 24P_golden_finger 封装（脚序不变）。',
     '4. GPIO：EPD 8–13，按键 4–7，SD 14–18/21，USB 19/20，电池 ADC 1，充电状态 2，USB 检测 38，SD 电源 39，屏电源 40。',
-    '5. J12 第 9 脚 CD 卡检测接 GPIO41（SD_CD，100k 上拉到 +3V3）；U12 第 4 脚 NC；SW10 第 3/4/5 脚为空脚/固定脚。',
+    '5. J12 第 9 脚 CD 卡检测接 GPIO41（SD_CD，100k 上拉到 +3V3）；U12 第 4 脚 NC。',
 ]
 for i, t in enumerate(notes):
     P.text(1390, 590 - i * 28, t, 12 if i == 0 else 10)
