@@ -494,6 +494,39 @@ static void load_chapters(ui_state_t *ui, FILE *f, const ebk_info_t *info)
              (unsigned)ui->chapter_count);
 }
 
+static void free_page_index(ui_state_t *ui)
+{
+    free(ui->page_starts);
+    ui->page_starts = NULL;
+    ui->page_cap = 0;
+    ui->page_count = 0;
+    ui->page_index = 0;
+}
+
+/* Ensure room for at least `need` entries; PSRAM first, internal RAM fallback. */
+static bool page_index_reserve(ui_state_t *ui, size_t need)
+{
+    if (need <= ui->page_cap) {
+        return true;
+    }
+    size_t cap = ui->page_cap ? ui->page_cap : 256;
+    while (cap < need) {
+        cap *= 2;
+    }
+    uint32_t *n = heap_caps_realloc(ui->page_starts, cap * sizeof(uint32_t),
+                                    MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!n) {
+        n = realloc(ui->page_starts, cap * sizeof(uint32_t));
+    }
+    if (!n) {
+        ESP_LOGE(TAG, "page index alloc failed (%u pages)", (unsigned)cap);
+        return false;
+    }
+    ui->page_starts = n;
+    ui->page_cap = cap;
+    return true;
+}
+
 static void build_page_index(ui_state_t *ui)
 {
     ui->page_count = 0;
@@ -506,9 +539,16 @@ static void build_page_index(ui_state_t *ui)
     int max_w = GFX_W - 2 * READ_MARGIN_X;
     int lines = read_lines(ui);
     int scale = ui->font_scale;
+    int64_t t0 = esp_timer_get_time();
 
-    while (p < end && ui->page_count < (sizeof(ui->page_starts) / sizeof(ui->page_starts[0]))) {
-        ui->page_starts[ui->page_count++] = (size_t)(p - base);
+    /* Rough initial guess (~1 page per 512 B) to avoid most regrowth. */
+    (void)page_index_reserve(ui, ui->text_len / 512 + 16);
+
+    while (p < end) {
+        if (!page_index_reserve(ui, ui->page_count + 1)) {
+            break; /* out of memory: keep what we have rather than crash */
+        }
+        ui->page_starts[ui->page_count++] = (uint32_t)(p - base);
         for (int line = 0; line < lines && p < end; line++) {
             int x = 0;
             bool first = true;
@@ -540,19 +580,26 @@ static void build_page_index(ui_state_t *ui)
             p++;
         }
     }
+    ESP_LOGI(TAG, "page index: %u pages, %u bytes, %lld ms", (unsigned)ui->page_count,
+             (unsigned)ui->text_len, (long long)((esp_timer_get_time() - t0) / 1000));
 }
 
+/* Last page whose start is <= off (binary search; page_starts is ascending). */
 static size_t page_index_for_offset(const ui_state_t *ui, uint32_t off)
 {
-    size_t best = 0;
-    for (size_t i = 0; i < ui->page_count; i++) {
-        if (ui->page_starts[i] <= off) {
-            best = i;
+    if (ui->page_count == 0) {
+        return 0;
+    }
+    size_t lo = 0, hi = ui->page_count; /* answer in [lo, hi) */
+    while (hi - lo > 1) {
+        size_t mid = lo + (hi - lo) / 2;
+        if (ui->page_starts[mid] <= off) {
+            lo = mid;
         } else {
-            break;
+            hi = mid;
         }
     }
-    return best;
+    return lo;
 }
 
 static void persist_progress(ui_state_t *ui)
@@ -1194,6 +1241,7 @@ void ui_deinit(ui_state_t *ui)
     }
     free(ui->text);
     ui->text = NULL;
+    free_page_index(ui);
     free_chapters(ui);
     gfx_destroy(&ui->gfx);
 }
@@ -1217,8 +1265,7 @@ esp_err_t ui_enter_reading(ui_state_t *ui, const storage_book_info_t *book)
     free(ui->text);
     ui->text = NULL;
     ui->text_len = 0;
-    ui->page_count = 0;
-    ui->page_index = 0;
+    free_page_index(ui);
     free_chapters(ui);
     ui->bookmark_count = 0;
     ui->ghost_turns = 0;
