@@ -47,7 +47,10 @@ typedef struct {
     uint8_t *text; /* UTF-8 body in PSRAM */
     size_t text_len;
     size_t text_offset; /* byte offset of current page start */
-    size_t page_starts[512];
+    /* Byte offset of each page start. Grown on demand (PSRAM preferred) so
+     * long books are fully paginated; freed when leaving / switching books. */
+    uint32_t *page_starts;
+    size_t page_cap;
     size_t page_count;
     size_t page_index;
     int font_scale;  /* 1..3 */
