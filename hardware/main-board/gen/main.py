@@ -62,7 +62,7 @@ text('D. 主控 ESP32-S3-WROOM-1-N16R8（GPIO35/36/37 被 Octal PSRAM 占用）'
 esp={'1':'GND','40':'GND','41':'GND','2':'+3V3','3':'EN','27':'IO0','39':'VBAT_ADC','38':'CHG_STAT','15':'NC',
  '4':'KEY_PREV','5':'KEY_OK','6':'KEY_NEXT','7':'KEY_POWER','12':'EPD_RST','17':'EPD_DC','18':'EPD_CS','19':'EPD_DIN','20':'EPD_SCK','21':'EPD_BUSY',
  '22':'SD_CLK','8':'SD_CMD','9':'SD_D0','10':'SD_D1','11':'SD_D2','23':'SD_D3','13':'USB_DN','14':'USB_DP',
- '37':'U0TXD','36':'U0RXD','28':'NC','29':'NC','30':'NC','31':'VBUS_DET','32':'SD_PWR_EN','33':'EPD_PWR_EN','34':'NC','35':'NC','26':'NC','16':'NC','24':'NC','25':'NC'}
+ '37':'U0TXD','36':'U0RXD','28':'NC','29':'NC','30':'NC','31':'VBUS_DET','32':'SD_PWR_EN','33':'EPD_PWR_EN','34':'SD_CD','35':'NC','26':'NC','16':'NC','24':'NC','25':'NC'}
 place('U10','RF_Module:ESP32-S3-WROOM-1','ESP32-S3-WROOM-1-N16R8',g(140),g(40),esp,FP['ESP'])
 C('C26','10uF',g(168),g(20),'+3V3','GND',FP['C1206']); C('C27','100nF',g(174),g(20),'+3V3','GND')
 R('R21','10k',g(112),g(64),'+3V3','EN'); C('C28','1uF',g(118),g(64),'EN','GND')
@@ -92,6 +92,8 @@ for i,n in enumerate(['SD_CMD','SD_D0','SD_D1','SD_D2','SD_D3']):
     R(f'R{32+i}','10k',g(244+i*5),g(32),'SD_3V3',n)
 R('R37','33',g(274),g(32),'SD_CLK','SD_CLK_C')
 place('J12','Connector:Micro_SD_Card','microSD 自弹',g(250),g(56),{'1':'SD_D2','2':'SD_D3','3':'SD_CMD','4':'SD_3V3','5':'SD_CLK_C','6':'GND','7':'SD_D0','8':'SD_D1','9':'GND'},FP['SD'])
+# 卡检测：TF-01A 第 9 脚 CD 接 GPIO41（KiCad 符号无 CD 脚，这里只放上拉/滤波；嘉立创版在 J12.9 上连线）
+R('R40','100k',g(268),g(48),'+3V3','SD_CD'); C('C35','100nF',g(274),g(48),'SD_CD','GND')
 
 # ===== G. 屏幕电源与升压（照抄验证板 V1.0） =====
 text('G. 墨水屏电源开关 + 升压（元件值照抄「华为墨水屏驱动板 V1.0」）',g(210),g(76))

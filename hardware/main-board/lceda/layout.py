@@ -155,7 +155,7 @@ esp = {'1': 'GND', '40': 'GND', '41': 'GND', '2': '+3V3', '3': 'EN', '27': 'IO0'
        '15': 'NC', '4': 'KEY_PREV', '5': 'KEY_OK', '6': 'KEY_NEXT', '7': 'KEY_POWER', '12': 'EPD_RST', '17': 'EPD_DC',
        '18': 'EPD_CS', '19': 'EPD_DIN', '20': 'EPD_SCK', '21': 'EPD_BUSY', '22': 'SD_CLK', '8': 'SD_CMD', '9': 'SD_D0',
        '10': 'SD_D1', '11': 'SD_D2', '23': 'SD_D3', '13': 'USB_DN', '14': 'USB_DP', '37': 'U0TXD', '36': 'U0RXD',
-       '28': 'NC', '29': 'NC', '30': 'NC', '31': 'VBUS_DET', '32': 'SD_PWR_EN', '33': 'EPD_PWR_EN', '34': 'NC',
+       '28': 'NC', '29': 'NC', '30': 'NC', '31': 'VBUS_DET', '32': 'SD_PWR_EN', '33': 'EPD_PWR_EN', '34': 'SD_CD',
        '35': 'NC', '26': 'NC', '16': 'NC', '24': 'NC', '25': 'NC'}
 P.comp('U10', 'ESP32', 480, 930, 0, nets=esp)
 p1, p2, p3 = pin('U10', 1), pin('U10', 2), pin('U10', 3)
@@ -185,7 +185,7 @@ for n in ('4', '5', '6', '7', '8', '9', '10', '11', '12', '13', '14'):
 for i, n in enumerate(('17', '18', '19', '20', '21', '22', '23')):
     lab(pin('U10', n), esp[n], 'D', 20 + (6 - i) * 10)
 # right-side signals
-for n in ('31', '32', '33', '36', '37', '38', '39'):
+for n in ('31', '32', '33', '34', '36', '37', '38', '39'):
     lab(pin('U10', n), esp[n], 'R', 30)
 g40, g41 = pin('U10', 40), pin('U10', 41)
 W(g40, (620, g40[1]), (620, g41[1]))
@@ -253,28 +253,28 @@ W(qd, (1920, qd[1]))
 W((1840, qd[1]), pin('C33', 1)); W((1880, qd[1]), pin('C34', 1))
 gnd(pin('C33', 2), n=0); gnd(pin('C34', 2), n=0)
 pwr((1920, qd[1]), 'SD_3V3', 'U', 15)
-P.comp('J12', 'TF', 2210, 880, 0, nets={'1': 'SD_D2', '2': 'SD_D3', '3': 'SD_CMD', '4': 'SD_3V3', '5': 'SD_CLK_C',
-                                        '6': 'GND', '7': 'SD_D0', '8': 'SD_D1', '9': 'NC', '10': 'GND', '11': 'GND',
+P.comp('J12', 'TF', 2160, 880, 0, nets={'1': 'SD_D2', '2': 'SD_D3', '3': 'SD_CMD', '4': 'SD_3V3', '5': 'SD_CLK_C',
+                                        '6': 'GND', '7': 'SD_D0', '8': 'SD_D1', '9': 'SD_CD', '10': 'GND', '11': 'GND',
                                         '12': 'GND', '13': 'GND'}, value='microSD 自弹')
 # staircase: upper lines start further left; pull-ups stand on the SD_3V3 rail below
 lines = [('7', 'SD_D0', 'R33'), ('8', 'SD_D1', 'R34'), ('1', 'SD_D2', 'R35'), ('2', 'SD_D3', 'R36'), ('3', 'SD_CMD', 'R32')]
 rail_y = 770
 for i, (pn, net, rref) in enumerate(lines):
     pp = pin('J12', pn)
-    xs = 1690 + i * 70
-    xr = xs + 60
+    xs = 1690 + i * 60
+    xr = xs + 50
     R(rref, 'R10k', xr, 810, 'SD_3V3', net)
     W(pp, (xr, pp[1]), (xs + 10, pp[1]))
     P.labels.append((xs + 10, pp[1], net))
 # pull-up: top pin to the line, bottom pin to the rail (R rot=90 -> pin1 top = net side)
 for i, (pn, net, rref) in enumerate(lines):
     P.comps[rref]['nets'] = {'1': net, '2': 'SD_3V3'}
-    xr = 1690 + i * 70 + 60
+    xr = 1690 + i * 60 + 50
     pp = pin('J12', pn)
     W((xr, pp[1]), pin(rref, 1))
     W(pin(rref, 2), (xr, rail_y))
-W((1750, rail_y), (2030, rail_y))
-pwr((1750, rail_y), 'SD_3V3', 'L', 20)
+W((1740, rail_y), (1980, rail_y))
+pwr((1740, rail_y), 'SD_3V3', 'L', 20)
 clk = pin('J12', 5)
 R('R37', 'R33', clk[0] - 40, clk[1], 'SD_CLK', 'SD_CLK_C', rot=0)
 W(pin('R37', 2), clk)
@@ -287,6 +287,15 @@ W(g10, X(g10, 0, -10), X(g11, 0, -10), g11)
 gnd(X(g11, 0, -10), 'R', 15)
 gnd(pin('J12', 6), 'D', 15)
 pwr(pin('J12', 4), 'SD_3V3', 'U', 15)
+# card detect: CD -> SD_CD, 100k pull-up to +3V3 (always powered), 100nF to GND
+cd = pin('J12', 9)
+R('R40', 'R100k', cd[0] + 35, cd[1] + 30, '+3V3', 'SD_CD')
+R('C35', 'C100n', cd[0] + 55, cd[1] - 30, 'SD_CD', 'GND')
+W(cd, (cd[0] + 55, cd[1]), pin('C35', 1))
+W(pin('R40', 2), (cd[0] + 35, cd[1]))
+pwr(pin('R40', 1), '+3V3', 'U', 10)
+gnd(pin('C35', 2), n=0)
+lab((cd[0] + 20, cd[1]), 'SD_CD', 'D', 40)
 
 # ============ G. 墨水屏电源开关 + 升压 ============
 P.rect(30, 170, 760, 620, 'G. 墨水屏电源开关 + 升压（照抄「华为墨水屏驱动板 V1.0」）')
@@ -393,7 +402,7 @@ notes = [
     '2. 网表与 hardware/main-board/gen/main.py（v0.1）一致；屏幕升压部分位号、取值、LCSC 编号照抄验证板 V1.0。',
     '3. P1 暂用 2.54mm 24P 排针占位，正式版换成驱动板的 24P_golden_finger 封装（脚序不变）。',
     '4. GPIO：EPD 8–13，按键 4–7，SD 14–18/21，USB 19/20，电池 ADC 1，充电状态 2，USB 检测 38，SD 电源 39，屏电源 40。',
-    '5. J12 第 9 脚（CD 卡检测）未用；U12 第 4 脚 NC；SW10 第 3/4/5 脚为空脚/固定脚。',
+    '5. J12 第 9 脚 CD 卡检测接 GPIO41（SD_CD，100k 上拉到 +3V3）；U12 第 4 脚 NC；SW10 第 3/4/5 脚为空脚/固定脚。',
 ]
 for i, t in enumerate(notes):
     P.text(1390, 590 - i * 28, t, 12 if i == 0 else 10)
