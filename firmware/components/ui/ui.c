@@ -1627,7 +1627,9 @@ void ui_handle_event(ui_state_t *ui, const input_event_t *ev)
             bookshelf_page(ui, -1);
         } else if (ev->type == INPUT_EVT_LONG && ev->key == INPUT_KEY_NEXT) {
             bookshelf_page(ui, +1);
-        } else if (ev->type == INPUT_EVT_SHORT && ev->key == INPUT_KEY_OK) {
+        } else if (ev->key == INPUT_KEY_OK &&
+                   (ev->type == INPUT_EVT_SHORT || ev->type == INPUT_EVT_LONG)) {
+            /* Long OK has no other meaning on the shelf; treat a slow press as OK. */
             if (ui->cursor == 0) {
                 (void)ui_enter_transfer(ui);
             } else if (ui->cursor > 0 && (size_t)(ui->cursor - 1) < ui->book_count) {

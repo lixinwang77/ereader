@@ -24,7 +24,7 @@ config EREADER_KEY_ACTIVE_LOW
 
 config EREADER_KEY_LONG_MS
     int "Long-press threshold (ms)"
-    default 600
+    default 1000
     range 400 1200
 
 endmenu
