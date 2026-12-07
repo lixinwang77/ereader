@@ -24,13 +24,15 @@ static const char *TAG = "ui";
 #define UI_TRANSFER_IDLE_MS (5 * 60 * 1000) /* 5 min no key / SoftAP / HTTP */
 
 /*
- * Reading page turns: full-screen fast (P12/N24 DU) between clears.
+ * Reading page turns: full-screen fast (P12/N24 DU).
  * Windowed partial_fast left fine gray horizontal residue on BWRY A1;
  * same short LUT as full-frame DTM is cleaner for whole-page body.
- * OTP full every N turns clears DU ghosting — keep N small enough that
- * stripes do not build up, but not every turn (OTP is ~8–15 s).
+ *
+ * Periodic OTP ghost clear: set UI_GHOST_CLEAR_EVERY to N>0 to run OTP
+ * full every N fast turns (~8–15 s). 0 = off (fast turns only) — paused
+ * after eye PASS on TRES 768×552; re-enable if DU ghosting returns.
  */
-#define UI_GHOST_CLEAR_EVERY 4
+#define UI_GHOST_CLEAR_EVERY 0
 
 /* Transfer screen layout (portrait 552×768, mock). */
 #define XFER_BADGE_PAD_X 10
@@ -1451,9 +1453,9 @@ static void reading_turn(ui_state_t *ui, int delta)
     ui->text_offset = ui->page_starts[ui->page_index];
     persist_progress(ui);
     ui->ghost_turns++;
-    /* Full-screen fast for page body; OTP full every UI_GHOST_CLEAR_EVERY. */
+    /* Full-screen fast for page body; OTP when UI_GHOST_CLEAR_EVERY > 0. */
     flush_mode_t mode = FLUSH_FAST;
-    if (ui->ghost_turns >= UI_GHOST_CLEAR_EVERY) {
+    if (UI_GHOST_CLEAR_EVERY > 0 && ui->ghost_turns >= UI_GHOST_CLEAR_EVERY) {
         mode = FLUSH_OTP_FULL;
         ESP_LOGI(TAG, "ghost clear OTP after %d turns", ui->ghost_turns);
     }
