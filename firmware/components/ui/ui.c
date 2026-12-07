@@ -1373,7 +1373,13 @@ static void render_current(ui_state_t *ui)
 static int s_clean_cycles = 1;
 static uint8_t s_wake_pll = 0x07; /* 0 = old fast-LUT wash on wake */
 static bool s_force_otp;          /* next flushes use the OTP refresh */
+static bool s_otp_once;           /* next flush: OTP at s_wake_pll (cold boot) */
 static uint8_t s_poster_pll = 0x07; /* 120 Hz: same colours as dynamic in photos, 15 s → 6.4 s */
+
+void ui_flush_next_otp(void)
+{
+    s_otp_once = true;
+}
 
 void ui_set_poster_pll(int pll)
 {
@@ -1389,7 +1395,13 @@ void ui_set_wake_pll(int pll)
 
 static esp_err_t flush_screen_mode(ui_state_t *ui, flush_mode_t mode)
 {
-    if (s_force_otp) {
+    bool otp_once = s_otp_once && s_wake_pll;
+    s_otp_once = false;
+    if (otp_once) {
+        /* First screen after a cold boot: the panel may still show the poster. */
+        epd_set_full_pll(s_wake_pll);
+        mode = FLUSH_OTP_FULL;
+    } else if (s_force_otp) {
         mode = FLUSH_OTP_FULL;
     } else if (s_clean_cycles > 1 && mode != FLUSH_OTP_FULL) {
         mode = FLUSH_CLEAN_FAST; /* leaving the poster: wash whatever screen comes back */
@@ -1447,6 +1459,9 @@ static esp_err_t flush_screen_mode(ui_state_t *ui, flush_mode_t mode)
         }
     } else {
         err = gfx_flush_fast(&ui->gfx);
+    }
+    if (otp_once) {
+        epd_set_full_pll(0);
     }
     ui->dirty = false;
     ui->flush_pending = false;

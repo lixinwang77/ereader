@@ -63,6 +63,9 @@ static void enter_deep_sleep(ui_state_t *ui, bool power_key_only)
 static void boot_cold(ui_state_t *ui)
 {
     char last[STORAGE_BOOK_ID_MAX];
+    /* The panel may still show the lock-screen poster; only the four-colour
+     * waveform clears its yellow/red, same as waking from 息屏. */
+    ui_flush_next_otp();
     if (storage_load_last_book(last, sizeof(last)) == ESP_OK) {
         esp_err_t err = ui_open_book_by_id(ui, last);
         if (err == ESP_OK) {
