@@ -65,6 +65,14 @@ typedef struct {
 esp_err_t storage_load_read_settings(storage_read_settings_t *out);
 esp_err_t storage_save_read_settings(const storage_read_settings_t *in);
 
+/**
+ * Last opened book id (cold-boot resume, docs §4 “开机直接回到上次读的书和页”).
+ * Missing file → ESP_ERR_NOT_FOUND. Saving the same id again skips the write.
+ * `id == NULL` or "" clears it.
+ */
+esp_err_t storage_load_last_book(char *id_out, size_t len);
+esp_err_t storage_save_last_book(const char *id);
+
 /** Absolute path to `{id}.ebk` (buf ≥ 160). */
 esp_err_t storage_book_path(const char *id, char *buf, size_t buflen);
 

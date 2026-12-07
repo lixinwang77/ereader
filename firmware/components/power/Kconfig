@@ -1,0 +1,20 @@
+menu "eReader power (deep sleep)"
+
+config EREADER_DEEP_SLEEP_ENABLE
+    bool "Enter deep sleep when idle"
+    default y
+    help
+        After the idle timeout (no key, no pending refresh, not in 传书) the
+        app saves state to RTC memory and enters deep sleep. Any key wakes it
+        (ext1); after 息屏 only POWER wakes it. Disable for serial debugging.
+
+config EREADER_DEEP_SLEEP_IDLE_MS
+    int "Idle time before deep sleep (ms)"
+    depends on EREADER_DEEP_SLEEP_ENABLE
+    default 8000
+    range 2000 600000
+    help
+        Docs §5: stay awake a few seconds after a page turn so consecutive
+        turns stay fast, then sleep with the page left on the e-ink.
+
+endmenu

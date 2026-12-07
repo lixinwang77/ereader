@@ -564,6 +564,62 @@ esp_err_t storage_save_read_settings(const storage_read_settings_t *in)
     return ok ? ESP_OK : ESP_FAIL;
 }
 
+static void last_book_path(char *path, size_t len)
+{
+    snprintf(path, len, "%s/last_book.txt", s_books_dir);
+}
+
+esp_err_t storage_load_last_book(char *id_out, size_t len)
+{
+    if (!id_out || len == 0) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    id_out[0] = '\0';
+    char path[96];
+    last_book_path(path, sizeof(path));
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        return ESP_ERR_NOT_FOUND;
+    }
+    char buf[STORAGE_BOOK_ID_MAX];
+    size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+    fclose(f);
+    buf[n] = '\0';
+    while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == '\r')) {
+        buf[--n] = '\0';
+    }
+    if (n == 0 || !storage_valid_id(buf) || n >= len) {
+        return ESP_ERR_NOT_FOUND;
+    }
+    memcpy(id_out, buf, n + 1);
+    return ESP_OK;
+}
+
+esp_err_t storage_save_last_book(const char *id)
+{
+    char path[96];
+    last_book_path(path, sizeof(path));
+    if (!id || !id[0]) {
+        unlink(path);
+        return ESP_OK;
+    }
+    if (!storage_valid_id(id)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    char cur[STORAGE_BOOK_ID_MAX];
+    if (storage_load_last_book(cur, sizeof(cur)) == ESP_OK && strcmp(cur, id) == 0) {
+        return ESP_OK; /* unchanged — spare SD / flash */
+    }
+    FILE *f = fopen(path, "wb");
+    if (!f) {
+        return ESP_FAIL;
+    }
+    size_t n = strlen(id);
+    bool ok = fwrite(id, 1, n, f) == n;
+    fclose(f);
+    return ok ? ESP_OK : ESP_FAIL;
+}
+
 esp_err_t storage_delete_book(const char *id)
 {
     if (!storage_valid_id(id)) {
@@ -581,6 +637,10 @@ esp_err_t storage_delete_book(const char *id)
     unlink(cache);
     unlink(prog);
     unlink(bm);
+    char last[STORAGE_BOOK_ID_MAX];
+    if (storage_load_last_book(last, sizeof(last)) == ESP_OK && strcmp(last, id) == 0) {
+        (void)storage_save_last_book(NULL);
+    }
     if (unlink(ebk) != 0) {
         struct stat st;
         if (stat(ebk, &st) != 0) {

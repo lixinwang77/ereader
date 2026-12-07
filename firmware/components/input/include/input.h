@@ -49,6 +49,28 @@ esp_err_t input_init(const input_config_t *cfg);
  */
 bool input_poll(input_event_t *out);
 
+/** GPIO number of a logical key (-1 if not initialised / invalid). */
+int input_key_gpio(input_key_t key);
+
+/** Bit mask of all key GPIOs (for ext1 deep-sleep wake). */
+uint64_t input_all_keys_gpio_mask(void);
+
+/** True when keys are active-low (pull-ups). */
+bool input_active_low(void);
+
+/** Map an ext1 wake GPIO mask to the logical key that woke the device. */
+bool input_key_from_gpio_mask(uint64_t mask, input_key_t *out);
+
+/**
+ * Treat `key` as pressed since boot (docs §4 “唤醒键不能丢”): if it is already
+ * released at the next input_poll() a SHORT fires; if still held, the normal
+ * long-press / repeat logic continues from boot time.
+ */
+void input_inject_wake(input_key_t key);
+
+/** True while any key is physically down or still being tracked. */
+bool input_any_down(void);
+
 #ifdef __cplusplus
 }
 #endif

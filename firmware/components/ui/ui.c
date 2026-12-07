@@ -1326,7 +1326,11 @@ esp_err_t ui_show_bookshelf(ui_state_t *ui)
     return flush_screen_mode(ui, FLUSH_FAST);
 }
 
-esp_err_t ui_enter_reading(ui_state_t *ui, const storage_book_info_t *book)
+/*
+ * Load book text, TOC, bookmarks and page index into RAM and position at
+ * `offset` (or the saved progress when `offset == NULL`). No panel refresh.
+ */
+static esp_err_t load_book(ui_state_t *ui, const storage_book_info_t *book, const uint32_t *offset)
 {
     if (!ui || !book) {
         return ESP_ERR_INVALID_ARG;
@@ -1334,6 +1338,8 @@ esp_err_t ui_enter_reading(ui_state_t *ui, const storage_book_info_t *book)
     persist_progress(ui); /* previous book, if any, before its id is overwritten */
     ui->progress_saved_valid = false;
     ui->progress_unsaved_turns = 0;
+    ui->reading_id[0] = '\0';
+    ui->reading_title[0] = '\0';
     free(ui->text);
     ui->text = NULL;
     ui->text_len = 0;
@@ -1394,17 +1400,54 @@ esp_err_t ui_enter_reading(ui_state_t *ui, const storage_book_info_t *book)
     build_page_index(ui);
 
     uint32_t off = 0;
-    esp_err_t perr = storage_load_progress(book->id, &off);
+    uint32_t stored = 0;
+    esp_err_t perr = storage_load_progress(book->id, &stored);
+    if (offset) {
+        off = *offset; /* deep-sleep resume: RTC snapshot wins */
+    } else if (perr == ESP_OK) {
+        off = stored;
+    }
+    if (off > ui->text_len) {
+        off = (uint32_t)ui->text_len;
+    }
     ui->page_index = page_index_for_offset(ui, off);
     if (ui->page_count) {
         ui->text_offset = ui->page_starts[ui->page_index];
     } else {
-        ui->text_offset = 0;
+        ui->text_offset = off;
     }
     /* Treat the stored value as saved so merely opening a book never writes. */
-    ui->progress_saved_offset = (perr == ESP_OK) ? (size_t)off : 0;
+    ui->progress_saved_offset = (perr == ESP_OK) ? (size_t)stored : 0;
     ui->progress_saved_valid = true;
+    ui->progress_unsaved_turns = 0;
+    (void)storage_save_last_book(book->id);
+    return ESP_OK;
+}
 
+static void clear_book(ui_state_t *ui)
+{
+    free(ui->text);
+    ui->text = NULL;
+    ui->text_len = 0;
+    ui->page_count = 0;
+    ui->page_index = 0;
+    ui->text_offset = 0;
+    free_chapters(ui);
+    ui->bookmark_count = 0;
+    ui->reading_id[0] = '\0';
+    ui->reading_title[0] = '\0';
+    ui->progress_saved_valid = false;
+    ui->progress_unsaved_turns = 0;
+}
+
+esp_err_t ui_enter_reading(ui_state_t *ui, const storage_book_info_t *book)
+{
+    esp_err_t err = load_book(ui, book, NULL);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "open %s: %s", book ? book->id : "?", esp_err_to_name(err));
+        clear_book(ui);
+        return err;
+    }
     ui->screen = UI_SCREEN_READING;
     /* First open: OTP full for clean page, then partial_fast for turns. */
     return flush_screen_mode(ui, FLUSH_OTP_FULL);
@@ -1490,6 +1533,10 @@ esp_err_t ui_exit_transfer(ui_state_t *ui)
 
 esp_err_t ui_enter_blank(ui_state_t *ui)
 {
+    if (ui->screen != UI_SCREEN_BLANK) {
+        ui->blank_prev =
+            (ui->screen == UI_SCREEN_TRANSFER) ? UI_SCREEN_BOOKSHELF : ui->screen;
+    }
     if ((ui->screen == UI_SCREEN_READING || ui->screen == UI_SCREEN_READ_MENU ||
          ui->screen == UI_SCREEN_TOC || ui->screen == UI_SCREEN_BOOKMARKS ||
          ui->screen == UI_SCREEN_JUMP) &&
@@ -1705,6 +1752,158 @@ static void delete_bookmark_at(ui_state_t *ui, size_t bi)
     }
 }
 
+static bool screen_needs_book(ui_screen_t sc)
+{
+    return sc == UI_SCREEN_READING || sc == UI_SCREEN_READ_MENU || sc == UI_SCREEN_TOC ||
+           sc == UI_SCREEN_BOOKMARKS || sc == UI_SCREEN_JUMP;
+}
+
+/* Redraw `ui->screen` from scratch (after 息屏 or a resume with redraw). */
+static esp_err_t redraw_screen(ui_state_t *ui)
+{
+    switch (ui->screen) {
+    case UI_SCREEN_READING:
+    case UI_SCREEN_READ_MENU:
+        ui->ghost_turns = 0;
+        return flush_screen_mode(ui, FLUSH_OTP_FULL);
+    case UI_SCREEN_TOC:
+    case UI_SCREEN_BOOKMARKS:
+    case UI_SCREEN_JUMP:
+        return flush_screen_mode(ui, FLUSH_FAST);
+    case UI_SCREEN_BLANK:
+        return flush_screen_mode(ui, FLUSH_OTP_FULL);
+    case UI_SCREEN_BOOKSHELF:
+    case UI_SCREEN_TRANSFER:
+    default:
+        return ui_show_bookshelf(ui);
+    }
+}
+
+/* Docs §4: POWER while 息屏 → back to the screen and page shown before. */
+static esp_err_t restore_from_blank(ui_state_t *ui)
+{
+    ui_screen_t prev = ui->blank_prev;
+    if (screen_needs_book(prev) && ui->text && ui->reading_id[0]) {
+        ui->screen = prev;
+    } else {
+        ui->screen = UI_SCREEN_BOOKSHELF;
+    }
+    return redraw_screen(ui);
+}
+
+esp_err_t ui_open_book_by_id(ui_state_t *ui, const char *book_id)
+{
+    if (!ui || !book_id || !book_id[0]) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (ui->book_count == 0) {
+        (void)ui_reload_books(ui);
+    }
+    for (size_t i = 0; i < ui->book_count; i++) {
+        if (strcmp(ui->books[i].id, book_id) == 0) {
+            ui->cursor = (int)i + 1;
+            ensure_cursor_visible(ui);
+            return ui_enter_reading(ui, &ui->books[i]);
+        }
+    }
+    return ESP_ERR_NOT_FOUND;
+}
+
+bool ui_can_sleep(const ui_state_t *ui)
+{
+    if (!ui) {
+        return true;
+    }
+    return !ui->transfer_active && ui->screen != UI_SCREEN_TRANSFER && !ui->flush_pending;
+}
+
+void ui_snapshot(const ui_state_t *ui, ui_resume_state_t *out)
+{
+    memset(out, 0, sizeof(*out));
+    out->screen = (uint8_t)ui->screen;
+    out->blank_prev = (uint8_t)ui->blank_prev;
+    out->has_book = (ui->text && ui->reading_id[0]) ? 1 : 0;
+    out->cursor = (int16_t)ui->cursor;
+    out->page = (int16_t)ui->page;
+    out->menu_cursor = (int16_t)ui->menu_cursor;
+    out->chapter_cursor = (int16_t)ui->chapter_cursor;
+    out->chapter_page = (int16_t)ui->chapter_page;
+    out->bookmark_cursor = (int16_t)ui->bookmark_cursor;
+    out->jump_pct = (int16_t)ui->jump_pct;
+    out->ghost_turns = (int16_t)ui->ghost_turns;
+    out->text_offset = (uint32_t)ui->text_offset;
+    if (out->has_book) {
+        strncpy(out->book_id, ui->reading_id, sizeof(out->book_id) - 1);
+    }
+}
+
+static int clamp_int(int v, int lo, int hi)
+{
+    return v < lo ? lo : (v > hi ? hi : v);
+}
+
+esp_err_t ui_resume(ui_state_t *ui, const ui_resume_state_t *st, bool redraw)
+{
+    if (!ui || !st || st->screen > UI_SCREEN_BLANK || st->blank_prev > UI_SCREEN_BLANK) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    (void)ui_reload_books(ui);
+    ui_screen_t screen = (ui_screen_t)st->screen;
+    ui_screen_t blank_prev = (ui_screen_t)st->blank_prev;
+
+    bool have_book = false;
+    if (st->has_book) {
+        char id[STORAGE_BOOK_ID_MAX];
+        memcpy(id, st->book_id, sizeof(id));
+        id[sizeof(id) - 1] = '\0';
+        for (size_t i = 0; i < ui->book_count; i++) {
+            if (strcmp(ui->books[i].id, id) == 0) {
+                uint32_t off = st->text_offset;
+                have_book = load_book(ui, &ui->books[i], &off) == ESP_OK;
+                if (!have_book) {
+                    clear_book(ui);
+                }
+                break;
+            }
+        }
+    }
+
+    ui->cursor = st->cursor;
+    ui->page = st->page;
+    if (ui->cursor < 0 || ui->cursor > (int)ui->book_count) {
+        ui->cursor = ui->book_count > 0 ? 1 : 0;
+    }
+    ensure_cursor_visible(ui);
+    ui->menu_cursor = clamp_int(st->menu_cursor, 0, UI_MENU_ROWS - 1);
+    ui->chapter_cursor = clamp_int(st->chapter_cursor, 0,
+                                   ui->chapter_count ? (int)ui->chapter_count - 1 : 0);
+    ui->chapter_page = st->chapter_page < 0 ? 0 : st->chapter_page;
+    ui->bookmark_cursor = clamp_int(st->bookmark_cursor, 0, (int)ui->bookmark_count);
+    ui->jump_pct = clamp_int(st->jump_pct, 0, 100);
+    ui->ghost_turns = st->ghost_turns < 0 ? 0 : st->ghost_turns;
+
+    /* A screen that needs the book but lost it falls back to the shelf. */
+    if (screen_needs_book(screen) && !have_book) {
+        ESP_LOGW(TAG, "resume: book %s unavailable → bookshelf", st->book_id);
+        ui->screen = UI_SCREEN_BOOKSHELF;
+        return ui_show_bookshelf(ui);
+    }
+    if (screen == UI_SCREEN_TRANSFER) {
+        /* SoftAP never survives sleep (and we never sleep in 传书). */
+        ui->screen = UI_SCREEN_BOOKSHELF;
+        return ui_show_bookshelf(ui);
+    }
+    ui->blank_prev = (screen_needs_book(blank_prev) && !have_book) ? UI_SCREEN_BOOKSHELF
+                                                                     : blank_prev;
+    ui->screen = screen;
+    ESP_LOGI(TAG, "resume screen=%d book=%s off=%u redraw=%d", (int)screen,
+             have_book ? ui->reading_id : "-", (unsigned)ui->text_offset, (int)redraw);
+    if (redraw) {
+        return redraw_screen(ui);
+    }
+    return ESP_OK;
+}
+
 void ui_handle_event(ui_state_t *ui, const input_event_t *ev)
 {
     if (!ui || !ev || ev->type == INPUT_EVT_NONE) {
@@ -1713,7 +1912,7 @@ void ui_handle_event(ui_state_t *ui, const input_event_t *ev)
 
     if (ev->key == INPUT_KEY_POWER && ev->type == INPUT_EVT_SHORT) {
         if (ui->screen == UI_SCREEN_BLANK) {
-            (void)ui_show_bookshelf(ui);
+            (void)restore_from_blank(ui);
         } else {
             (void)ui_enter_blank(ui);
         }

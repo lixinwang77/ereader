@@ -111,7 +111,20 @@ TOC: EBK chapter table when `chapter_cnt ≥ 2`; else heuristic lines matching `
 | TOC / bookmarks | short↑ / long → menu | jump / add bookmark | short↓ / long: TOC next page, or **delete** bookmark | blank |
 | Jump % | short −1% / long −10% | confirm jump / long → shelf | short +1% / long +10% | blank |
 | Transfer | any key exits | any | any | blank |
-| Blank (DBG poster) | — | — | — | wake → bookshelf |
+| Blank (DBG poster) | — | — | — | wake → screen & page shown before 息屏 |
+
+## Power: deep sleep + resume (`components/power`)
+
+| Event | Behaviour |
+|-------|-----------|
+| Cold boot (USB plug / reset) | Reopens the last-read book (`last_book.txt` in the books dir) at its saved `{id}.progress` offset; bookshelf if none / missing |
+| Idle `CONFIG_EREADER_DEEP_SLEEP_IDLE_MS` (default 8 s) | Flush dirty progress → snapshot screen / book id / offset / cursors to RTC slow memory → deep sleep, page stays on e-ink. ext1 wake on **any** key (GPIO 4–7, any-low, internal pull-ups held) |
+| POWER (息屏) | Lock poster (OTP full) → deep sleep with **only POWER** as ext1 source |
+| Wake | Rebuild UI from RTC **without** redrawing, then replay the wake key as a press (short if already released, long-press logic if still held) |
+
+No sleep while in 传书 (SoftAP), while a coalesced redraw is pending, or while a key is held.
+Page turns keep the offset in RAM/RTC and write `{id}.progress` once before sleep / on leaving the book (docs §5 + risk table: merge writes).
+Disable with `menuconfig → eReader power → Enter deep sleep when idle` for serial debugging.
 
 字号 labels: 小/中/大 (scale 1/2/3). 行距: 紧/标准/宽/更宽.
 

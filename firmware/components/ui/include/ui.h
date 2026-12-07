@@ -84,7 +84,31 @@ typedef struct {
     int transfer_sta_count;   /* SoftAP associated stations */
     bool transfer_status_dirty; /* STA count changed → partial badge redraw */
     bool transfer_books_dirty;  /* commit from httpd → reload shelf on UI tick */
+
+    /* Power / resume */
+    ui_screen_t blank_prev; /* screen to restore when POWER wakes 息屏 */
 } ui_state_t;
+
+/**
+ * Compact UI snapshot kept in RTC memory across deep sleep (docs §5: current
+ * screen, current book and page offset). Plain data — no pointers.
+ */
+typedef struct {
+    uint8_t screen;     /* ui_screen_t */
+    uint8_t blank_prev; /* ui_screen_t */
+    uint8_t has_book;
+    uint8_t reserved;
+    int16_t cursor;
+    int16_t page;
+    int16_t menu_cursor;
+    int16_t chapter_cursor;
+    int16_t chapter_page;
+    int16_t bookmark_cursor;
+    int16_t jump_pct;
+    int16_t ghost_turns;
+    uint32_t text_offset;
+    char book_id[STORAGE_BOOK_ID_MAX];
+} ui_resume_state_t;
 
 esp_err_t ui_init(ui_state_t *ui);
 void ui_deinit(ui_state_t *ui);
@@ -107,11 +131,26 @@ esp_err_t ui_enter_transfer(ui_state_t *ui);
 esp_err_t ui_exit_transfer(ui_state_t *ui);
 esp_err_t ui_enter_blank(ui_state_t *ui);
 
+/** Open a shelf book by id (cold-boot resume). ESP_ERR_NOT_FOUND if gone. */
+esp_err_t ui_open_book_by_id(ui_state_t *ui, const char *book_id);
+
 /**
  * Write the current reading offset to storage if it changed. Page turns are only
  * written every few pages / after idle; call this before deep sleep or power-off.
  */
 void ui_flush_progress(ui_state_t *ui);
+
+/** True when nothing is pending (no SoftAP, no coalesced redraw). */
+bool ui_can_sleep(const ui_state_t *ui);
+
+void ui_snapshot(const ui_state_t *ui, ui_resume_state_t *out);
+
+/**
+ * Rebuild in-RAM state from a snapshot after deep-sleep wake. With
+ * `redraw == false` the panel is left alone (e-ink still shows the page).
+ * Falls back to the bookshelf (redrawn) if the book can no longer be opened.
+ */
+esp_err_t ui_resume(ui_state_t *ui, const ui_resume_state_t *st, bool redraw);
 
 #ifdef __cplusplus
 }
