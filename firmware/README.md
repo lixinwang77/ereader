@@ -87,8 +87,15 @@ Portrait **552×768** bookshelf matching the uploaded UI design (restacked on fa
 | Action | Path |
 |--------|------|
 | Bookshelf / TOC / bookmarks / jump / transfer | `epd_display_fast` (full, short R20) |
-| Reading page turns + reading-menu panel | `epd_display_partial_fast` (windowed R20) |
-| Open book / chapter·bookmark·% jump / every **12** page turns / blank | OTP `epd_display_full` (ghost clear) |
+| Reading page turns (body) | `epd_display_fast` (full, short R20 P12/N24) |
+| Reading-menu panel | `epd_display_partial_fast` (windowed R20) |
+| Open book / chapter·bookmark·% jump / blank | OTP `epd_display_full` (ghost clear); OTP fail → fast |
+
+Reading draw: **white paper** (`EPD_COLOR_WHITE`=0x01) + **black glyphs** (`EPD_COLOR_BLACK`=0x00); packing codes not swapped. Selection rows stay inverted (white-on-black).
+
+Full-frame DTM (OTP + fast): TRES / write / DRF = visible **768×552** (no 600-gate pad).
+
+Tradeoff: page turns stay ~1 s (fast LUT). Periodic OTP-after-N (`UI_GHOST_CLEAR_EVERY`) is **off** (`0`) for now — set N>0 in `ui.c` to restore.
 
 Progress: `{id}.progress` byte offset. Bookmarks: `{id}.bm` (≤16). Typography: `read_settings.bin` (font scale 1–3, line extra 0/8/16/24). Prefer SD; LittleFS fallback OK.
 

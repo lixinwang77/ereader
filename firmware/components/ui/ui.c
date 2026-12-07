@@ -23,8 +23,16 @@ static const char *TAG = "ui";
 #define UI_FLUSH_IDLE_MS 400
 #define UI_TRANSFER_IDLE_MS (5 * 60 * 1000) /* 5 min no key / SoftAP / HTTP */
 
-/* Reading page turns: partial_fast body; OTP full every N turns clears ghosting. */
-#define UI_GHOST_CLEAR_EVERY 12
+/*
+ * Reading page turns: full-screen fast (P12/N24 DU).
+ * Windowed partial_fast left fine gray horizontal residue on BWRY A1;
+ * same short LUT as full-frame DTM is cleaner for whole-page body.
+ *
+ * Periodic OTP ghost clear: set UI_GHOST_CLEAR_EVERY to N>0 to run OTP
+ * full every N fast turns (~8–15 s). 0 = off (fast turns only) — paused
+ * after eye PASS on TRES 768×552; re-enable if DU ghosting returns.
+ */
+#define UI_GHOST_CLEAR_EVERY 0
 
 /* Transfer screen layout (portrait 552×768, mock). */
 #define XFER_BADGE_PAD_X 10
@@ -664,12 +672,25 @@ static void render_bookshelf(ui_state_t *ui)
     font_draw_text(g, (GFX_W - fw) / 2, GFX_H - UI_FOOTER_H + 12, foot, &foot_st, 0);
 }
 
+/*
+ * Reading pages must be white paper + black ink.
+ * Keep 2bpp codes as-is: white=EPD_COLOR_WHITE(0x01), black=EPD_COLOR_BLACK(0x00).
+ * Do not swap codes in packing to "fix" polarity.
+ */
+static void reading_style_bw(font_style_t *st, int scale)
+{
+    font_style_default(st);
+    st->fg = EPD_COLOR_BLACK;
+    st->bg = EPD_COLOR_WHITE;
+    st->opaque = true; /* paint white cell then black ink */
+    st->scale = scale < 1 ? 1 : scale;
+}
+
 static void render_reading_body(ui_state_t *ui)
 {
     gfx_t *g = &ui->gfx;
     font_style_t body;
-    font_style_default(&body);
-    body.scale = ui->font_scale;
+    reading_style_bw(&body, ui->font_scale);
 
     if (!ui->text || ui->page_count == 0) {
         font_draw_text(g, READ_MARGIN_X, READ_TOP, "(空)", &body, 0);
@@ -732,8 +753,7 @@ static void render_reading_footer(ui_state_t *ui)
     gfx_draw_hline(g, UI_MARGIN_X, GFX_H - UI_FOOTER_H + 1, GFX_W - 2 * UI_MARGIN_X,
                    EPD_COLOR_BLACK);
     font_style_t foot;
-    font_style_default(&foot);
-    foot.scale = 1;
+    reading_style_bw(&foot, 1);
     font_draw_text(g, UI_MARGIN_X, GFX_H - UI_FOOTER_H + 12,
                    ui->reading_title[0] ? ui->reading_title : ui->reading_id, &foot, GFX_W / 2);
     char pg[24];
@@ -744,6 +764,7 @@ static void render_reading_footer(ui_state_t *ui)
 
 static void render_reading(ui_state_t *ui)
 {
+    /* Full white paper field before black glyphs (not dark / inverted). */
     gfx_clear(&ui->gfx, EPD_COLOR_WHITE);
     render_reading_body(ui);
     render_reading_footer(ui);
@@ -752,14 +773,15 @@ static void render_reading(ui_state_t *ui)
 static void draw_menu_row(gfx_t *g, int y, const char *left, const char *right, bool selected)
 {
     font_style_t st, rst;
-    font_style_default(&st);
-    st.scale = 2;
-    font_style_default(&rst);
-    rst.scale = 1;
+    reading_style_bw(&st, 2);
+    reading_style_bw(&rst, 1);
     if (selected) {
+        /* Selection only: inverted row (white glyphs on black). */
         gfx_fill_rect(g, 0, y, GFX_W, UI_ROW_H, EPD_COLOR_BLACK);
         st.fg = EPD_COLOR_WHITE;
+        st.bg = EPD_COLOR_BLACK;
         rst.fg = EPD_COLOR_WHITE;
+        rst.bg = EPD_COLOR_BLACK;
     } else {
         gfx_draw_hline(g, UI_MARGIN_X, y + UI_ROW_H - 1, GFX_W - 2 * UI_MARGIN_X, EPD_COLOR_BLACK);
     }
@@ -784,8 +806,7 @@ static void render_read_menu(ui_state_t *ui)
     gfx_draw_hline(g, UI_MARGIN_X, panel_top + 2, GFX_W - 2 * UI_MARGIN_X, EPD_COLOR_BLACK);
 
     font_style_t hdr;
-    font_style_default(&hdr);
-    hdr.scale = 1;
+    reading_style_bw(&hdr, 1);
     font_draw_text(g, UI_MARGIN_X, panel_top + 8, "阅读菜单", &hdr, 0);
 
     const char *labels[UI_MENU_ROWS] = {"目录", "书签", "跳转进度", "字号", "行距", "返回阅读"};
@@ -808,10 +829,8 @@ static void render_list_screen(ui_state_t *ui, const char *title, int total, int
     gfx_t *g = &ui->gfx;
     gfx_clear(g, EPD_COLOR_WHITE);
     font_style_t title_st, meta;
-    font_style_default(&title_st);
-    title_st.scale = 2;
-    font_style_default(&meta);
-    meta.scale = 1;
+    reading_style_bw(&title_st, 2);
+    reading_style_bw(&meta, 1);
     font_draw_text(g, UI_MARGIN_X, 20, title, &title_st, 0);
     char cnt[24];
     snprintf(cnt, sizeof(cnt), "%d", total);
@@ -844,8 +863,7 @@ static void render_list_screen(ui_state_t *ui, const char *title, int total, int
     char foot[24];
     snprintf(foot, sizeof(foot), "%d / %d", page + 1, pages);
     font_style_t foot_st;
-    font_style_default(&foot_st);
-    foot_st.scale = 1;
+    reading_style_bw(&foot_st, 1);
     int fw = font_text_width(foot, foot_st.scale);
     font_draw_text(g, (GFX_W - fw) / 2, GFX_H - UI_FOOTER_H + 12, foot, &foot_st, 0);
 }
@@ -897,10 +915,8 @@ static void render_jump(ui_state_t *ui)
     gfx_t *g = &ui->gfx;
     gfx_clear(g, EPD_COLOR_WHITE);
     font_style_t t, s;
-    font_style_default(&t);
-    t.scale = 2;
-    font_style_default(&s);
-    s.scale = 1;
+    reading_style_bw(&t, 2);
+    reading_style_bw(&s, 1);
     font_draw_text(g, UI_MARGIN_X, 40, "跳转进度", &t, 0);
     char buf[32];
     snprintf(buf, sizeof(buf), "%d%%", ui->jump_pct);
@@ -1130,6 +1146,11 @@ static esp_err_t flush_screen_mode(ui_state_t *ui, flush_mode_t mode)
     if (mode == FLUSH_OTP_FULL || ui->screen == UI_SCREEN_BLANK) {
         err = gfx_flush_full(&ui->gfx);
         ui->ghost_turns = 0;
+        /* OTP short-BUSY has failed before (open book / blank); still paint via fast. */
+        if (err != ESP_OK) {
+            ESP_LOGW(TAG, "OTP full failed → fast: %s", esp_err_to_name(err));
+            err = gfx_flush_fast(&ui->gfx);
+        }
     } else if (mode == FLUSH_PARTIAL_FAST) {
         if (ui->screen == UI_SCREEN_READ_MENU) {
             int panel_top = GFX_H - UI_FOOTER_H - UI_MENU_ROWS * UI_ROW_H;
@@ -1432,8 +1453,9 @@ static void reading_turn(ui_state_t *ui, int delta)
     ui->text_offset = ui->page_starts[ui->page_index];
     persist_progress(ui);
     ui->ghost_turns++;
-    flush_mode_t mode = FLUSH_PARTIAL_FAST;
-    if (ui->ghost_turns >= UI_GHOST_CLEAR_EVERY) {
+    /* Full-screen fast for page body; OTP when UI_GHOST_CLEAR_EVERY > 0. */
+    flush_mode_t mode = FLUSH_FAST;
+    if (UI_GHOST_CLEAR_EVERY > 0 && ui->ghost_turns >= UI_GHOST_CLEAR_EVERY) {
         mode = FLUSH_OTP_FULL;
         ESP_LOGI(TAG, "ghost clear OTP after %d turns", ui->ghost_turns);
     }
@@ -1450,7 +1472,7 @@ static void open_read_menu(ui_state_t *ui)
 static void return_to_reading(ui_state_t *ui)
 {
     ui->screen = UI_SCREEN_READING;
-    (void)flush_screen_mode(ui, FLUSH_PARTIAL_FAST);
+    (void)flush_screen_mode(ui, FLUSH_FAST);
 }
 
 static void jump_to_offset(ui_state_t *ui, uint32_t off)

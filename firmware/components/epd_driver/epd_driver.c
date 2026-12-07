@@ -9,7 +9,11 @@
  *   - InkSight_adapt_HUAWEI_eink     (EPD_PANEL_38_JD79665_BWRY)
  *
  * Colour codes: 0=black 1=white 2=yellow 3=red. BUSY is active-low.
- * A1 uses TRES 768×600 gates; visible glass is 768×552 sequential.
+ * Visible glass is 768×552. Default A1 path sets TRES = 768×552 and
+ * write/DRF windows to the same 0..551 so DTM bytes == TRES×W/4.
+ * MoInk-style TRES 768×600 + 552 DTM (or +48 white pad) left H-bands on
+ * OTP blank; pad@818add7 added bottom noise / V smear (eye FAIL photo).
+ * Cand 11 (TRES 768×552) already passed BUSY on this board.
  */
 #include "epd_driver.h"
 
@@ -33,6 +37,7 @@ static const char *TAG = "epd";
 /* Soft-wait / wall-time pad after early BUSY release is forbidden — real OTP
  * must hold BUSY ~15 s after factory waveform reload (otp-vs-fast ~15565 ms). */
 
+/* Physical COG max / MoInk border model — only experimental cands 3/6/9/12. */
 #define EPD_A1_GATES 600
 #define ROW_BYTES    (EPD_VISIBLE_W / 4)
 
@@ -40,7 +45,7 @@ static const char *TAG = "epd";
  * Software init candidates (flash one at a time). Hardware assumed OK.
  * 1 = FrameFilm/Natsuki CS framing (cmd CS frame, then data CS frame) + 2 us CS setup
  * 2 = datasheet R01H 6-byte PWR (07 00 00 00 00 00) instead of community 0x3F
- * 3 = TRES 800x600 (Natsuki/FrameFilm physical) instead of 768x600
+ * 3 = TRES 800x600 (Natsuki/FrameFilm physical) instead of 768x552
  * 4 = SPI 1 MHz + HALFDUPLEX|3WIRE device flags (FrameFilm)
  * 5 = FrameFilm RST timing (20 / ~10 / 20 ms)
  * 6 = combo of 1+3+4+5 (FrameFilm-like stack; still community R01 0x3F)
@@ -456,11 +461,11 @@ static void epd_probe_cs_dc_rst_swaps(void)
         {
             uint8_t tres[4] = {
                 (uint8_t)(EPD_VISIBLE_W >> 8), (uint8_t)(EPD_VISIBLE_W & 0xFF),
-                (uint8_t)(EPD_A1_GATES >> 8), (uint8_t)(EPD_A1_GATES & 0xFF),
+                (uint8_t)(EPD_VISIBLE_H >> 8), (uint8_t)(EPD_VISIBLE_H & 0xFF),
             };
             epd_cmd(0x61, tres, 4);
         }
-        epd_set_window(EPD_VISIBLE_W, 0, EPD_A1_GATES - 1);
+        epd_set_window(EPD_VISIBLE_W, 0, EPD_VISIBLE_H - 1);
         (void)epd_cmd_when_idle(0x04, NULL, 0);
         int saw = epd_busy_poll_low(1000);
         ESP_LOGW(TAG,
@@ -624,18 +629,18 @@ static esp_err_t panel_init_a1(bool fast_lut)
     uint8_t tres[4] = {0x03, 0x20, 0x02, 0x58}; /* 800 x 600 */
     int win_w = 800;
     int win_ye = 599;
-#elif EPD_INIT_CANDIDATE == 11
-    /* BLE EPD_3in98g: A1 unlock + TRES = visible glass 768x552. */
-    uint8_t tres[4] = {0x03, 0x00, 0x02, 0x28}; /* 768 x 552 */
-    int win_w = EPD_VISIBLE_W;
-    int win_ye = EPD_VISIBLE_H - 1;
 #else
+    /*
+     * Default (+ cand 11): TRES = visible glass 768×552.
+     * MoInk 768×600 kept H-stripes on blank; 600-gate white pad@818add7
+     * made bottom H-noise / V smear worse (blank-stripes-after-818add7.jpg).
+     */
     uint8_t tres[4] = {
         (uint8_t)(EPD_VISIBLE_W >> 8), (uint8_t)(EPD_VISIBLE_W & 0xFF),
-        (uint8_t)(EPD_A1_GATES >> 8), (uint8_t)(EPD_A1_GATES & 0xFF),
+        (uint8_t)(EPD_VISIBLE_H >> 8), (uint8_t)(EPD_VISIBLE_H & 0xFF),
     };
     int win_w = EPD_VISIBLE_W;
-    int win_ye = EPD_A1_GATES - 1;
+    int win_ye = EPD_VISIBLE_H - 1;
 #endif
     epd_cmd(0x61, tres, 4);
 
@@ -722,6 +727,7 @@ static esp_err_t write_frame_a1(const uint8_t *buf)
              gpio_get_level(s_cfg.busy), saw);
     ESP_RETURN_ON_ERROR(epd_wait_busy(BUSY_TIMEOUT_REFRESH_MS), TAG, "pwr");
 
+    /* Same gate range as default TRES 768×552 — no 600-gate pad. */
     epd_set_window(EPD_VISIBLE_W, 0, EPD_VISIBLE_H - 1);
     epd_cmd(0x10, NULL, 0);
 
@@ -952,11 +958,8 @@ esp_err_t epd_display_full(const uint8_t *frame)
         }
         ESP_LOGI(TAG, "frame written in %lld ms", (long long)(now_ms() - t0));
 
-        if (s_cfg.variant == EPD_VARIANT_A1) {
-            epd_set_window(EPD_VISIBLE_W, 0, EPD_A1_GATES - 1);
-        } else {
-            epd_set_window(EPD_VISIBLE_W, 0, EPD_VISIBLE_H - 1);
-        }
+        /* Match write_frame window / default TRES height (visible 552). */
+        epd_set_window(EPD_VISIBLE_W, 0, EPD_VISIBLE_H - 1);
 
         t0 = now_ms();
         err = epd_refresh();
@@ -1120,7 +1123,7 @@ esp_err_t epd_display_fast(const uint8_t *frame)
         }
         ESP_LOGI(TAG, "fast frame written in %lld ms", (long long)(now_ms() - t0));
 
-        epd_set_window(EPD_VISIBLE_W, 0, EPD_A1_GATES - 1);
+        epd_set_window(EPD_VISIBLE_W, 0, EPD_VISIBLE_H - 1);
 
         t0 = now_ms();
         err = epd_refresh();
