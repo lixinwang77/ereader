@@ -26,7 +26,7 @@ place('J10','Connector:USB_C_Receptacle_USB2.0_16P','USB-C 16P',g(20),g(26),
  {'A1':'GND','A4':'VBUS_IN','A5':'CC1','A6':'USB_DP','A7':'USB_DN','A8':'NC','B5':'CC2','B6':'USB_DP','B7':'USB_DN','B8':'NC','S1':'GND'},FP['USBC'])
 R('R10','5.1k',g(36),g(40),'CC1','GND'); R('R11','5.1k',g(42),g(40),'CC2','GND')
 place('F10','Device:Polyfuse','1.1A',g(48),g(40),{'1':'VBUS_IN','2':'VBUS'},FP['FUSE'])
-place('U13','Power_Protection:USBLC6-2SC6','USBLC6-2SC6',g(58),g(26),{'1':'USB_DN','6':'USB_DN','3':'USB_DP','4':'USB_DP','2':'GND','5':'VBUS'},FP['SOT236'])
+place('U13','Power_Protection:USBLC6-2SC6','USBLC6-2SC6',g(58),g(26),{'1':'USB_DN','6':'USB_DN','3':'USB_DP','4':'USB_DP','2':'GND','5':'+3V3'},FP['SOT236'])  # VBUS 脚接 +3V3：避免 D+ 上拉经内部二极管抬高 VBUS
 C('C20','10uF',g(70),g(40),'VBUS','GND',FP['C1206'])
 PF('#FLG01',g(76),g(36),'VBUS'); PF('#FLG02',g(82),g(36),'GND')
 
@@ -46,7 +46,7 @@ R('R14','1k',g(62),g(76),'VBUS','LED_G')
 text('C. 电池、负载分享、3.3V 稳压 RT9080',g(8),g(92))
 place('J11','Connector_Generic:Conn_01x02','电池 PH2.0',g(16),g(102),{'1':'VBAT','2':'GND'},FP['PH2'])
 place('Q10','Device:Q_PMOS_GSD','AO3401',g(46),g(104),{'1':'VBUS','3':'VBAT','2':'VSYS'},FP['SOT23'])
-R('R16','100k',g(38),g(114),'VBUS','GND')
+R('R16','10k',g(38),g(114),'VBUS','GND')
 place('D10','Device:D_Schottky','SS14',g(56),g(96),{'2':'VBUS','1':'VSYS'},FP['SMA'])
 place('U12','ereader:RT9080-33GJ5','RT9080-33GJ5',g(70),g(104),{'1':'VSYS','3':'VSYS','2':'GND','5':'+3V3'},'Package_TO_SOT_SMD:TSOT-23-5',extra={'LCSC':'C841192'})
 C('C22','10uF',g(60),g(114),'VSYS','GND',FP['C1206'])

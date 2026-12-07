@@ -47,13 +47,13 @@ R('C20', 'C10u_1206', 600, f2[1] - 30, 'VBUS', 'GND')
 W(f2, (600, f2[1]), pin('C20', 1))
 gnd(pin('C20', 2), n=0)
 pwr((450, f2[1]), 'VBUS', 'U', 15)
-P.comp('U13', 'USBLC6', 480, 1270, 0, nets={'1': 'USB_DN', '6': 'USB_DN', '3': 'USB_DP', '4': 'USB_DP', '2': 'GND', '5': 'VBUS'})
+P.comp('U13', 'USBLC6', 480, 1270, 0, nets={'1': 'USB_DN', '6': 'USB_DN', '3': 'USB_DP', '4': 'USB_DP', '2': 'GND', '5': '+3V3'})
 lab(pin('U13', 1), 'USB_DN', 'L', 50)
 lab(pin('U13', 3), 'USB_DP', 'L', 50)
 gnd(pin('U13', 2), 'L', 20)
 lab(pin('U13', 6), 'USB_DN', 'R', 20)
 lab(pin('U13', 4), 'USB_DP', 'R', 20)
-pwr(pin('U13', 5), 'VBUS', 'R', 30)
+pwr(pin('U13', 5), '+3V3', 'R', 30)
 
 # ============ B. 充电 TP4056 ============
 P.rect(660, 1180, 1200, 1580, 'B. 锂电池充电 TP4056（RPROG 2k ≈ 580mA）')
@@ -102,7 +102,7 @@ W((s1[0], j1[1]), (s1[0], qd[1]), qd)
 P.comp('D10', 'SS14', 1500, 1320, 180, nets={'2': 'VBUS', '1': 'VSYS'})
 da, dk = pin('D10', 2), pin('D10', 1)
 W(qg, (qg[0], da[1]), da)
-R('R16', 'R100k', qg[0], da[1] - 40, 'VBUS', 'GND')
+R('R16', 'R10k', qg[0], da[1] - 40, 'VBUS', 'GND')
 W((qg[0], da[1]), pin('R16', 1))
 gnd(pin('R16', 2), n=0)
 pwr((1460, da[1]), 'VBUS', 'U', 15)
@@ -408,7 +408,7 @@ notes = [
     '3. P1 暂用 2.54mm 24P 排针占位，正式版换成驱动板的 24P_golden_finger 封装（脚序不变）。',
     '4. GPIO：EPD 8–13，按键 4–7，SD 14–18/21，USB 19/20，电池 ADC 1，充电状态 2，USB 检测 38，SD 电源 39，屏电源 40。',
     '5. J12 第 9 脚 CD 卡检测接 GPIO41（SD_CD，1M 上拉到 +3V3）；U12 第 4 脚、D13 第 2 脚 NC。',
-    '6. GPIO2 经 D13（BAT54）读 TP4056 CHRG：用内部上拉，低 = 充电中，高 = 未充电/充满/无 USB。',
+    '6. GPIO2 经 D13（BAT54）读 TP4056 CHRG：用内部上拉，低 = 充电中，高 = 未充电/充满/无 USB；内部上拉只在 VBUS_DET 为高时打开，睡眠前关闭。',
 ]
 for i, t in enumerate(notes):
     P.text(1390, 590 - i * 28, t, 12 if i == 0 else 10)
