@@ -158,7 +158,10 @@ void app_main(void)
                 enter_deep_sleep(ui, true);
                 last_activity = now_ms();
             } else if (now_ms() - last_activity >= (int64_t)idle_sleep_ms) {
-                enter_deep_sleep(ui, false);
+                /* Idle: same as pressing POWER — show the lock-screen poster, then
+                 * the 息屏 branch above puts us to sleep (POWER wakes, back to the page). */
+                ESP_LOGI(TAG, "idle %u ms → 息屏", (unsigned)idle_sleep_ms);
+                (void)ui_enter_blank(ui);
                 last_activity = now_ms();
             }
         }
