@@ -77,6 +77,9 @@ esp_err_t epd_display_full(const uint8_t *frame);
  */
 void epd_set_full_pll(uint8_t pll);
 
+/** RST low time before an OTP refresh (reloads the factory waveform). */
+void epd_set_otp_reset_ms(uint32_t ms);
+
 /**
  * Windowed (partial) refresh via R83 PMODE — for page/UI region updates.
  *
