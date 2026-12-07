@@ -3,7 +3,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
+#include "esp_app_desc.h"
 #include "esp_check.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
@@ -508,6 +510,136 @@ static void load_chapters(ui_state_t *ui, FILE *f, const ebk_info_t *info)
              (unsigned)ui->chapter_count);
 }
 
+/* ---- Per-book TOC + page index cache ({id}.pages) --------------------------
+ * Opening a long book re-scans the text for chapters and re-wraps every page
+ * (~2.6 s for 红楼梦). Both depend only on the text, the layout settings and
+ * the firmware (font / wrap rules), so keep them next to the book and reuse. */
+#define PAGE_CACHE_MAGIC 0x31434750u /* "PGC1" */
+
+typedef struct {
+    uint32_t magic;
+    uint32_t text_len;
+    uint32_t fw_key;      /* firmware build: font / wrapping rules */
+    uint32_t layout_key;  /* font scale, spacing, lines, width */
+    uint32_t chapter_count;
+    uint32_t page_count;
+} page_cache_hdr_t;
+
+static uint32_t fnv1a(uint32_t h, const void *data, size_t len)
+{
+    const uint8_t *p = data;
+    for (size_t i = 0; i < len; i++) {
+        h = (h ^ p[i]) * 16777619u;
+    }
+    return h;
+}
+
+static uint32_t cache_fw_key(void)
+{
+    const esp_app_desc_t *d = esp_app_get_description();
+    return fnv1a(2166136261u, d->app_elf_sha256, sizeof(d->app_elf_sha256));
+}
+
+static int read_lines(const ui_state_t *ui);
+
+static uint32_t cache_layout_key(const ui_state_t *ui)
+{
+    int32_t v[5] = {ui->font_scale, ui->line_extra, read_lines(ui), GFX_W, READ_MARGIN_X};
+    return fnv1a(2166136261u, v, sizeof(v));
+}
+
+static bool cache_path(const char *id, char *buf, size_t len)
+{
+    char ebk[160];
+    if (storage_book_path(id, ebk, sizeof(ebk)) != ESP_OK) {
+        return false;
+    }
+    char *dot = strrchr(ebk, '.');
+    if (!dot) {
+        return false;
+    }
+    *dot = '\0';
+    return snprintf(buf, len, "%s.pages", ebk) < (int)len;
+}
+
+static void cache_save(const ui_state_t *ui)
+{
+    char path[176];
+    if (!ui->reading_id[0] || !ui->text || !cache_path(ui->reading_id, path, sizeof(path))) {
+        return;
+    }
+    page_cache_hdr_t h = {
+        .magic = PAGE_CACHE_MAGIC,
+        .text_len = (uint32_t)ui->text_len,
+        .fw_key = cache_fw_key(),
+        .layout_key = cache_layout_key(ui),
+        .chapter_count = (uint32_t)ui->chapter_count,
+        .page_count = (uint32_t)ui->page_count,
+    };
+    FILE *f = fopen(path, "wb");
+    if (!f) {
+        return;
+    }
+    bool ok = fwrite(&h, sizeof(h), 1, f) == 1;
+    if (ok && h.chapter_count) {
+        ok = fwrite(ui->chapters, sizeof(ui_chapter_t), h.chapter_count, f) == h.chapter_count;
+    }
+    if (ok && h.page_count) {
+        ok = fwrite(ui->page_starts, sizeof(uint32_t), h.page_count, f) == h.page_count;
+    }
+    fclose(f);
+    if (!ok) {
+        unlink(path);
+        ESP_LOGW(TAG, "page cache write failed");
+    }
+}
+
+static bool page_index_reserve(ui_state_t *ui, size_t need);
+static void free_page_index(ui_state_t *ui);
+
+/* Load what is still valid: TOC needs the same text + firmware; pages also the layout. */
+static void cache_load(ui_state_t *ui, const char *id, bool *toc_ok, bool *pages_ok)
+{
+    *toc_ok = false;
+    *pages_ok = false;
+    char path[176];
+    if (!cache_path(id, path, sizeof(path))) {
+        return;
+    }
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        return;
+    }
+    page_cache_hdr_t h;
+    if (fread(&h, sizeof(h), 1, f) != 1 || h.magic != PAGE_CACHE_MAGIC ||
+        h.text_len != ui->text_len || h.fw_key != cache_fw_key() ||
+        h.chapter_count > UI_CHAPTERS_MAX || h.page_count > ui->text_len + 1) {
+        fclose(f);
+        return;
+    }
+    if (alloc_chapters(ui, h.chapter_count) == ESP_OK &&
+        (h.chapter_count == 0 ||
+         fread(ui->chapters, sizeof(ui_chapter_t), h.chapter_count, f) == h.chapter_count)) {
+        ui->chapter_count = h.chapter_count;
+        *toc_ok = true;
+    } else {
+        free_chapters(ui);
+        fclose(f);
+        return;
+    }
+    if (h.layout_key == cache_layout_key(ui) && h.page_count > 0) {
+        free_page_index(ui);
+        if (page_index_reserve(ui, h.page_count) &&
+            fread(ui->page_starts, sizeof(uint32_t), h.page_count, f) == h.page_count) {
+            ui->page_count = h.page_count;
+            *pages_ok = true;
+        } else {
+            free_page_index(ui);
+        }
+    }
+    fclose(f);
+}
+
 static void free_page_index(ui_state_t *ui)
 {
     free(ui->page_starts);
@@ -684,6 +816,7 @@ static void rebuild_pages_keep_offset(ui_state_t *ui)
 {
     uint32_t off = (uint32_t)ui->text_offset;
     build_page_index(ui);
+    cache_save(ui);
     ui->page_index = page_index_for_offset(ui, off);
     if (ui->page_count) {
         ui->text_offset = ui->page_starts[ui->page_index];
@@ -1234,8 +1367,16 @@ static void render_current(ui_state_t *ui)
     }
 }
 
+/* Black/white wash passes for FLUSH_CLEAN_FAST. The colour lock-screen poster
+ * leaves yellow/red particles that one pass does not clear. */
+#define UI_CLEAN_PASSES_AFTER_POSTER 3
+static int s_clean_cycles = 1;
+
 static esp_err_t flush_screen_mode(ui_state_t *ui, flush_mode_t mode)
 {
+    if (s_clean_cycles > 1 && mode != FLUSH_OTP_FULL) {
+        mode = FLUSH_CLEAN_FAST; /* leaving the poster: wash whatever screen comes back */
+    }
     render_current(ui);
     esp_err_t err = ESP_OK;
     if (mode == FLUSH_OTP_FULL || ui->screen == UI_SCREEN_BLANK) {
@@ -1249,11 +1390,13 @@ static esp_err_t flush_screen_mode(ui_state_t *ui, flush_mode_t mode)
     } else if (mode == FLUSH_CLEAN_FAST) {
         /* The factory OTP full refresh takes ~17 s on this BWRY panel; two fast
          * solid frames drive every pixel to both rails and remove most ghosting. */
-        gfx_clear(&ui->gfx, EPD_COLOR_BLACK);
-        err = gfx_flush_fast(&ui->gfx);
-        if (err == ESP_OK) {
-            gfx_clear(&ui->gfx, EPD_COLOR_WHITE);
+        for (int i = 0; i < s_clean_cycles && err == ESP_OK; i++) {
+            gfx_clear(&ui->gfx, EPD_COLOR_BLACK);
             err = gfx_flush_fast(&ui->gfx);
+            if (err == ESP_OK) {
+                gfx_clear(&ui->gfx, EPD_COLOR_WHITE);
+                err = gfx_flush_fast(&ui->gfx);
+            }
         }
         render_current(ui);
         esp_err_t e2 = gfx_flush_fast(&ui->gfx);
@@ -1405,15 +1548,25 @@ static esp_err_t load_book(ui_state_t *ui, const storage_book_info_t *book, cons
     ui->text[info.text_len] = '\0';
     ui->text_len = info.text_len;
 
-    load_chapters(ui, f, &info);
+    bool toc_cached = false, pages_cached = false;
+    cache_load(ui, book->id, &toc_cached, &pages_cached);
+    if (!toc_cached) {
+        load_chapters(ui, f, &info);
+    }
     fclose(f);
+    ESP_LOGI(TAG, "page cache toc=%d pages=%d", toc_cached, pages_cached);
 
     size_t bmc = 0;
     if (storage_load_bookmarks(book->id, ui->bookmarks, STORAGE_BOOKMARKS_MAX, &bmc) == ESP_OK) {
         ui->bookmark_count = bmc;
     }
 
-    build_page_index(ui);
+    if (!pages_cached) {
+        build_page_index(ui);
+    }
+    if (!toc_cached || !pages_cached) {
+        cache_save(ui);
+    }
 
     uint32_t off = 0;
     uint32_t stored = 0;
@@ -1804,7 +1957,10 @@ static esp_err_t restore_from_blank(ui_state_t *ui)
     } else {
         ui->screen = UI_SCREEN_BOOKSHELF;
     }
-    return redraw_screen(ui);
+    s_clean_cycles = UI_CLEAN_PASSES_AFTER_POSTER;
+    esp_err_t err = redraw_screen(ui);
+    s_clean_cycles = 1;
+    return err;
 }
 
 esp_err_t ui_open_book_by_id(ui_state_t *ui, const char *book_id)
