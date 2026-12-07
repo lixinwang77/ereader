@@ -30,9 +30,10 @@ typedef struct {
     uint32_t used;                  /* LRU tick */
 } ext_font_t;
 
-/* Two sizes stay open at once (reading body + footer), least recently used
- * one is replaced. s_ext is the slot of the size selected last. */
-#define EXT_SLOTS 2
+/* Up to four sizes stay open at once (reading body, footer, list titles…);
+ * the least recently used one is replaced. s_ext is the slot of the size
+ * selected last. Each slot: ~40 KB index + up to 100 KB glyph cache, PSRAM. */
+#define EXT_SLOTS 4
 static ext_font_t s_slots[EXT_SLOTS];
 static ext_font_t *s_cur = &s_slots[0];
 static uint32_t s_tick;
