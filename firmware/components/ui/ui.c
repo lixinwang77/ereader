@@ -150,7 +150,8 @@ void ui_request_flush(ui_state_t *ui)
     ui->last_input_ms = now_ms();
 }
 
-static int read_line_h(const ui_state_t *ui)
+/* Line pitch before the page is spread to fill the body (see read_line_h). */
+static int read_line_base_h(const ui_state_t *ui)
 {
     int scale = ui->font_scale;
     if (scale >= FONT_EXT_MIN_PX) {
@@ -200,17 +201,33 @@ static bool is_hanging_punct(uint32_t cp)
 
 static int read_body_h(void)
 {
-    return GFX_H - READ_TOP - UI_FOOTER_H;
+    /* 12 px clear above the footer rule so the last line never touches it */
+    return GFX_H - READ_TOP - UI_FOOTER_H - 12;
 }
 
+/* The last line needs only its glyph cell, not the spacing below it. */
 static int read_lines(const ui_state_t *ui)
 {
-    int lh = read_line_h(ui);
-    if (lh <= 0) {
+    int lh = read_line_base_h(ui);
+    int cell = font_cell_px(ui->font_scale);
+    if (lh <= 0 || read_body_h() < cell) {
         return 1;
     }
-    int n = read_body_h() / lh;
-    return n > 0 ? n : 1;
+    return (read_body_h() - cell) / lh + 1;
+}
+
+/* Pitch used on the page: the base pitch plus the space left under the last
+ * line shared out between the lines, so the text fills the body evenly
+ * instead of leaving a gap above the footer. */
+static int read_line_h(const ui_state_t *ui)
+{
+    int lh = read_line_base_h(ui);
+    int n = read_lines(ui);
+    if (n <= 1) {
+        return lh;
+    }
+    int spare = read_body_h() - font_cell_px(ui->font_scale) - (n - 1) * lh;
+    return lh + (spare > 0 ? spare / (n - 1) : 0);
 }
 
 static const char *scale_label(int scale)
@@ -806,8 +823,8 @@ static int read_lines(const ui_state_t *ui);
 
 static uint32_t cache_layout_key(const ui_state_t *ui)
 {
-    /* Last entry: layout rules version (2 = reflow of hard-wrapped lines). */
-    int32_t v[6] = {ui->font_scale, ui->line_extra, read_lines(ui), GFX_W, READ_MARGIN_X, 2};
+    /* Last entry: layout rules version (2 = reflow of hard-wrapped lines, 3 = last line without bottom spacing). */
+    int32_t v[6] = {ui->font_scale, ui->line_extra, read_lines(ui), GFX_W, READ_MARGIN_X, 3};
     return fnv1a(2166136261u, v, sizeof(v));
 }
 
