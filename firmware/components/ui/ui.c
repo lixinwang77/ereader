@@ -1373,6 +1373,13 @@ static void render_current(ui_state_t *ui)
 static int s_clean_cycles = 1;
 static uint8_t s_wake_pll = 0x07; /* 0 = old fast-LUT wash on wake */
 static bool s_force_otp;          /* next flushes use the OTP refresh */
+static uint8_t s_poster_pll = 0x07; /* 120 Hz: same colours as dynamic in photos, 15 s → 6.4 s */
+
+void ui_set_poster_pll(int pll)
+{
+    s_poster_pll = (uint8_t)(pll < 0 ? 0 : pll);
+    ESP_LOGW(TAG, "poster refresh pll=0x%02X", s_poster_pll);
+}
 
 void ui_set_wake_pll(int pll)
 {
@@ -1730,7 +1737,10 @@ esp_err_t ui_enter_blank(ui_state_t *ui)
     ui->transfer_status_dirty = false;
     ui->transfer_books_dirty = false;
     ui->screen = UI_SCREEN_BLANK;
-    return flush_screen_mode(ui, FLUSH_OTP_FULL);
+    epd_set_full_pll(s_poster_pll);
+    esp_err_t err = flush_screen_mode(ui, FLUSH_OTP_FULL);
+    epd_set_full_pll(0);
+    return err;
 }
 
 static void bookshelf_move(ui_state_t *ui, int delta)

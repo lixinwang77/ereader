@@ -127,6 +127,8 @@ void ui_tick(ui_state_t *ui);
 
 /** Wake-from-poster refresh: OTP four-colour at this PLL, or 0 for the fast wash. */
 void ui_set_wake_pll(int pll);
+/** Lock-screen poster OTP refresh PLL (0 = dynamic, ~15 s). */
+void ui_set_poster_pll(int pll);
 
 esp_err_t ui_show_bookshelf(ui_state_t *ui);
 esp_err_t ui_enter_reading(ui_state_t *ui, const storage_book_info_t *book);

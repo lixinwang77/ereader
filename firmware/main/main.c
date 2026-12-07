@@ -104,6 +104,8 @@ static bool boot_resume(ui_state_t *ui)
  *   white / whitefull       blank white screen via fast / OTP refresh
  *   touch [COUNT SCANS]     show / set touch-ups for freshly whitened pixels
  *   wakepll HEX             OTP PLL for wake from poster (0 = fast wash)
+ *   rstms MS                RST low time before OTP refreshes
+ *   posterpll HEX           OTP PLL for the lock-screen poster (0 = dynamic)
  *   inv                     next fast refresh drives every pixel
  *   sleep 0|1               disable / enable the idle sleep
  */
@@ -184,6 +186,10 @@ static bool bench_poll(ui_state_t *ui)
             }
             epd_fast_get_touch(&a, &b);
             ESP_LOGW(TAG, "bench touch count=%d N%d", a, b);
+        } else if (sscanf(line, "rstms %d", &a) == 1) {
+            epd_set_otp_reset_ms((uint32_t)a);
+        } else if (sscanf(line, "posterpll %x", &a) == 1) {
+            ui_set_poster_pll(a);
         } else if (sscanf(line, "wakepll %x", &a) == 1) {
             ui_set_wake_pll(a);
         } else if (!strcmp(line, "inv")) {

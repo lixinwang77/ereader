@@ -45,8 +45,8 @@ menu "eReader EPD driver"
 
     config EPD_SPI_HZ
         int "SPI clock (Hz)"
-        default 4000000
+        default 16000000
         help
-            Conservative 4 MHz; full frame write is ~0.25 s.
+            16 MHz (Natsuki used ~15.6 MHz); fast frame write ~87 ms. 4 MHz also works.
 
 endmenu

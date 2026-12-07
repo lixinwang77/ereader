@@ -133,6 +133,7 @@ static const char *const k_lut_fast_name = "P12N24";
  *   00 → turn black, 01 → turn white, 10 → hold, 11 → touch-up white
  *   (a pixel whitened in one of the last few refreshes gets a short extra N).
  */
+static bool s_fast_skip_pon = true;
 static uint8_t s_full_pll = 0x08; /* PLL for the OTP four-colour refresh */
 
 void epd_set_full_pll(uint8_t pll)
@@ -244,58 +245,89 @@ void epd_fast_invalidate(void)
  * Turn a colour frame into action codes. Black/red targets count as black,
  * white/yellow as white. Returns the number of pixels that change.
  */
+/*
+ * Two pixels per lookup: index = t(2 bits) << 6 | p(2 bits) << 4 | age(4 bits)
+ * → code byte half (4 bits) << 4 | new age (4 bits). Pixel order inside a
+ * frame byte is MSB first; mask/age bit k is pixel k.
+ */
+static uint8_t s_enc_pair[256];
+static uint8_t s_enc_pair_chg[256];
+static uint8_t s_black_mask[256];
+static int s_enc_touch_n = -1;
+
+static void wave_encode_tables(uint8_t touch_n)
+{
+    for (int v = 0; v < 256; v++) {
+        uint8_t m = 0;
+        for (int k = 0; k < 4; k++) {
+            uint8_t c = (v >> (6 - 2 * k)) & 3;
+            if (c == EPD_COLOR_BLACK || c == EPD_COLOR_RED) {
+                m |= (uint8_t)(1u << k);
+            }
+        }
+        s_black_mask[v] = m;
+    }
+    for (int idx = 0; idx < 256; idx++) {
+        uint8_t t = (idx >> 6) & 3, pm = (idx >> 4) & 3, age = idx & 0x0F;
+        uint8_t codes = 0, nage = 0, chg = 0;
+        for (int k = 0; k < 2; k++) {
+            const bool tb = t & (1u << k), pb = pm & (1u << k);
+            uint8_t a2 = (age >> (2 * k)) & 3, code;
+            if (tb != pb) {
+                code = tb ? 0 : 1;
+                a2 = tb ? 0 : touch_n;
+                chg++;
+            } else if (!tb && a2) {
+                code = 3;
+                a2--;
+            } else {
+                code = 2;
+                a2 = 0;
+            }
+            codes |= (uint8_t)(code << (2 - 2 * k)); /* pixel k → bits 3:2 / 1:0 */
+            nage |= (uint8_t)(a2 << (2 * k));
+        }
+        s_enc_pair[idx] = (uint8_t)(codes << 4 | nage);
+        s_enc_pair_chg[idx] = chg;
+    }
+    s_enc_touch_n = touch_n;
+}
+
 static uint32_t wave_encode(const uint8_t *frame, uint8_t *out, bool diff)
 {
-    static uint8_t black_mask[256];   /* frame byte → 4-bit mask of black/red */
-    static bool ready;
-    if (!ready) {
-        for (int v = 0; v < 256; v++) {
-            uint8_t m = 0;
-            for (int k = 0; k < 4; k++) {
-                uint8_t c = (v >> (6 - 2 * k)) & 3;
-                if (c == EPD_COLOR_BLACK || c == EPD_COLOR_RED) {
-                    m |= (uint8_t)(1u << k);
-                }
-            }
-            black_mask[v] = m;
-        }
-        ready = true;
-    }
     const uint8_t touch_n = (uint8_t)(s_wave_touch_n > 3 ? 3 : s_wave_touch_n);
+    if (s_enc_touch_n != touch_n) {
+        wave_encode_tables(touch_n);
+    }
     uint32_t changed = 0;
+    if (!diff) {
+        for (size_t i = 0; i < EPD_FRAME_BYTES; i++) {
+            const uint8_t t = s_black_mask[frame[i]];
+            uint8_t o = 0;
+            for (int k = 0; k < 4; k++) {
+                o |= (uint8_t)(((t >> k) & 1 ? 0 : 1) << (6 - 2 * k));
+            }
+            out[i] = o;
+            s_hist[i] = t;
+            s_age[i] = 0;
+        }
+        return 0;
+    }
     for (size_t i = 0; i < EPD_FRAME_BYTES; i++) {
-        const uint8_t t = black_mask[frame[i]];
+        const uint8_t t = s_black_mask[frame[i]];
         const uint8_t pm = s_hist[i];
-        uint8_t age = s_age[i];
-        s_hist[i] = t;
-        if (diff && t == pm && age == 0) {
+        const uint8_t age = s_age[i];
+        if (t == pm && age == 0) {
             out[i] = 0xAA; /* four holds */
             continue;
         }
-        uint8_t o = 0, nage = 0;
-        for (int k = 0; k < 4; k++) {
-            const bool tb = t & (1u << k), pb = pm & (1u << k);
-            uint8_t a2 = (age >> (2 * k)) & 3;
-            uint8_t code;
-            if (!diff) {
-                code = tb ? 0 : 1;
-                a2 = 0;
-            } else if (tb != pb) {
-                code = tb ? 0 : 1;
-                a2 = tb ? 0 : touch_n;   /* freshly whitened: touch up later */
-                changed++;
-            } else if (!tb && a2) {
-                code = 3;                /* touch-up white */
-                a2--;
-            } else {
-                code = 2;                /* hold */
-                a2 = 0;
-            }
-            o |= (uint8_t)(code << (6 - 2 * k));
-            nage |= (uint8_t)(a2 << (2 * k));
-        }
-        out[i] = o;
-        s_age[i] = nage;
+        s_hist[i] = t;
+        const uint8_t lo = (uint8_t)((t & 3) << 6 | (pm & 3) << 4 | (age & 0x0F));
+        const uint8_t hi = (uint8_t)((t >> 2) << 6 | (pm >> 2) << 4 | (age >> 4));
+        const uint8_t el = s_enc_pair[lo], eh = s_enc_pair[hi];
+        out[i] = (uint8_t)((el & 0xF0) | (eh >> 4));
+        s_age[i] = (uint8_t)((el & 0x0F) | (eh & 0x0F) << 4);
+        changed += s_enc_pair_chg[lo] + s_enc_pair_chg[hi];
     }
     return changed;
 }
@@ -480,6 +512,14 @@ static void epd_reset(void)
  * Only reset + normal init + PON restores ~15 s. Use Natsuki RST pulse (20/2/20)
  * repeated with settle — stronger than a single cand10 20/40/50 pulse.
  */
+static uint32_t s_otp_rst_low_ms = 20; /* 2 s was overkill: 10 ms reloads OTP fine */
+
+void epd_set_otp_reset_ms(uint32_t ms)
+{
+    s_otp_rst_low_ms = ms ? ms : 1;
+    ESP_LOGW(TAG, "OTP reload RST low %u ms", (unsigned)s_otp_rst_low_ms);
+}
+
 static void epd_reset_factory_reload(void)
 {
     gpio_set_level(s_cfg.cs, 1);
@@ -488,7 +528,7 @@ static void epd_reset_factory_reload(void)
      * assert + Natsuki 20/2/20; settle before unlock so MTP→SRAM can complete.
      */
     gpio_set_level(s_cfg.rst, 0);
-    vTaskDelay(pdMS_TO_TICKS(2000));
+    vTaskDelay(pdMS_TO_TICKS(s_otp_rst_low_ms));
     gpio_set_level(s_cfg.rst, 1);
     vTaskDelay(pdMS_TO_TICKS(200));
     gpio_set_level(s_cfg.rst, 1);
@@ -758,7 +798,7 @@ static esp_err_t panel_init_a1(bool fast_lut)
     if (!fast_lut) {
         /* Release RST first — never wait_busy while COG is held in reset. */
         epd_reset_factory_reload();
-        ESP_LOGI(TAG, "OTP path: cold RST 2000 ms + Natsuki 20/2/20");
+        ESP_LOGI(TAG, "OTP path: cold RST %u ms + Natsuki 20/2/20", (unsigned)s_otp_rst_low_ms);
         ESP_RETURN_ON_ERROR(epd_wait_busy(BUSY_TIMEOUT_A1_MS), TAG, "reset busy");
         {
             uint8_t z = 0x00;
@@ -897,16 +937,18 @@ static void logical_window_to_panel(int x, int y, int w, int h,
     *ye = EPD_VISIBLE_H - 1 - y;
 }
 
-static esp_err_t write_frame_a1(const uint8_t *buf)
+static esp_err_t write_frame_a1_pon(const uint8_t *buf, bool pon)
 {
     static uint8_t row[ROW_BYTES];
     uint8_t z = 0x00;
 
-    ESP_LOGI(TAG, "A1 write_frame Power On 0x04; BUSY=%d", gpio_get_level(s_cfg.busy));
-    ESP_RETURN_ON_ERROR(epd_cmd_when_idle(0x04, &z, 0), TAG, "pon frame");
-    int saw = epd_busy_poll_low(200);
-    ESP_LOGI(TAG, "A1 write_frame after 0x04: BUSY=%d saw_active_low=%d",
-             gpio_get_level(s_cfg.busy), saw);
+    if (pon) {
+        ESP_LOGI(TAG, "A1 write_frame Power On 0x04; BUSY=%d", gpio_get_level(s_cfg.busy));
+        ESP_RETURN_ON_ERROR(epd_cmd_when_idle(0x04, &z, 0), TAG, "pon frame");
+        int saw = epd_busy_poll_low(200);
+        ESP_LOGI(TAG, "A1 write_frame after 0x04: BUSY=%d saw_active_low=%d",
+                 gpio_get_level(s_cfg.busy), saw);
+    }
     ESP_RETURN_ON_ERROR(epd_wait_busy(BUSY_TIMEOUT_REFRESH_MS), TAG, "pwr");
 
     /* Same gate range as default TRES 768×552 — no 600-gate pad. */
@@ -923,6 +965,11 @@ static esp_err_t write_frame_a1(const uint8_t *buf)
     }
     gpio_set_level(s_cfg.cs, 1);
     return err;
+}
+
+static esp_err_t write_frame_a1(const uint8_t *buf)
+{
+    return write_frame_a1_pon(buf, true);
 }
 
 static esp_err_t write_frame_a0(const uint8_t *buf)
@@ -1330,7 +1377,8 @@ esp_err_t epd_display_fast(const uint8_t *frame)
         ESP_LOGI(TAG, "R20 loaded in %lld ms", (long long)(now_ms() - t0));
 
         t0 = now_ms();
-        err = write_frame_a1(tx);
+        /* panel_init_a1() already powered on; skip the second PON + 200 ms poll. */
+        err = write_frame_a1_pon(tx, !s_fast_skip_pon);
         if (err != ESP_OK) {
             ESP_LOGE(TAG, "fast frame write: %s", esp_err_to_name(err));
             continue;
