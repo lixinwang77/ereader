@@ -1201,6 +1201,7 @@ typedef enum {
     FLUSH_FAST = 0,
     FLUSH_PARTIAL_FAST,
     FLUSH_OTP_FULL,
+    FLUSH_CLEAN_FAST, /* fast black → white → content: clears ghosting in ~1.5 s */
 } flush_mode_t;
 
 static void render_current(ui_state_t *ui)
@@ -1245,6 +1246,21 @@ static esp_err_t flush_screen_mode(ui_state_t *ui, flush_mode_t mode)
             ESP_LOGW(TAG, "OTP full failed → fast: %s", esp_err_to_name(err));
             err = gfx_flush_fast(&ui->gfx);
         }
+    } else if (mode == FLUSH_CLEAN_FAST) {
+        /* The factory OTP full refresh takes ~17 s on this BWRY panel; two fast
+         * solid frames drive every pixel to both rails and remove most ghosting. */
+        gfx_clear(&ui->gfx, EPD_COLOR_BLACK);
+        err = gfx_flush_fast(&ui->gfx);
+        if (err == ESP_OK) {
+            gfx_clear(&ui->gfx, EPD_COLOR_WHITE);
+            err = gfx_flush_fast(&ui->gfx);
+        }
+        render_current(ui);
+        esp_err_t e2 = gfx_flush_fast(&ui->gfx);
+        if (err == ESP_OK) {
+            err = e2;
+        }
+        ui->ghost_turns = 0;
     } else if (mode == FLUSH_PARTIAL_FAST) {
         if (ui->screen == UI_SCREEN_READ_MENU) {
             int panel_top = GFX_H - UI_FOOTER_H - UI_MENU_ROWS * UI_ROW_H;
@@ -1449,8 +1465,8 @@ esp_err_t ui_enter_reading(ui_state_t *ui, const storage_book_info_t *book)
         return err;
     }
     ui->screen = UI_SCREEN_READING;
-    /* First open: OTP full for clean page, then partial_fast for turns. */
-    return flush_screen_mode(ui, FLUSH_OTP_FULL);
+    /* Clean fast refresh: ~1.5 s instead of ~17 s for the OTP full refresh. */
+    return flush_screen_mode(ui, FLUSH_CLEAN_FAST);
 }
 
 static void on_transfer_committed(const char *book_id, const char *title, size_t bytes, void *user)
@@ -1639,7 +1655,7 @@ static void jump_to_offset(ui_state_t *ui, uint32_t off)
     persist_progress(ui);
     ui->screen = UI_SCREEN_READING;
     ui->ghost_turns = 0;
-    (void)flush_screen_mode(ui, FLUSH_OTP_FULL);
+    (void)flush_screen_mode(ui, FLUSH_CLEAN_FAST);
 }
 
 static void cycle_font_scale(ui_state_t *ui, int delta)
@@ -1765,7 +1781,7 @@ static esp_err_t redraw_screen(ui_state_t *ui)
     case UI_SCREEN_READING:
     case UI_SCREEN_READ_MENU:
         ui->ghost_turns = 0;
-        return flush_screen_mode(ui, FLUSH_OTP_FULL);
+        return flush_screen_mode(ui, FLUSH_CLEAN_FAST);
     case UI_SCREEN_TOC:
     case UI_SCREEN_BOOKMARKS:
     case UI_SCREEN_JUMP:
