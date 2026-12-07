@@ -31,9 +31,9 @@ C('C20','10uF',g(70),g(40),'VBUS','GND',FP['C1206'])
 PF('#FLG01',g(76),g(36),'VBUS'); PF('#FLG02',g(82),g(36),'GND')
 
 # ===== B. 充电 =====
-text('B. 锂电池充电 TP4056（RPROG 2k ≈ 580mA）',g(8),g(52))
+text('B. 锂电池充电 TP4056（RPROG 3k ≈ 400mA）',g(8),g(52))
 place('U11','ereader:TP4056','TP4056',g(24),g(66),{'4':'VBUS','8':'VBUS','1':'GND','2':'PROG','5':'VBAT','7':'CHG_STAT','6':'STDBY','3':'GND','9':'GND'},'Package_SO:SOIC-8-1EP_3.9x4.9mm_P1.27mm_EP2.29x3mm')
-R('R12','2k',g(40),g(80),'PROG','GND')
+R('R12','3k',g(40),g(80),'PROG','GND')
 C('C21','10uF',g(46),g(80),'VBAT','GND',FP['C1206'])
 place('D11','Device:LED','红 充电',g(54),g(62),{'1':'CHG_STAT','2':'LED_R'},FP['LED'])
 # GPIO2 经 BAT54 读 CHRG（内部上拉，低=充电中），避免 CHG_STAT 经红灯被拉到 VBUS 而过压
@@ -120,6 +120,6 @@ epd={'1':'NC','2':'GDR','3':'RESE','4':'EPD_P4','5':'EPD_P5','6':'NC','7':'NC','
      '15':'EPD_3V3','16':'EPD_3V3','17':'GND','18':'EPD_P18','19':'EPD_P19','20':'EPD_P20','21':'PREVGH','22':'EPD_P22','23':'PREVGL','24':'EPD_P24'}
 place('P1','Connector_Generic:Conn_01x24','24P 金手指 0.8mm',g(236),g(170),epd,FP['EPD'])
 for i,(ref,net) in enumerate([('C2','EPD_3V3'),('C13','EPD_3V3'),('C3','EPD_P4'),('C4','EPD_P5'),('C5','EPD_P18'),('C6','EPD_P19'),('C7','EPD_P20'),('C8','EPD_P22'),('C9','EPD_P24')]):
-    C(ref,'1uF 25V',g(252+i*5),g(180) if ref not in ('C2','C13') else g(160),net,'GND',LCSC='C116352')
+    C(ref,'1uF 50V',g(252+i*5),g(180) if ref not in ('C2','C13') else g(160),net,'GND',LCSC='C28323')
 write('ereader-main.kicad_sch','墨水屏阅读器主板')
 print('ok',len(refs))

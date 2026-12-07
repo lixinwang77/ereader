@@ -56,7 +56,7 @@ lab(pin('U13', 4), 'USB_DP', 'R', 20)
 pwr(pin('U13', 5), '+3V3', 'R', 30)
 
 # ============ B. 充电 TP4056 ============
-P.rect(660, 1180, 1200, 1580, 'B. 锂电池充电 TP4056（RPROG 2k ≈ 580mA）')
+P.rect(660, 1180, 1200, 1580, 'B. 锂电池充电 TP4056（RPROG 3k ≈ 400mA）')
 P.comp('U11', 'TP4056', 1000, 1400, 0, nets={'4': 'VBUS', '8': 'VBUS', '1': 'GND', '2': 'PROG', '5': 'VBAT',
                                              '7': 'CHG_STAT', '6': 'STDBY', '3': 'GND', '9': 'GND'})
 vcc, ce = pin('U11', 4), pin('U11', 8)
@@ -74,7 +74,7 @@ W(pin('R14', 2), pin('D12', 1))
 W(pin('R14', 1), (720, stb[1] - 30), (720, chg[1]), pin('R13', 1))
 pwr((720, chg[1]), 'VBUS', 'U', 40)
 prog, temp, ep, bat = pin('U11', 2), pin('U11', 1), pin('U11', 9), pin('U11', 5)
-R('R12', 'R2k', 1090, prog[1] - 30, 'PROG', 'GND')
+R('R12', 'R3k', 1090, prog[1] - 30, 'PROG', 'GND')
 W(prog, (1090, prog[1]), pin('R12', 1))
 gnd(pin('R12', 2), n=0)
 W(ep, (1120, ep[1]), (1120, temp[1]))
@@ -166,8 +166,8 @@ W(p3, (150, p3[1]))
 R('R21', 'R10k', 240, p3[1] + 40, '+3V3', 'EN')
 W(pin('R21', 2), (240, p3[1]))
 pwr(pin('R21', 1), '+3V3', 'U', 10)
-R('C28', 'C1u', 195, p3[1] - 30, 'EN', 'GND')
-W((195, p3[1]), pin('C28', 1))
+R('C28', 'C1u', 215, p3[1] - 30, 'EN', 'GND')
+W((215, p3[1]), pin('C28', 1))
 gnd(pin('C28', 2), n=0)
 P.comp('SW15', 'KEY34', 170, p3[1] - 50, 0, nets={'1': 'EN', '3': 'GND'}, value='RESET')
 W((150, p3[1]), (150, pin('SW15', 1)[1]), pin('SW15', 1))
@@ -375,7 +375,7 @@ cap_y = 230
 for i, (n, cref) in enumerate(bank):
     x = 1000 + i * 40
     net = epd[n.rstrip('b')]
-    R(cref, 'C1u_25V', x, cap_y, net, 'GND')
+    R(cref, 'C1u', x, cap_y, net, 'GND')
     gnd(pin(cref, 2), n=0)
     if n == '16b':
         W((x - 40, pin('P1', 16)[1]), (x, pin('P1', 16)[1]), pin(cref, 1))
