@@ -151,3 +151,73 @@ bool input_poll(input_event_t *out)
     }
     return false;
 }
+
+int input_key_gpio(input_key_t key)
+{
+    if (!s_ready || key < 0 || key >= INPUT_KEY_COUNT) {
+        return -1;
+    }
+    return s_keys[key].gpio;
+}
+
+uint64_t input_all_keys_gpio_mask(void)
+{
+    uint64_t mask = 0;
+    if (!s_ready) {
+        return 0;
+    }
+    for (int i = 0; i < INPUT_KEY_COUNT; i++) {
+        mask |= 1ULL << s_keys[i].gpio;
+    }
+    return mask;
+}
+
+bool input_active_low(void)
+{
+    return s_cfg.active_level == 0;
+}
+
+bool input_key_from_gpio_mask(uint64_t mask, input_key_t *out)
+{
+    if (!s_ready || !out || mask == 0) {
+        return false;
+    }
+    /* POWER first: if several keys are reported, privacy key wins. */
+    static const input_key_t order[INPUT_KEY_COUNT] = {
+        INPUT_KEY_POWER, INPUT_KEY_OK, INPUT_KEY_NEXT, INPUT_KEY_PREV,
+    };
+    for (int i = 0; i < INPUT_KEY_COUNT; i++) {
+        if (mask & (1ULL << s_keys[order[i]].gpio)) {
+            *out = order[i];
+            return true;
+        }
+    }
+    return false;
+}
+
+void input_inject_wake(input_key_t key)
+{
+    if (!s_ready || key < 0 || key >= INPUT_KEY_COUNT) {
+        return;
+    }
+    key_state_t *k = &s_keys[key];
+    k->down = true;
+    k->long_fired = false;
+    k->short_pending = true;
+    k->down_ms = 0; /* pressed before boot: count hold time from reset */
+    k->last_repeat_ms = 0;
+    ESP_LOGI(TAG, "wake key %d injected", (int)key);
+}
+
+bool input_any_down(void)
+{
+    if (!s_ready) {
+        return false;
+    }
+    for (int i = 0; i < INPUT_KEY_COUNT; i++) {
+        if (s_keys[i].down || raw_pressed(s_keys[i].gpio)) {
+            return true;
+        }
+    }
+    return false;
+}
