@@ -52,7 +52,7 @@ typedef struct {
     size_t page_index;
     int font_scale;  /* 1..3 */
     int line_extra;  /* 0..24 px */
-    int ghost_turns; /* partial_fast turns since last OTP full */
+    int ghost_turns; /* fast page turns since last OTP full */
 
     /* TOC (EBK or heuristic) */
     ui_chapter_t *chapters;
