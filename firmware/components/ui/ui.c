@@ -1371,10 +1371,20 @@ static void render_current(ui_state_t *ui)
  * leaves yellow/red particles that one pass does not clear. */
 #define UI_CLEAN_PASSES_AFTER_POSTER 3
 static int s_clean_cycles = 1;
+static uint8_t s_wake_pll = 0x07; /* 0 = old fast-LUT wash on wake */
+static bool s_force_otp;          /* next flushes use the OTP refresh */
+
+void ui_set_wake_pll(int pll)
+{
+    s_wake_pll = (uint8_t)(pll < 0 ? 0 : pll);
+    ESP_LOGW(TAG, "wake refresh: %s pll=0x%02X", s_wake_pll ? "OTP" : "wash", s_wake_pll);
+}
 
 static esp_err_t flush_screen_mode(ui_state_t *ui, flush_mode_t mode)
 {
-    if (s_clean_cycles > 1 && mode != FLUSH_OTP_FULL) {
+    if (s_force_otp) {
+        mode = FLUSH_OTP_FULL;
+    } else if (s_clean_cycles > 1 && mode != FLUSH_OTP_FULL) {
         mode = FLUSH_CLEAN_FAST; /* leaving the poster: wash whatever screen comes back */
     }
     render_current(ui);
@@ -1957,9 +1967,20 @@ static esp_err_t restore_from_blank(ui_state_t *ui)
     } else {
         ui->screen = UI_SCREEN_BOOKSHELF;
     }
-    s_clean_cycles = UI_CLEAN_PASSES_AFTER_POSTER;
-    esp_err_t err = redraw_screen(ui);
-    s_clean_cycles = 1;
+    esp_err_t err;
+    if (s_wake_pll) {
+        /* The poster's yellow/red particles only answer the factory four-colour
+         * waveform; run it at a faster clock instead of fast-LUT washes. */
+        epd_set_full_pll(s_wake_pll);
+        s_force_otp = true;
+        err = redraw_screen(ui);
+        s_force_otp = false;
+        epd_set_full_pll(0);
+    } else {
+        s_clean_cycles = UI_CLEAN_PASSES_AFTER_POSTER;
+        err = redraw_screen(ui);
+        s_clean_cycles = 1;
+    }
     return err;
 }
 
