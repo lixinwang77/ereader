@@ -57,7 +57,7 @@ esp_err_t storage_load_bookmarks(const char *id, uint32_t *offsets, size_t max, 
 esp_err_t storage_save_bookmarks(const char *id, const uint32_t *offsets, size_t count);
 
 typedef struct {
-    uint8_t font_scale;   /* 1..3 (glyph px × scale); default 2 */
+    uint8_t font_scale;   /* 1..3: 16 px glyph × scale; 8..64: native px font */
     uint8_t line_extra;   /* 0..24 px added to line height; default 0 */
 } storage_read_settings_t;
 

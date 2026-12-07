@@ -2,7 +2,181 @@
 
 #include "font_data.h"
 
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+
+#include "esp_heap_caps.h"
+#include "esp_log.h"
+#include "esp_timer.h"
+
+static const char *TAG = "font";
+
+/* ---- Native-size font files (see tools/gen_font_bin.py) ---- */
+
+#define EXT_CACHE_N 512
+#define EXT_MAX_PX 64
+
+typedef struct {
+    FILE *f;
+    int px;
+    int row_bytes;
+    int gbytes;
+    uint32_t count;
+    uint32_t *cps;
+    long data_off;
+    uint32_t cache_cp[EXT_CACHE_N]; /* 0 = empty slot */
+    uint8_t *cache_bits;            /* EXT_CACHE_N × gbytes */
+} ext_font_t;
+
+static ext_font_t s_ext;
+static uint64_t s_ext_fail_mask; /* bit px set: no file for that size */
+
+static void *big_alloc(size_t n)
+{
+    void *p = heap_caps_malloc(n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    return p ? p : malloc(n);
+}
+
+static void ext_close(void)
+{
+    if (s_ext.f) {
+        fclose(s_ext.f);
+    }
+    free(s_ext.cps);
+    free(s_ext.cache_bits);
+    memset(&s_ext, 0, sizeof(s_ext));
+}
+
+static FILE *ext_open_file(int px)
+{
+    static const char *const roots[] = {"/storage/fonts", "/sdcard/fonts"};
+    char path[48];
+    for (size_t i = 0; i < sizeof(roots) / sizeof(roots[0]); i++) {
+        snprintf(path, sizeof(path), "%s/f%d.bin", roots[i], px);
+        FILE *f = fopen(path, "rb");
+        if (f) {
+            return f;
+        }
+    }
+    return NULL;
+}
+
+/* Make px the loaded native font. Only one size is kept open at a time. */
+static bool ext_select(int px)
+{
+    if (px < FONT_EXT_MIN_PX || px > EXT_MAX_PX) {
+        return false;
+    }
+    if (s_ext.f && s_ext.px == px) {
+        return true;
+    }
+    if (s_ext_fail_mask & (1ULL << px)) {
+        return false;
+    }
+    int64_t t0 = esp_timer_get_time();
+    FILE *f = ext_open_file(px);
+    uint8_t hdr[16];
+    if (!f || fread(hdr, 1, sizeof(hdr), f) != sizeof(hdr) || memcmp(hdr, "EFN1", 4) != 0) {
+        if (f) {
+            fclose(f);
+        }
+        s_ext_fail_mask |= 1ULL << px;
+        ESP_LOGW(TAG, "no native font f%d.bin", px);
+        return false;
+    }
+    int fpx = hdr[4] | (hdr[5] << 8);
+    int row_bytes = hdr[6] | (hdr[7] << 8);
+    uint32_t count = hdr[8] | (hdr[9] << 8) | ((uint32_t)hdr[10] << 16) | ((uint32_t)hdr[11] << 24);
+    if (fpx != px || row_bytes != (px + 7) / 8 || count == 0 || count > 70000) {
+        fclose(f);
+        s_ext_fail_mask |= 1ULL << px;
+        ESP_LOGW(TAG, "bad header in f%d.bin", px);
+        return false;
+    }
+    ext_close();
+    s_ext.cps = big_alloc(count * sizeof(uint32_t));
+    s_ext.cache_bits = big_alloc((size_t)EXT_CACHE_N * row_bytes * px);
+    if (!s_ext.cps || !s_ext.cache_bits ||
+        fread(s_ext.cps, sizeof(uint32_t), count, f) != count) {
+        fclose(f);
+        ext_close();
+        s_ext_fail_mask |= 1ULL << px;
+        ESP_LOGE(TAG, "f%d.bin: load failed", px);
+        return false;
+    }
+    s_ext.f = f;
+    s_ext.px = px;
+    s_ext.row_bytes = row_bytes;
+    s_ext.gbytes = row_bytes * px;
+    s_ext.count = count;
+    s_ext.data_off = 16 + (long)count * 4;
+    ESP_LOGI(TAG, "native font %d px: %u glyphs, index %lld ms", px, (unsigned)count,
+             (long long)((esp_timer_get_time() - t0) / 1000));
+    return true;
+}
+
+/* Bitmap of cp in the selected native font, or NULL if it has no such glyph. */
+static const uint8_t *ext_glyph(uint32_t cp)
+{
+    unsigned slot = (cp * 2654435761u) >> 23; /* 9 bits → 0..511 */
+    uint8_t *bits = s_ext.cache_bits + (size_t)slot * s_ext.gbytes;
+    if (s_ext.cache_cp[slot] == cp && cp != 0) {
+        return bits;
+    }
+    int lo = 0;
+    int hi = (int)s_ext.count - 1;
+    int idx = -1;
+    while (lo <= hi) {
+        int mid = (lo + hi) / 2;
+        uint32_t mcp = s_ext.cps[mid];
+        if (mcp == cp) {
+            idx = mid;
+            break;
+        }
+        if (mcp < cp) {
+            lo = mid + 1;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    if (idx < 0) {
+        return NULL;
+    }
+    if (fseek(s_ext.f, s_ext.data_off + (long)idx * s_ext.gbytes, SEEK_SET) != 0 ||
+        fread(bits, 1, s_ext.gbytes, s_ext.f) != (size_t)s_ext.gbytes) {
+        s_ext.cache_cp[slot] = 0;
+        return NULL;
+    }
+    s_ext.cache_cp[slot] = cp;
+    return bits;
+}
+
+bool font_ext_available(int px)
+{
+    return ext_select(px);
+}
+
+/* Built-in scale used when a native size is requested but missing. */
+static int fallback_scale(int px)
+{
+    int s = (px + 8) / 16;
+    return s < 1 ? 1 : (s > 3 ? 3 : s);
+}
+
+int font_cell_px(int scale)
+{
+    if (scale >= FONT_EXT_MIN_PX) {
+        if (ext_select(scale)) {
+            return scale;
+        }
+        scale = fallback_scale(scale);
+    }
+    if (scale < 1) {
+        scale = 1;
+    }
+    return FONT_GLYPH_PX * scale;
+}
 
 static const font_glyph_t *find_glyph(uint32_t cp)
 {
@@ -64,19 +238,45 @@ void font_style_default(font_style_t *s)
 
 int font_glyph_advance(uint32_t cp, int scale)
 {
-    if (scale < 1) {
-        scale = 1;
-    }
+    int cell = font_cell_px(scale);
     if (cp < 0x80) {
         /* Latin roughly half-width of CJK cell */
-        return (FONT_GLYPH_PX * scale * 5) / 8;
+        return (cell * 5) / 8;
     }
-    return FONT_GLYPH_PX * scale;
+    return cell;
+}
+
+static void draw_ext_glyph(gfx_t *g, int x, int y, uint32_t cp, const font_style_t *st)
+{
+    int px = s_ext.px;
+    if (st->opaque) {
+        gfx_fill_rect(g, x, y, font_glyph_advance(cp, px), px, st->bg);
+    }
+    const uint8_t *bits = ext_glyph(cp);
+    if (!bits) {
+        gfx_draw_rect(g, x + 2, y + 2, px - 4, px - 4, st->fg);
+        return;
+    }
+    for (int row = 0; row < px; row++) {
+        const uint8_t *r = bits + row * s_ext.row_bytes;
+        for (int col = 0; col < px; col++) {
+            if (r[col >> 3] & (0x80 >> (col & 7))) {
+                gfx_set_pixel(g, x + col, y + row, st->fg);
+            }
+        }
+    }
 }
 
 static void draw_glyph(gfx_t *g, int x, int y, uint32_t cp, const font_style_t *st)
 {
     int scale = st->scale < 1 ? 1 : st->scale;
+    if (scale >= FONT_EXT_MIN_PX) {
+        if (ext_select(scale)) {
+            draw_ext_glyph(g, x, y, cp, st);
+            return;
+        }
+        scale = fallback_scale(scale);
+    }
     int cell = FONT_GLYPH_PX * scale;
     const font_glyph_t *gl = find_glyph(cp);
     if (st->opaque) {
@@ -135,9 +335,6 @@ int font_text_width(const char *utf8, int scale)
 {
     if (!utf8) {
         return 0;
-    }
-    if (scale < 1) {
-        scale = 1;
     }
     int w = 0;
     const char *p = utf8;

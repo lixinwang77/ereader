@@ -1,5 +1,6 @@
 #pragma once
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -13,8 +14,20 @@ typedef struct {
     uint8_t fg;
     uint8_t bg;
     bool opaque; /* fill bg behind glyph */
-    int scale;   /* integer ≥1; 16px glyph × scale */
+    /* 1..3: built-in 16 px glyph × scale.
+     * ≥ FONT_EXT_MIN_PX: native font of that pixel size, read from
+     * /storage/fonts/f<px>.bin (or /sdcard/fonts); falls back to the
+     * built-in font at the nearest integer scale when the file is missing. */
+    int scale;
 } font_style_t;
+
+#define FONT_EXT_MIN_PX 8
+
+/** True if a native font file of this pixel size can be opened. */
+bool font_ext_available(int px);
+
+/** Height of the glyph cell in pixels for a style scale (see above). */
+int font_cell_px(int scale);
 
 void font_style_default(font_style_t *s);
 

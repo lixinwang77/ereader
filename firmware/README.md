@@ -97,7 +97,7 @@ Full-frame DTM (OTP + fast): TRES / write / DRF = visible **768×552** (no 600-g
 
 Tradeoff: page turns stay ~1 s (fast LUT). Periodic OTP-after-N (`UI_GHOST_CLEAR_EVERY`) is **off** (`0`) for now — set N>0 in `ui.c` to restore.
 
-Progress: `{id}.progress` byte offset. Bookmarks: `{id}.bm` (≤16). Typography: `read_settings.bin` (font scale 1–3, line extra 0/8/16/24). Prefer SD; LittleFS fallback OK.
+Progress: `{id}.progress` byte offset. Bookmarks: `{id}.bm` (≤16). Typography: `read_settings.bin` (font scale 1–3 or native px 32/36/40, line extra 0/8/16/24). Prefer SD; LittleFS fallback OK.
 
 TOC: EBK chapter table when `chapter_cnt ≥ 2`; else heuristic lines matching `第…回/章/节/卷`.
 
@@ -126,7 +126,7 @@ No sleep while in 传书 (SoftAP), while a coalesced redraw is pending, or while
 Page turns keep the offset in RAM/RTC and write `{id}.progress` once before sleep / on leaving the book (docs §5 + risk table: merge writes).
 Disable with `menuconfig → eReader power → Enter deep sleep when idle` for serial debugging.
 
-字号 labels: 小/中/大 (scale 1/2/3). 行距: 紧/标准/宽/更宽.
+字号 labels: 小 32 / 中 36 / 大 40 (native fonts in `/storage/fonts`, see docs/字体.md); without font files 小/中/大 = built-in 16 px × 1/2/3. 行距: 紧/标准/宽/更宽.
 
 ```bash
 cd firmware && idf.py -p /dev/ttyACM0 flash monitor
