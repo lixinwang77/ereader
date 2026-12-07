@@ -531,7 +531,8 @@ esp_err_t storage_load_read_settings(storage_read_settings_t *out)
     if (!ok) {
         return ESP_FAIL;
     }
-    if (s.font_scale < 1 || s.font_scale > 3) {
+    /* 1..3: built-in 16 px font × scale; 8..64: native px font file. */
+    if (s.font_scale < 1 || (s.font_scale > 3 && s.font_scale < 8) || s.font_scale > 64) {
         s.font_scale = 2;
     }
     if (s.line_extra > 24) {
@@ -547,7 +548,8 @@ esp_err_t storage_save_read_settings(const storage_read_settings_t *in)
         return ESP_ERR_INVALID_ARG;
     }
     storage_read_settings_t s = *in;
-    if (s.font_scale < 1 || s.font_scale > 3) {
+    /* 1..3: built-in 16 px font × scale; 8..64: native px font file. */
+    if (s.font_scale < 1 || (s.font_scale > 3 && s.font_scale < 8) || s.font_scale > 64) {
         s.font_scale = 2;
     }
     if (s.line_extra > 24) {

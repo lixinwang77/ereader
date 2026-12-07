@@ -153,6 +153,11 @@ void ui_request_flush(ui_state_t *ui)
 static int read_line_h(const ui_state_t *ui)
 {
     int scale = ui->font_scale;
+    if (scale >= FONT_EXT_MIN_PX) {
+        /* Native font: line pitch 1.5 × glyph (36 px → 54 px) + line_extra */
+        int cell = font_cell_px(scale);
+        return cell + cell / 2 + ui->line_extra;
+    }
     if (scale < 1) {
         scale = 1;
     }
@@ -161,6 +166,36 @@ static int read_line_h(const ui_state_t *ui)
     }
     /* 16px glyph × scale + base pad (~22 at scale 2 → 54px line) + line_extra */
     return (int)FONT_GLYPH_PX * scale + 22 + ui->line_extra;
+}
+
+/* Native reading sizes, smallest first; only those with a font file are offered. */
+static const int k_native_px[] = {32, 36, 40};
+#define NATIVE_PX_DEFAULT 36
+
+/* Closing punctuation may hang past the right margin instead of starting a
+ * line (its ink sits in the left half of the cell). */
+static bool is_hanging_punct(uint32_t cp)
+{
+    switch (cp) {
+    case 0x3001: /* 、 */
+    case 0x3002: /* 。 */
+    case 0xFF0C: /* ， */
+    case 0xFF0E: /* ． */
+    case 0xFF1A: /* ： */
+    case 0xFF1B: /* ； */
+    case 0xFF01: /* ！ */
+    case 0xFF1F: /* ？ */
+    case 0x300D: /* 」 */
+    case 0x300F: /* 』 */
+    case 0x300B: /* 》 */
+    case 0x3009: /* 〉 */
+    case 0xFF09: /* ） */
+    case 0x201D: /* ” */
+    case 0x2019: /* ’ */
+        return true;
+    default:
+        return false;
+    }
 }
 
 static int read_body_h(void)
@@ -180,6 +215,12 @@ static int read_lines(const ui_state_t *ui)
 
 static const char *scale_label(int scale)
 {
+    if (scale >= FONT_EXT_MIN_PX) {
+        static char buf[16];
+        const char *name = scale <= 32 ? "小" : (scale <= 36 ? "中" : "大");
+        snprintf(buf, sizeof(buf), "%s %d", name, scale);
+        return buf;
+    }
     if (scale <= 1) {
         return "小";
     }
@@ -710,7 +751,8 @@ static void build_page_index(ui_state_t *ui)
                     continue;
                 }
                 int adv = font_glyph_advance(cp, scale);
-                if (!first && x + adv > max_w) {
+                if (!first && x + adv > max_w &&
+                    !(x <= max_w && is_hanging_punct(cp))) {
                     break;
                 }
                 x += adv;
@@ -950,7 +992,8 @@ static void render_reading_body(ui_state_t *ui)
                 continue;
             }
             int adv = font_glyph_advance(cp, body.scale);
-            if (x > READ_MARGIN_X && x + adv > READ_MARGIN_X + max_w) {
+            if (x > READ_MARGIN_X && x + adv > READ_MARGIN_X + max_w &&
+                !(x <= READ_MARGIN_X + max_w && is_hanging_punct(cp))) {
                 break;
             }
             char tmp[5] = {0};
@@ -1448,29 +1491,11 @@ static esp_err_t flush_screen_mode(ui_state_t *ui, flush_mode_t mode)
         }
         ui->ghost_turns = 0;
     } else if (mode == FLUSH_PARTIAL_FAST) {
-        if (ui->screen == UI_SCREEN_READ_MENU) {
-            int panel_top = GFX_H - UI_FOOTER_H - UI_MENU_ROWS * UI_ROW_H;
-            if (panel_top < READ_TOP) {
-                panel_top = READ_TOP;
-            }
-            /* Align height so panel_w (=h) is multiple of 4 after rotation. */
-            int h = GFX_H - panel_top;
-            h = (h + 3) & ~3;
-            if (panel_top + h > GFX_H) {
-                panel_top = GFX_H - h;
-                if (panel_top < 0) {
-                    panel_top = 0;
-                    h = GFX_H & ~3;
-                }
-            }
-            err = gfx_flush_region_fast(&ui->gfx, 0, panel_top, GFX_W, h);
-        } else {
-            err = gfx_flush_region_fast(&ui->gfx, 0, 0, GFX_W, GFX_H);
-        }
-        if (err != ESP_OK) {
-            ESP_LOGW(TAG, "partial_fast fallback → fast: %s", esp_err_to_name(err));
-            err = gfx_flush_fast(&ui->gfx);
-        }
+        /* Menu updates used a windowed refresh with the legacy P12/N24 LUT;
+         * that left the menu's text and a yellow/grey band behind after
+         * closing it. The differential fast LUT only drives changed pixels
+         * anyway, so a full-frame fast flush costs about the same. */
+        err = gfx_flush_fast(&ui->gfx);
     } else {
         err = gfx_flush_fast(&ui->gfx);
     }
@@ -1503,6 +1528,14 @@ esp_err_t ui_init(ui_state_t *ui)
     if (storage_load_read_settings(&s) == ESP_OK) {
         ui->font_scale = s.font_scale;
         ui->line_extra = s.line_extra;
+    }
+    /* Native fonts replace the scaled 16 px font for the reading body:
+     * map old ×1/×2/×3 settings onto 32/36/40 px when the files exist. */
+    if (ui->font_scale < FONT_EXT_MIN_PX) {
+        int px = ui->font_scale <= 1 ? 32 : (ui->font_scale == 2 ? NATIVE_PX_DEFAULT : 40);
+        if (font_ext_available(px)) {
+            ui->font_scale = px;
+        }
     }
     return ESP_OK;
 }
@@ -1862,13 +1895,26 @@ static void jump_to_offset(ui_state_t *ui, uint32_t off)
 
 static void cycle_font_scale(ui_state_t *ui, int delta)
 {
-    int s = ui->font_scale + delta;
-    if (s > 3) {
-        s = 1;
+    int opts[4];
+    int n = 0;
+    for (size_t i = 0; i < sizeof(k_native_px) / sizeof(k_native_px[0]); i++) {
+        if (font_ext_available(k_native_px[i])) {
+            opts[n++] = k_native_px[i];
+        }
     }
-    if (s < 1) {
-        s = 3;
+    if (n == 0) { /* no font files: built-in 16 px × 1..3 */
+        opts[n++] = 1;
+        opts[n++] = 2;
+        opts[n++] = 3;
     }
+    int cur = -1;
+    for (int i = 0; i < n; i++) {
+        if (opts[i] == ui->font_scale) {
+            cur = i;
+        }
+    }
+    int next = cur < 0 ? (delta > 0 ? 0 : n - 1) : (cur + delta + n) % n;
+    int s = opts[next];
     if (s == ui->font_scale) {
         return;
     }
