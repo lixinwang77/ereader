@@ -1408,14 +1408,28 @@ static esp_err_t flush_screen_mode(ui_state_t *ui, flush_mode_t mode)
     }
     render_current(ui);
     esp_err_t err = ESP_OK;
-    if (mode == FLUSH_OTP_FULL || ui->screen == UI_SCREEN_BLANK) {
-        err = gfx_flush_full(&ui->gfx);
+    if (ui->screen == UI_SCREEN_BLANK) {
+        err = gfx_flush_full(&ui->gfx); /* the four-colour poster */
         ui->ghost_turns = 0;
-        /* OTP short-BUSY has failed before (open book / blank); still paint via fast. */
         if (err != ESP_OK) {
             ESP_LOGW(TAG, "OTP full failed → fast: %s", esp_err_to_name(err));
             err = gfx_flush_fast(&ui->gfx);
         }
+    } else if (mode == FLUSH_OTP_FULL) {
+        /*
+         * OTP clears everything (incl. a poster's yellow/red) but its black is
+         * too deep for the fast LUT to erase on the next page turn (pink text
+         * ghosts). So OTP only wipes to white; the content goes on with the
+         * fast LUT, whose black the differential page turns erase cleanly.
+         */
+        gfx_clear(&ui->gfx, EPD_COLOR_WHITE);
+        err = gfx_flush_full(&ui->gfx);
+        render_current(ui);
+        esp_err_t e2 = gfx_flush_fast(&ui->gfx);
+        if (err == ESP_OK) {
+            err = e2;
+        }
+        ui->ghost_turns = 0;
     } else if (mode == FLUSH_CLEAN_FAST) {
         /* The factory OTP full refresh takes ~17 s on this BWRY panel; two fast
          * solid frames drive every pixel to both rails and remove most ghosting. */
