@@ -12,12 +12,17 @@
 #include <stdio.h>
 
 #include "esp_log.h"
+#include "driver/uart.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "nvs_flash.h"
 
 #include "epd_driver.h"
+#include "gfx.h"
 #include "input.h"
 #include "power.h"
 #include "storage.h"
@@ -90,6 +95,107 @@ static bool boot_resume(ui_state_t *ui)
     return true;
 }
 
+/*
+ * Bench console on UART0 (same port as the log): one command per line.
+ *   n / p / ok / okl / pw   inject NEXT, PREV, OK, OK-long, POWER
+ *   nn COUNT                inject COUNT NEXT presses back to back
+ *   wave [V B W VSN1]       show / set the experimental fast waveform
+ *   full                    OTP four-colour redraw of the current screen
+ *   white / whitefull       blank white screen via fast / OTP refresh
+ *   touch [COUNT SCANS]     show / set touch-ups for freshly whitened pixels
+ *   inv                     next fast refresh drives every pixel
+ *   sleep 0|1               disable / enable the idle sleep
+ */
+static bool s_bench_nosleep;
+
+static void bench_key(ui_state_t *ui, input_key_t key, input_evt_type_t type)
+{
+    input_event_t ev = {.key = key, .type = type};
+    ESP_LOGI(TAG, "bench key=%d type=%d", (int)key, (int)type);
+    ui_handle_event(ui, &ev);
+}
+
+static bool bench_poll(ui_state_t *ui)
+{
+    static bool inited;
+    static char line[64];
+    static int len;
+    if (!inited) {
+        inited = true;
+        if (uart_driver_install(UART_NUM_0, 512, 0, 0, NULL, 0) != ESP_OK) {
+            ESP_LOGW(TAG, "bench console unavailable");
+        }
+    }
+    bool acted = false;
+    uint8_t ch;
+    while (uart_read_bytes(UART_NUM_0, &ch, 1, 0) == 1) {
+        if (ch != '\n' && ch != '\r') {
+            if (len < (int)sizeof(line) - 1) {
+                line[len++] = (char)ch;
+            }
+            continue;
+        }
+        if (len == 0) {
+            continue;
+        }
+        line[len] = 0;
+        len = 0;
+        acted = true;
+        int a = -1, b = -1, c = -1, d = -1;
+        if (!strcmp(line, "n")) {
+            bench_key(ui, INPUT_KEY_NEXT, INPUT_EVT_SHORT);
+        } else if (!strcmp(line, "p")) {
+            bench_key(ui, INPUT_KEY_PREV, INPUT_EVT_SHORT);
+        } else if (!strcmp(line, "ok")) {
+            bench_key(ui, INPUT_KEY_OK, INPUT_EVT_SHORT);
+        } else if (!strcmp(line, "okl")) {
+            bench_key(ui, INPUT_KEY_OK, INPUT_EVT_LONG);
+        } else if (!strcmp(line, "pw")) {
+            bench_key(ui, INPUT_KEY_POWER, INPUT_EVT_SHORT);
+        } else if (sscanf(line, "nn %d", &a) == 1) {
+            int64_t t0 = now_ms();
+            for (int i = 0; i < a; i++) {
+                bench_key(ui, INPUT_KEY_NEXT, INPUT_EVT_SHORT);
+            }
+            ESP_LOGI(TAG, "bench nn %d done in %lld ms", a, (long long)(now_ms() - t0));
+        } else if (!strncmp(line, "wave", 4)) {
+            sscanf(line + 4, "%d %d %d %x", &a, &b, &c, &d);
+            if (a >= 0 || b >= 0 || c >= 0 || d >= 0) {
+                epd_fast_set_wave(a, b, c, d);
+            }
+            epd_fast_get_wave(&a, &b, &c, &d);
+            ESP_LOGW(TAG, "bench wave v=%d P%d N%d VSN_1=0x%02X", a, b, c, d);
+        } else if (!strcmp(line, "full")) {
+            esp_err_t e = gfx_flush_full(&ui->gfx);
+            epd_fast_invalidate();
+            ESP_LOGW(TAG, "bench OTP full redraw: %s", esp_err_to_name(e));
+        } else if (!strcmp(line, "white") || !strcmp(line, "whitefull")) {
+            gfx_clear(&ui->gfx, EPD_COLOR_WHITE);
+            esp_err_t e = line[5] ? gfx_flush_full(&ui->gfx) : gfx_flush_fast(&ui->gfx);
+            if (line[5]) {
+                epd_fast_invalidate();
+            }
+            ESP_LOGW(TAG, "bench %s done: %s", line, esp_err_to_name(e));
+        } else if (!strncmp(line, "touch", 5)) {
+            sscanf(line + 5, "%d %d", &a, &b);
+            if (a >= 0 || b >= 0) {
+                epd_fast_set_touch(a, b);
+            }
+            epd_fast_get_touch(&a, &b);
+            ESP_LOGW(TAG, "bench touch count=%d N%d", a, b);
+        } else if (!strcmp(line, "inv")) {
+            epd_fast_invalidate();
+            ESP_LOGW(TAG, "bench history cleared");
+        } else if (sscanf(line, "sleep %d", &a) == 1) {
+            s_bench_nosleep = (a == 0);
+            ESP_LOGW(TAG, "bench idle sleep %s", s_bench_nosleep ? "off" : "on");
+        } else {
+            ESP_LOGW(TAG, "bench ? '%s'", line);
+        }
+    }
+    return acted;
+}
+
 void app_main(void)
 {
     power_init();
@@ -150,9 +256,12 @@ void app_main(void)
             /* Refreshes block for a while; count idle from when they finish. */
             last_activity = now_ms();
         }
+        if (bench_poll(ui)) {
+            last_activity = now_ms();
+        }
         ui_tick(ui);
 
-        if (idle_sleep_ms > 0 && ui_can_sleep(ui) && !input_any_down()) {
+        if (idle_sleep_ms > 0 && !s_bench_nosleep && ui_can_sleep(ui) && !input_any_down()) {
             if (ui->screen == UI_SCREEN_BLANK) {
                 /* 息屏: poster is already on the panel; only POWER may wake. */
                 enter_deep_sleep(ui, true);
