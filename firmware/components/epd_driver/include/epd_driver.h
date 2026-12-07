@@ -102,6 +102,17 @@ esp_err_t epd_display_partial(int x, int y, int w, int h, const uint8_t *data);
 esp_err_t epd_display_fast(const uint8_t *frame);
 
 /**
+ * Experimental fast-waveform controls (A1). variant: 0 legacy P12/N24 all
+ * pixels; 1 differential, black Mode0 P / white Mode1 N; 2 differential with
+ * Mode0 white; 3 all pixels with the variant-1 waveform. Pass -1 to keep a
+ * field. Changing anything forces the next fast refresh to drive every pixel.
+ */
+void epd_fast_set_wave(int variant, int black_scans, int white_scans, int vsn1);
+void epd_fast_get_wave(int *variant, int *black_scans, int *white_scans, int *vsn1);
+/** Forget the previous frame: the next fast refresh drives every pixel. */
+void epd_fast_invalidate(void);
+
+/**
  * Windowed partial refresh with the same short custom R20 LUT as
  * epd_display_fast() — for page/UI region updates at paging-viable speed.
  *

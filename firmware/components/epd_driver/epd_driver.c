@@ -22,6 +22,7 @@
 #include "driver/gpio.h"
 #include "driver/spi_master.h"
 #include "esp_check.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_rom_sys.h"
 #include "esp_timer.h"
@@ -117,6 +118,142 @@ static const epd_lut_patch_t k_lut_fast[] = {
 };
 static const char *const k_lut_fast_name = "P12N24";
 #endif
+
+/*
+ * Experimental fast waveforms (runtime selectable, see epd_fast_set_wave()).
+ *   0  legacy P12/N24 table above, every pixel driven each refresh.
+ *   1  differential: only pixels whose black/white target changed are driven;
+ *      black = Mode0 P (phase A), white = Mode1 N (phase D, VSN_1 rail).
+ *   2  differential, white = Mode0 N (isolates the effect of diff alone).
+ *   3  every pixel driven, same A/D waveform as 1 (isolates Mode1 alone).
+ *   4  every pixel; white gets a P pre-pulse in A, then Mode1 N (clean).
+ *   5  as 4 with Mode0 N.
+ *   6  differential, turning-white pixels get the P pre-pulse then Mode1 N.
+ * Pixel codes sent to the panel in 1–3 (lanes H1..H4):
+ *   00 → turn black, 01 → turn white, 10 → hold white, 11 → hold black.
+ */
+static int s_wave_variant = 1;
+static int s_wave_black = 12;   /* phase A scans */
+static int s_wave_white = 24;   /* phase D scans */
+static uint8_t s_wave_vsn1 = 0x3A; /* 0x50 → yellow cells, 0x24 → pink residue */
+static uint8_t *s_hist;         /* per frame byte: 4-bit mask of black pixels */
+static bool s_hist_valid;
+
+static uint8_t lut_enc(uint8_t v)
+{
+    static const uint8_t wire_bit[8] = {4, 7, 6, 1, 0, 3, 2, 5};
+    uint8_t w = 0;
+    for (int i = 0; i < 8; i++) {
+        if (v & (1u << i)) {
+            w |= (uint8_t)(1u << wire_bit[i]);
+        }
+    }
+    return (uint8_t)(w ^ 0xFF);
+}
+
+static void lut_put_state(uint8_t *lut, int lane, uint8_t lv_a, uint8_t lv_d,
+                          uint8_t f_a, uint8_t f_d)
+{
+    const uint8_t lg[11] = {1, (uint8_t)(lv_a << 6), (uint8_t)(lv_d << 6),
+                            f_a, 0, 0, 1, f_d, 0, 0, (uint8_t)(f_d ? 1 : 0)};
+    uint8_t *dst = lut + 7 + 88 * lane;
+    for (int i = 0; i < 11; i++) {
+        dst[i] = lut_enc(lg[i]);
+    }
+}
+
+static void lut_build_wave(uint8_t *lut, int variant)
+{
+    const uint8_t fa = (uint8_t)s_wave_black;
+    const uint8_t fd = (uint8_t)s_wave_white;
+    memset(lut, 0xFF, 2048);
+    lut[6] = lut_enc(1);
+    lut_put_state(lut, 0, 0, 0, fa, fd);          /* H0 VCOM base */
+    lut_put_state(lut, 1, 1, 0, fa, fd);          /* 00 turn black: L01 then L00 */
+    /* 01 turn white: L00 (or L01 pre-pulse for 4/5) then L10 */
+    lut_put_state(lut, 2, variant >= 4 ? 1 : 0, 2, fa, fd); /* 4/5/6 pre-pulse */
+    lut_put_state(lut, 3, 0, 0, fa, fd);          /* 10 hold white */
+    lut_put_state(lut, 4, 0, 0, fa, fd);          /* 11 hold black */
+    const bool mode0_white = (variant == 2 || variant == 5);
+    lut_put_state(lut, 5, 0, mode0_white ? 0 : 1, fa, fd); /* H5 Mode0 → Mode0/1 */
+}
+
+void epd_fast_set_wave(int variant, int black_scans, int white_scans, int vsn1)
+{
+    if (variant >= 0 && variant <= 6) {
+        s_wave_variant = variant;
+    }
+    if (black_scans >= 0 && black_scans <= 120) {
+        s_wave_black = black_scans;
+    }
+    if (white_scans >= 0 && white_scans <= 120) {
+        s_wave_white = white_scans;
+    }
+    if (vsn1 >= 0 && vsn1 <= 0xFF) {
+        s_wave_vsn1 = (uint8_t)vsn1;
+    }
+    s_hist_valid = false;
+    ESP_LOGW(TAG, "wave variant=%d black=P%d white=N%d VSN_1=0x%02X",
+             s_wave_variant, s_wave_black, s_wave_white, s_wave_vsn1);
+}
+
+void epd_fast_get_wave(int *variant, int *black_scans, int *white_scans, int *vsn1)
+{
+    if (variant) *variant = s_wave_variant;
+    if (black_scans) *black_scans = s_wave_black;
+    if (white_scans) *white_scans = s_wave_white;
+    if (vsn1) *vsn1 = s_wave_vsn1;
+}
+
+void epd_fast_invalidate(void)
+{
+    s_hist_valid = false;
+}
+
+/*
+ * Turn a colour frame into action codes. Black/red targets count as black,
+ * white/yellow as white. Returns the number of pixels that change.
+ */
+static uint32_t wave_encode(const uint8_t *frame, uint8_t *out, bool diff)
+{
+    static uint8_t black_mask[256];   /* frame byte → 4-bit mask of black/red */
+    static uint8_t code_of[2][256];   /* [diff][tmask<<4|pmask] → code byte */
+    static uint8_t nchg[256];         /* changed pixels for tmask^pmask */
+    static bool ready;
+    if (!ready) {
+        for (int v = 0; v < 256; v++) {
+            uint8_t m = 0;
+            for (int k = 0; k < 4; k++) {
+                uint8_t c = (v >> (6 - 2 * k)) & 3;
+                if (c == EPD_COLOR_BLACK || c == EPD_COLOR_RED) {
+                    m |= (uint8_t)(1u << k);
+                }
+            }
+            black_mask[v] = m;
+            nchg[v] = (uint8_t)__builtin_popcount(v & 0x0F);
+            for (int d = 0; d < 2; d++) {
+                uint8_t t = (uint8_t)(v >> 4), pm = (uint8_t)(v & 0x0F), o = 0;
+                for (int k = 0; k < 4; k++) {
+                    bool tb = t & (1u << k), pb = pm & (1u << k);
+                    uint8_t code = (!d || tb != pb) ? (tb ? 0 : 1) : (tb ? 3 : 2);
+                    o |= (uint8_t)(code << (6 - 2 * k));
+                }
+                code_of[d][v] = o;
+            }
+        }
+        ready = true;
+    }
+    const uint8_t *tab = code_of[diff ? 1 : 0];
+    uint32_t changed = 0;
+    for (size_t i = 0; i < EPD_FRAME_BYTES; i++) {
+        uint8_t t = black_mask[frame[i]];
+        uint8_t pm = s_hist[i];
+        out[i] = tab[(t << 4) | pm];
+        changed += nchg[t ^ pm];
+        s_hist[i] = t;
+    }
+    return changed;
+}
 
 static int64_t now_ms(void)
 {
@@ -600,7 +737,7 @@ static esp_err_t panel_init_a1(bool fast_lut)
 #else
     if (fast_lut) {
         /* Natsuki short-wave R01: Mode0/Mode1 rails for custom DU. */
-        uint8_t pwr[6] = {0x3F, 0x00, 0x14, 0x00, 0x50, 0x14};
+        uint8_t pwr[6] = {0x3F, 0x00, 0x14, 0x00, s_wave_vsn1, 0x14};
         epd_cmd(0x01, pwr, sizeof(pwr));
     } else {
         C1(0x01, 0x3F); /* community MoInk/FrameFilm/Natsuki OTP path */
@@ -937,6 +1074,7 @@ esp_err_t epd_display_full(const uint8_t *frame)
     for (int attempt = 0; attempt < 3; attempt++) {
         s_busy_saw_low = 0;
         s_fast_lut_active = false;
+        s_hist_valid = false;
         ESP_LOGI(TAG, "display attempt %d/3 BUSY=%d", attempt + 1,
                  gpio_get_level(s_cfg.busy));
 
@@ -1054,6 +1192,7 @@ esp_err_t epd_display_partial(int x, int y, int w, int h, const uint8_t *data)
                  attempt + 1, x, y, w, h, gpio_get_level(s_cfg.busy));
 
         s_fast_lut_active = false;
+        s_hist_valid = false;
         esp_err_t err = panel_init_a1(false);
         if (err != ESP_OK) {
             continue;
@@ -1093,14 +1232,37 @@ esp_err_t epd_display_fast(const uint8_t *frame)
         return ESP_ERR_NOT_SUPPORTED;
     }
 
-    const epd_lut_patch_t *patches = k_lut_fast;
-    const size_t npatches = sizeof(k_lut_fast) / sizeof(k_lut_fast[0]);
+    static uint8_t *codes;
+    static uint8_t *wave_lut;
+    const int variant = s_wave_variant;
+    const uint8_t *tx = frame;
+    if (variant != 0) {
+        if (!s_hist) {
+            s_hist = heap_caps_calloc(1, EPD_FRAME_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            codes = heap_caps_malloc(EPD_FRAME_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            wave_lut = heap_caps_malloc(2048, MALLOC_CAP_8BIT);
+            if (!s_hist || !codes || !wave_lut) {
+                return ESP_ERR_NO_MEM;
+            }
+            s_hist_valid = false;
+        }
+        const bool diff = (variant == 1 || variant == 2 || variant == 6) && s_hist_valid;
+        int64_t te = now_ms();
+        uint32_t changed = wave_encode(frame, codes, diff);
+        s_hist_valid = true;
+        lut_build_wave(wave_lut, variant);
+        ESP_LOGI(TAG, "wave v%d diff=%d changed=%lu px encode %lld ms",
+                 variant, (int)diff, (unsigned long)changed, (long long)(now_ms() - te));
+        tx = codes;
+    } else {
+        s_hist_valid = false;
+    }
 
     for (int attempt = 0; attempt < 3; attempt++) {
         s_busy_saw_low = 0;
         s_fast_lut_active = true;
         ESP_LOGI(TAG, "fast display attempt %d/3 lut=%s BUSY=%d",
-                 attempt + 1, k_lut_fast_name, gpio_get_level(s_cfg.busy));
+                 attempt + 1, variant ? "wave" : k_lut_fast_name, gpio_get_level(s_cfg.busy));
 
         esp_err_t err = panel_init_a1(true);
         if (err != ESP_OK) {
@@ -1108,7 +1270,11 @@ esp_err_t epd_display_fast(const uint8_t *frame)
         }
 
         int64_t t0 = now_ms();
-        err = epd_write_r20(patches, npatches);
+        if (variant != 0) {
+            err = epd_write_r20_raw(wave_lut, 2048);
+        } else {
+            err = epd_write_r20(k_lut_fast, sizeof(k_lut_fast) / sizeof(k_lut_fast[0]));
+        }
         if (err != ESP_OK) {
             ESP_LOGE(TAG, "R20: %s", esp_err_to_name(err));
             continue;
@@ -1116,7 +1282,7 @@ esp_err_t epd_display_fast(const uint8_t *frame)
         ESP_LOGI(TAG, "R20 loaded in %lld ms", (long long)(now_ms() - t0));
 
         t0 = now_ms();
-        err = write_frame_a1(frame);
+        err = write_frame_a1(tx);
         if (err != ESP_OK) {
             ESP_LOGE(TAG, "fast frame write: %s", esp_err_to_name(err));
             continue;
@@ -1137,6 +1303,7 @@ esp_err_t epd_display_fast(const uint8_t *frame)
     }
 
     s_fast_lut_active = false;
+    s_hist_valid = false;
     return ESP_ERR_TIMEOUT;
 }
 
@@ -1157,6 +1324,7 @@ esp_err_t epd_display_partial_fast(int x, int y, int w, int h, const uint8_t *da
 
     int xs, xe, ys, ye;
     logical_window_to_panel(x, y, w, h, &xs, &xe, &ys, &ye);
+    s_hist_valid = false; /* legacy LUT drives the window; history no longer matches */
 
     const epd_lut_patch_t *patches = k_lut_fast;
     const size_t npatches = sizeof(k_lut_fast) / sizeof(k_lut_fast[0]);
