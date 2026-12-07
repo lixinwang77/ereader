@@ -172,6 +172,7 @@ static int read_line_base_h(const ui_state_t *ui)
 /* Native reading sizes, smallest first; only those with a font file are offered. */
 static const int k_native_px[] = {32, 36, 40};
 #define NATIVE_PX_DEFAULT 36
+#define READ_FOOTER_PX 24 /* book title and page number under the text */
 
 /* Closing punctuation may hang past the right margin instead of starting a
  * line (its ink sits in the left half of the cell). */
@@ -1273,13 +1274,17 @@ static void render_reading_footer(ui_state_t *ui)
     gfx_draw_hline(g, UI_MARGIN_X, GFX_H - UI_FOOTER_H + 1, GFX_W - 2 * UI_MARGIN_X,
                    EPD_COLOR_BLACK);
     font_style_t foot;
-    reading_style_bw(&foot, 1);
-    font_draw_text(g, UI_MARGIN_X, GFX_H - UI_FOOTER_H + 12,
-                   ui->reading_title[0] ? ui->reading_title : ui->reading_id, &foot, GFX_W / 2);
+    /* Native 24 px when its font file is there, else the built-in 16 px. */
+    int fpx = font_ext_available(READ_FOOTER_PX) ? READ_FOOTER_PX : 1;
+    reading_style_bw(&foot, fpx);
+    int fy = GFX_H - UI_FOOTER_H + (UI_FOOTER_H - font_cell_px(fpx)) / 2 + 1;
+    font_draw_text(g, UI_MARGIN_X, fy,
+                   ui->reading_title[0] ? ui->reading_title : ui->reading_id, &foot,
+                   GFX_W * 3 / 5);
     char pg[24];
     snprintf(pg, sizeof(pg), "%u / %u", (unsigned)(ui->page_index + 1),
              (unsigned)(ui->page_count ? ui->page_count : 1));
-    font_draw_text_right(g, GFX_W - UI_MARGIN_X, GFX_H - UI_FOOTER_H + 12, pg, &foot);
+    font_draw_text_right(g, GFX_W - UI_MARGIN_X, fy, pg, &foot);
 }
 
 static void render_reading(ui_state_t *ui)

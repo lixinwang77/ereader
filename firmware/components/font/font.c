@@ -27,9 +27,16 @@ typedef struct {
     long data_off;
     uint32_t cache_cp[EXT_CACHE_N]; /* 0 = empty slot */
     uint8_t *cache_bits;            /* EXT_CACHE_N × gbytes */
+    uint32_t used;                  /* LRU tick */
 } ext_font_t;
 
-static ext_font_t s_ext;
+/* Two sizes stay open at once (reading body + footer), least recently used
+ * one is replaced. s_ext is the slot of the size selected last. */
+#define EXT_SLOTS 2
+static ext_font_t s_slots[EXT_SLOTS];
+static ext_font_t *s_cur = &s_slots[0];
+static uint32_t s_tick;
+#define s_ext (*s_cur)
 static uint64_t s_ext_fail_mask; /* bit px set: no file for that size */
 
 static void *big_alloc(size_t n)
@@ -68,8 +75,12 @@ static bool ext_select(int px)
     if (px < FONT_EXT_MIN_PX || px > EXT_MAX_PX) {
         return false;
     }
-    if (s_ext.f && s_ext.px == px) {
-        return true;
+    for (int i = 0; i < EXT_SLOTS; i++) {
+        if (s_slots[i].f && s_slots[i].px == px) {
+            s_cur = &s_slots[i];
+            s_cur->used = ++s_tick;
+            return true;
+        }
     }
     if (s_ext_fail_mask & (1ULL << px)) {
         return false;
@@ -94,7 +105,15 @@ static bool ext_select(int px)
         ESP_LOGW(TAG, "bad header in f%d.bin", px);
         return false;
     }
+    ext_font_t *victim = &s_slots[0];
+    for (int i = 1; i < EXT_SLOTS; i++) {
+        if (!s_slots[i].f || (victim->f && s_slots[i].used < victim->used)) {
+            victim = &s_slots[i];
+        }
+    }
+    s_cur = victim;
     ext_close();
+    s_ext.used = ++s_tick;
     s_ext.cps = big_alloc(count * sizeof(uint32_t));
     s_ext.cache_bits = big_alloc((size_t)EXT_CACHE_N * row_bytes * px);
     if (!s_ext.cps || !s_ext.cache_bits ||
@@ -159,7 +178,11 @@ bool font_ext_available(int px)
     if (px < FONT_EXT_MIN_PX || px > EXT_MAX_PX) {
         return false;
     }
-    if ((s_ext.f && s_ext.px == px) || (ok_mask & (1ULL << px))) {
+    bool open = false;
+    for (int i = 0; i < EXT_SLOTS; i++) {
+        open |= (s_slots[i].f && s_slots[i].px == px);
+    }
+    if (open || (ok_mask & (1ULL << px))) {
         return true;
     }
     if (s_ext_fail_mask & (1ULL << px)) {
