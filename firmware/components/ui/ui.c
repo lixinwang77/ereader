@@ -50,7 +50,6 @@ static const char *TAG = "ui";
 #define XFER_QR_GAP      20
 #define XFER_QR_MODULE   6
 #define XFER_DETAIL_TOP  380
-#define XFER_TIP_TOP     520
 #define XFER_FOOTER_TOP  (GFX_H - UI_FOOTER_H)
 
 #define READ_MARGIN_X 24
@@ -173,6 +172,19 @@ static int read_line_base_h(const ui_state_t *ui)
 static const int k_native_px[] = {32, 36, 40};
 #define NATIVE_PX_DEFAULT 36
 #define READ_FOOTER_PX 24 /* book title and page number under the text */
+
+/* Native font sizes for the bookshelf and transfer screens. */
+#define UI_PX_TITLE 40 /* screen titles: 书架, 传书 */
+#define UI_PX_ITEM  36 /* book titles in the list */
+#define UI_PX_META  32 /* progress, counts, Wi-Fi details */
+#define UI_PX_SMALL 24 /* footers, captions, tips */
+
+/* Style scale for a native size, or the built-in 16 px font × fallback when
+ * the font file is missing. */
+static int ui_font(int px, int fallback_scale)
+{
+    return font_ext_available(px) ? px : fallback_scale;
+}
 
 /* Closing punctuation may hang past the right margin instead of starting a
  * line (its ink sits in the left half of the cell). */
@@ -1120,18 +1132,21 @@ static void render_bookshelf(ui_state_t *ui)
 
     font_style_t title_st, meta_st, item_st, prog_st;
     font_style_default(&title_st);
-    title_st.scale = 2;
+    title_st.scale = ui_font(UI_PX_TITLE, 2);
     font_style_default(&meta_st);
-    meta_st.scale = 2; /* match 书架 / titles — scale 1 was too small on glass */
+    meta_st.scale = ui_font(UI_PX_META, 2);
     font_style_default(&item_st);
-    item_st.scale = 2;
+    item_st.scale = ui_font(UI_PX_ITEM, 2);
     font_style_default(&prog_st);
-    prog_st.scale = 2;
+    prog_st.scale = ui_font(UI_PX_META, 2);
 
-    font_draw_text(g, UI_MARGIN_X, 20, "书架", &title_st, 0);
+    int title_y = (UI_HEADER_H - font_cell_px(title_st.scale)) / 2;
+    font_draw_text(g, UI_MARGIN_X, title_y, "书架", &title_st, 0);
     char count_buf[32];
     snprintf(count_buf, sizeof(count_buf), "共 %u 本", (unsigned)ui->book_count);
-    font_draw_text_right(g, GFX_W - UI_MARGIN_X, 20, count_buf, &meta_st);
+    font_draw_text_right(g, GFX_W - UI_MARGIN_X,
+                         title_y + font_cell_px(title_st.scale) - font_cell_px(meta_st.scale),
+                         count_buf, &meta_st);
     gfx_draw_hline(g, UI_MARGIN_X, UI_HEADER_H - 2, GFX_W - 2 * UI_MARGIN_X, EPD_COLOR_BLACK);
     gfx_draw_hline(g, UI_MARGIN_X, UI_HEADER_H - 1, GFX_W - 2 * UI_MARGIN_X, EPD_COLOR_BLACK);
 
@@ -1155,25 +1170,24 @@ static void render_bookshelf(ui_state_t *ui)
                            EPD_COLOR_BLACK);
         }
 
-        int text_y = y + (UI_ROW_H - 32) / 2;
+        int text_y = y + (UI_ROW_H - font_cell_px(item_st.scale)) / 2;
+        int prog_y = y + (UI_ROW_H - font_cell_px(prog_st.scale)) / 2;
         if (row_index == 0) {
             /* Solid black (white when row inverted); never yellow — too faint. */
             uint8_t ic = selected ? EPD_COLOR_WHITE : EPD_COLOR_BLACK;
             draw_wifi_icon(g, UI_MARGIN_X, y + 16, ic);
-            item_st.scale = 2;
             font_draw_text(g, UI_MARGIN_X + 48, text_y, "传书", &item_st, GFX_W - UI_MARGIN_X);
         } else {
             const storage_book_info_t *b = &ui->books[row_index - 1];
             font_draw_text(g, UI_MARGIN_X, text_y, b->title[0] ? b->title : b->id, &item_st,
-                           GFX_W - UI_MARGIN_X - 100);
+                           GFX_W - UI_MARGIN_X - 110);
             char prog[16];
             if (b->progress_pct == 0) {
                 snprintf(prog, sizeof(prog), "未读");
             } else {
                 snprintf(prog, sizeof(prog), "%u%%", (unsigned)b->progress_pct);
             }
-            prog_st.scale = 2;
-            font_draw_text_right(g, GFX_W - UI_MARGIN_X, text_y, prog, &prog_st);
+            font_draw_text_right(g, GFX_W - UI_MARGIN_X, prog_y, prog, &prog_st);
         }
     }
 
@@ -1182,9 +1196,11 @@ static void render_bookshelf(ui_state_t *ui)
     snprintf(foot, sizeof(foot), "%d / %d", ui->page + 1, pages);
     font_style_t foot_st;
     font_style_default(&foot_st);
-    foot_st.scale = 1;
+    foot_st.scale = ui_font(UI_PX_SMALL, 1);
     int fw = font_text_width(foot, foot_st.scale);
-    font_draw_text(g, (GFX_W - fw) / 2, GFX_H - UI_FOOTER_H + 12, foot, &foot_st, 0);
+    font_draw_text(g, (GFX_W - fw) / 2,
+                   GFX_H - UI_FOOTER_H + (UI_FOOTER_H - font_cell_px(foot_st.scale)) / 2, foot,
+                   &foot_st, 0);
 }
 
 /*
@@ -1474,18 +1490,18 @@ static void draw_transfer_badge(ui_state_t *ui, int *out_x, int *out_y, int *out
     gfx_t *g = &ui->gfx;
     font_style_t badge_st;
     font_style_default(&badge_st);
-    badge_st.scale = 1;
+    badge_st.scale = ui_font(UI_PX_SMALL, 1);
     badge_st.fg = EPD_COLOR_BLACK;
     badge_st.bg = EPD_COLOR_YELLOW;
     badge_st.opaque = true;
 
     const char *label = transfer_status_label(ui);
     int tw = font_text_width(label, badge_st.scale);
-    int th = (int)FONT_GLYPH_PX * badge_st.scale;
+    int th = font_cell_px(badge_st.scale);
     int bw = tw + 2 * XFER_BADGE_PAD_X;
     int bh = th + 2 * XFER_BADGE_PAD_Y;
     int bx = GFX_W - UI_MARGIN_X - bw;
-    int by = 22;
+    int by = (UI_HEADER_H - bh) / 2;
 
     gfx_fill_rect(g, bx, by, bw, bh, EPD_COLOR_YELLOW);
     font_draw_text(g, bx + XFER_BADGE_PAD_X, by + XFER_BADGE_PAD_Y, label, &badge_st, 0);
@@ -1508,7 +1524,7 @@ static void draw_transfer_qr_pair(gfx_t *g, const transfer_ap_info_t *ap)
 {
     font_style_t cap;
     font_style_default(&cap);
-    cap.scale = 1;
+    cap.scale = ui_font(UI_PX_SMALL, 1);
 
     const int box = XFER_QR_BOX;
     const int gap = XFER_QR_GAP;
@@ -1544,23 +1560,28 @@ static void draw_transfer_qr_pair(gfx_t *g, const transfer_ap_info_t *ap)
     (void)wifi_side;
     (void)url_side;
 
+    /* Captions centred under each box; short enough for 24 px. */
     const int cap_y = top + box + 12;
-    font_draw_text(g, left, cap_y, "① 相机扫码连 Wi-Fi", &cap, left + box);
-    font_draw_text(g, right, cap_y, "② 扫码打开传书网页", &cap, right + box);
+    static const char *const caps[2] = {"① 扫码连 Wi-Fi", "② 扫码打开网页"};
+    const int xs[2] = {left, right};
+    for (int i = 0; i < 2; i++) {
+        int cw = font_text_width(caps[i], cap.scale);
+        font_draw_text(g, xs[i] + (box - cw) / 2, cap_y, caps[i], &cap, 0);
+    }
 }
 
 static void draw_transfer_details(gfx_t *g, const transfer_ap_info_t *ap)
 {
     font_style_t lab, val;
     font_style_default(&lab);
-    lab.scale = 1;
+    lab.scale = ui_font(UI_PX_META, 1);
     font_style_default(&val);
-    val.scale = 1;
+    val.scale = ui_font(UI_PX_META, 1);
 
     const int label_x = UI_MARGIN_X;
-    const int value_x = UI_MARGIN_X + 96;
+    const int value_x = UI_MARGIN_X + font_text_width("Wi-Fi", lab.scale) + 24;
     int y = XFER_DETAIL_TOP;
-    const int row = 36;
+    const int row = font_cell_px(lab.scale) + 14;
 
     font_draw_text(g, label_x, y, "Wi-Fi", &lab, 0);
     font_draw_text(g, value_x, y, ap->ssid, &val, 0);
@@ -1575,8 +1596,11 @@ static void draw_transfer_details(gfx_t *g, const transfer_ap_info_t *ap)
 
     font_style_t tip;
     font_style_default(&tip);
-    tip.scale = 1;
-    font_draw_text(g, UI_MARGIN_X, XFER_TIP_TOP, "手机提示 “此网络无法上网” 时，请选择保持连接。", &tip,
+    tip.scale = ui_font(UI_PX_SMALL, 1);
+    /* Two lines: one does not fit across the screen at 24 px. */
+    int ty = y + row + 24;
+    font_draw_text(g, UI_MARGIN_X, ty, "手机提示“此网络无法上网”时，", &tip, GFX_W - UI_MARGIN_X);
+    font_draw_text(g, UI_MARGIN_X, ty + font_cell_px(tip.scale) + 10, "请选择保持连接。", &tip,
                    GFX_W - UI_MARGIN_X);
 }
 
@@ -1587,8 +1611,9 @@ static void render_transfer(ui_state_t *ui)
 
     font_style_t title_st;
     font_style_default(&title_st);
-    title_st.scale = 2;
-    font_draw_text(g, UI_MARGIN_X, 24, "传书", &title_st, 0);
+    title_st.scale = ui_font(UI_PX_TITLE, 2);
+    font_draw_text(g, UI_MARGIN_X, (UI_HEADER_H - font_cell_px(title_st.scale)) / 2, "传书",
+                   &title_st, 0);
     draw_transfer_badge(ui, NULL, NULL, NULL, NULL);
 
     gfx_draw_hline(g, UI_MARGIN_X, UI_HEADER_H - 2, GFX_W - 2 * UI_MARGIN_X, EPD_COLOR_BLACK);
@@ -1608,9 +1633,10 @@ static void render_transfer(ui_state_t *ui)
     gfx_draw_hline(g, UI_MARGIN_X, XFER_FOOTER_TOP, GFX_W - 2 * UI_MARGIN_X, EPD_COLOR_BLACK);
     font_style_t foot;
     font_style_default(&foot);
-    foot.scale = 1;
-    font_draw_text(g, UI_MARGIN_X, XFER_FOOTER_TOP + 12, "按任意键退出", &foot, 0);
-    font_draw_text_right(g, GFX_W - UI_MARGIN_X, XFER_FOOTER_TOP + 12, "5 分钟无操作自动关闭", &foot);
+    foot.scale = ui_font(UI_PX_SMALL, 1);
+    int fy = XFER_FOOTER_TOP + (UI_FOOTER_H - font_cell_px(foot.scale)) / 2 + 1;
+    font_draw_text(g, UI_MARGIN_X, fy, "按任意键退出", &foot, 0);
+    font_draw_text_right(g, GFX_W - UI_MARGIN_X, fy, "5 分钟无操作自动关闭", &foot);
 }
 
 /* Packed 2bpp BWRY portrait (552×768) from tools/quantize_bwry.py. */
@@ -1810,13 +1836,17 @@ void ui_deinit(ui_state_t *ui)
 
 esp_err_t ui_show_bookshelf(ui_state_t *ui)
 {
+    /* Coming from a book or the transfer page, the whole screen changes and
+     * a plain fast refresh leaves the old page faintly visible behind the
+     * list: wash it first. */
+    bool from_other = ui->screen != UI_SCREEN_BOOKSHELF;
     ui->screen = UI_SCREEN_BOOKSHELF;
     (void)ui_reload_books(ui);
     if (ui->book_count > 0 && ui->cursor == 0) {
         ui->cursor = 1;
     }
     ensure_cursor_visible(ui);
-    return flush_screen_mode(ui, FLUSH_FAST);
+    return flush_screen_mode(ui, from_other ? FLUSH_CLEAN_FAST : FLUSH_FAST);
 }
 
 /*
