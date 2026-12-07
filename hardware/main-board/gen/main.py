@@ -25,7 +25,7 @@ text('A. USB-C 输入（USB 2.0，5.1k 下拉，ESD，自恢复保险丝）',g(8
 place('J10','Connector:USB_C_Receptacle_USB2.0_16P','USB-C 16P',g(20),g(26),
  {'A1':'GND','A4':'VBUS_IN','A5':'CC1','A6':'USB_DP','A7':'USB_DN','A8':'NC','B5':'CC2','B6':'USB_DP','B7':'USB_DN','B8':'NC','S1':'GND'},FP['USBC'])
 R('R10','5.1k',g(36),g(40),'CC1','GND'); R('R11','5.1k',g(42),g(40),'CC2','GND')
-place('F10','Device:Polyfuse','500mA',g(48),g(40),{'1':'VBUS_IN','2':'VBUS'},FP['FUSE'])
+place('F10','Device:Polyfuse','1.1A',g(48),g(40),{'1':'VBUS_IN','2':'VBUS'},FP['FUSE'])
 place('U13','Power_Protection:USBLC6-2SC6','USBLC6-2SC6',g(58),g(26),{'1':'USB_DN','6':'USB_DN','3':'USB_DP','4':'USB_DP','2':'GND','5':'VBUS'},FP['SOT236'])
 C('C20','10uF',g(70),g(40),'VBUS','GND',FP['C1206'])
 PF('#FLG01',g(76),g(36),'VBUS'); PF('#FLG02',g(82),g(36),'GND')
@@ -36,10 +36,9 @@ place('U11','ereader:TP4056','TP4056',g(24),g(66),{'4':'VBUS','8':'VBUS','1':'GN
 R('R12','2k',g(40),g(80),'PROG','GND')
 C('C21','10uF',g(46),g(80),'VBAT','GND',FP['C1206'])
 place('D11','Device:LED','红 充电',g(54),g(62),{'1':'CHG_STAT','2':'LED_R'},FP['LED'])
-R('R13','1k',g(62),g(56),'+3V3','LED_R')
+R('R13','1k',g(62),g(56),'VBUS','LED_R')
 place('D12','Device:LED','绿 充满',g(54),g(72),{'1':'STDBY','2':'LED_G'},FP['LED'])
-R('R14','1k',g(62),g(76),'+3V3','LED_G')
-R('R15','100k',g(70),g(56),'+3V3','CHG_STAT')
+R('R14','1k',g(62),g(76),'VBUS','LED_G')
 
 # ===== C. 电池 / 负载分享 / LDO =====
 text('C. 电池、负载分享、3.3V 稳压 RT9080',g(8),g(92))
@@ -54,7 +53,7 @@ C('C24','100nF',g(86),g(114),'+3V3','GND')
 PF('#FLG03',g(64),g(96),'VSYS'); PF('#FLG04',g(88),g(100),'+3V3')
 text('电量检测（1M/1M）与 USB 检测',g(8),g(124),1.5)
 R('R17','1M',g(14),g(132),'VBAT','VBAT_ADC'); R('R18','1M',g(14),g(142),'VBAT_ADC','GND'); C('C25','100nF',g(22),g(142),'VBAT_ADC','GND')
-R('R19','100k',g(34),g(132),'VBUS','VBUS_DET'); R('R20','200k',g(34),g(142),'VBUS_DET','GND')
+R('R19','100k',g(34),g(132),'VBUS','VBUS_DET'); R('R20','150k',g(34),g(142),'VBUS_DET','GND')
 
 # ===== D. 主控 =====
 text('D. 主控 ESP32-S3-WROOM-1-N16R8（GPIO35/36/37 被 Octal PSRAM 占用）',g(110),g(8))
@@ -84,20 +83,23 @@ place('J13','Connector_Generic:Conn_01x05','外接按键（可选）',g(186),g(1
 
 # ===== F. SD 卡 =====
 text('F. microSD（4-bit SDMMC，Q11 断电，上拉接 SD_3V3）',g(210),g(8))
-place('Q11','Device:Q_PMOS_GSD','AO3401',g(220),g(24),{'1':'SD_PWR_EN','2':'+3V3','3':'SD_3V3'},FP['SOT23'])
-R('R31','100k',g(212),g(32),'+3V3','SD_PWR_EN')
+place('Q11','Device:Q_PMOS_GSD','AO3401',g(220),g(24),{'1':'SD_PWR_G','2':'+3V3','3':'SD_3V3'},FP['SOT23'])
+R('R31','100k',g(212),g(32),'+3V3','SD_PWR_G')
+# 缓启：栅极串 10k、G-S 并 100nF（约 1ms），限制上电浪涌
+R('R41','10k',g(212),g(40),'SD_PWR_G','SD_PWR_EN'); C('C36','100nF',g(206),g(32),'+3V3','SD_PWR_G')
 C('C33','10uF',g(230),g(32),'SD_3V3','GND',FP['C1206']); C('C34','100nF',g(236),g(32),'SD_3V3','GND')
 for i,n in enumerate(['SD_CMD','SD_D0','SD_D1','SD_D2','SD_D3']):
     R(f'R{32+i}','10k',g(244+i*5),g(32),'SD_3V3',n)
 R('R37','33',g(274),g(32),'SD_CLK','SD_CLK_C')
 place('J12','Connector:Micro_SD_Card','microSD 自弹',g(250),g(56),{'1':'SD_D2','2':'SD_D3','3':'SD_CMD','4':'SD_3V3','5':'SD_CLK_C','6':'GND','7':'SD_D0','8':'SD_D1','9':'GND'},FP['SD'])
 # 卡检测：TF-01A 第 9 脚 CD 接 GPIO41（KiCad 符号无 CD 脚，这里只放上拉/滤波；嘉立创版在 J12.9 上连线）
-R('R40','100k',g(268),g(48),'+3V3','SD_CD'); C('C35','100nF',g(274),g(48),'SD_CD','GND')
+R('R40','1M',g(268),g(48),'+3V3','SD_CD'); C('C35','100nF',g(274),g(48),'SD_CD','GND')
 
 # ===== G. 屏幕电源与升压（照抄验证板 V1.0） =====
 text('G. 墨水屏电源开关 + 升压（元件值照抄「华为墨水屏驱动板 V1.0」）',g(210),g(76))
-place('Q12','Device:Q_PMOS_GSD','AO3401',g(220),g(92),{'1':'EPD_PWR_EN','2':'+3V3','3':'EPD_3V3'},FP['SOT23'])
-R('R38','100k',g(212),g(100),'+3V3','EPD_PWR_EN')
+place('Q12','Device:Q_PMOS_GSD','AO3401',g(220),g(92),{'1':'EPD_PWR_G','2':'+3V3','3':'EPD_3V3'},FP['SOT23'])
+R('R38','100k',g(212),g(100),'+3V3','EPD_PWR_G')
+R('R42','10k',g(212),g(108),'EPD_PWR_G','EPD_PWR_EN'); C('C37','100nF',g(206),g(100),'+3V3','EPD_PWR_G')
 R('R39','0R',g(232),g(100),'+3V3','EPD_3V3',Note='旁路 Q12，先贴；实测后决定')
 C('C1','4.7uF',g(240),g(100),'EPD_3V3','GND',FP['C1206'],LCSC='C51205')
 place('L1','Device:L','47uH NR4018T470M',g(248),g(90),{'1':'EPD_3V3','2':'SWN'},FP['L4018'],extra={'LCSC':'C223059'})
