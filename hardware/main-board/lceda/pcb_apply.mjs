@@ -2,9 +2,9 @@
 import fs from 'node:fs';
 const run = async code => { const r = await fetch('http://127.0.0.1:49620/execute',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code, timeout:300000})}); return r.json(); };
 const M = v => +(v * 39.37007874).toFixed(3);
-const W = 67, H = 34, RB = 4.5, RT = 1;
+const W = 67, H = 39.5, RB = 4.5, RT = 1;
 const outline = [M(RB),0,'L',M(W-RB),0,'ARC',90,M(W),M(RB),'L',M(W),M(H-RT),'ARC',90,M(W-RT),M(H),'L',M(RT),M(H),'ARC',90,0,M(H-RT),'L',0,M(RB),'ARC',90,M(RB),0];
-const ant = ['R', M(60.0), M(34), M(7.0), M(21.0), 0, 0];        // x 60-67, y 13-34 (R uses top-left)
+const ant = ['R', M(60.0), M(39.5), M(7.0), M(21.0), 0, 0];      // x 60-67, y 18.5-39.5 (R uses top-left)
 const holes = [[2.4, 9.2], [64.8, 9.0], [23.6, 2.4]];
 const place = JSON.parse(fs.readFileSync('pcb_place.json'));
 const code = `

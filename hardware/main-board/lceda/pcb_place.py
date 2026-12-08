@@ -2,16 +2,17 @@
 
 Coordinates: mm, origin = board bottom-left, x right, y up, seen from the FRONT (top layer).
 Top layer faces the screen back / front shell; bottom layer faces the rear cover.
-y 0-13 is the chin, y 13-34 sits behind the screen.
+y 0-18.5 is the chin, y 18.5-39.5 sits behind the screen.
+Behind-screen parts are written in the old 34 mm frame and lifted by SHIFT below.
 
 python3 pcb_place.py        -> checks overlaps / outline / keep-outs, writes pcb_place.json
 node run.mjs pcb_apply.js   -> applies pcb_place.json in the open PCB (see pcb_apply.mjs)
 """
 import json, math, sys
 
-W, H = 67.0, 34.0
+W, H = 67.0, 39.5
 R_BOT, R_TOP = 4.5, 1.0
-CHIN = 13.0
+CHIN = 18.5                       # screen bottom edge (chin is 20 mm on the device)
 ANT_X = 59.5                      # antenna keep-out: x >= ANT_X, all layers, behind the screen
 
 T, B = 1, 2
@@ -19,10 +20,11 @@ P = {}
 def put(ref, layer, x, y, rot=0): P[ref] = (layer, x, y, rot)
 
 # ---------------- TOP (front) ----------------
-put('SW11', T, 12.25, 5.5); put('SW12', T, 33.5, 5.5); put('SW13', T, 54.75, 5.5)
-put('P1', T, 33.5, 11.0)                                  # pads y 9-13, pad 1 on the left (front view)
+put('SW11', T, 12.25, 4.5); put('SW12', T, 33.5, 4.5, 90);   # turned 90deg so its pads clear J10's two NPTH peg holes (30.6/36.4, 6.3)
+put('SW13', T, 54.75, 4.5)
+put('P1', T, 33.5, 10.5)                                  # pads y 8.5-12.5, pad 1 on the left (front view)
 for x, (r1, r2, c) in ((19.6, ('R23', 'R24', 'C29')), (41.0, ('R25', 'R26', 'C30')), (47.6, ('R27', 'R28', 'C31'))):
-    put(r1, T, x, 7.7); put(r2, T, x, 5.4); put(c, T, x, 3.1)
+    put(r1, T, x, 6.9); put(r2, T, x, 4.6); put(c, T, x, 2.3)
 put('R29', T, 6.5, 11.2); put('R30', T, 10.5, 11.2); put('C32', T, 14.5, 11.2)
 
 # ---------------- BOTTOM (back) ----------------
@@ -59,6 +61,10 @@ put('C28', B, 38.9, 21.55); put('C26', B, 39.7, 24.85, 90); put('R21', B, 37.6, 
 for i, t in enumerate(('TP10', 'TP11', 'TP12', 'TP13')):
     put(t, B, 14.4 + i * 2.0, 32.6)
 put('SW14', B, 32.3, 25.55)                               # DNP, bench use only
+
+SHIFT = CHIN - 13.0
+for _r, (_l, _x, _y, _a) in list(P.items()):
+    if _l == B and _y > 13.0: P[_r] = (_l, _x, _y + SHIFT, _a)
 
 def unplaced(): return [r for r in REFS if r not in P]
 
