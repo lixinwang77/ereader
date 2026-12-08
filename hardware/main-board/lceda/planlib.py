@@ -28,6 +28,7 @@ class Plan:
         self.labels = []     # (x, y, net)
         self.texts = []      # (x, y, text, size)
         self.rects = []      # (x0, y0, x1, y1)
+        self.props = {}      # ref -> extra component properties (modify)
 
     # ---- components ----
     def comp(self, ref, dev, x, y, rot=0, mirror=False, nets=None, value=None):

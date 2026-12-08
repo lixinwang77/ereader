@@ -28,6 +28,7 @@ R('R10','5.1k',g(36),g(40),'CC1','GND'); R('R11','5.1k',g(42),g(40),'CC2','GND')
 place('F10','Device:Polyfuse','1.1A',g(48),g(40),{'1':'VBUS_IN','2':'VBUS'},FP['FUSE'])
 place('U13','Power_Protection:USBLC6-2SC6','USBLC6-2SC6',g(58),g(26),{'1':'USB_DN','6':'USB_DN','3':'USB_DP','4':'USB_DP','2':'GND','5':'+3V3'},FP['SOT236'])  # VBUS 脚接 +3V3：避免 D+ 上拉经内部二极管抬高 VBUS
 C('C20','10uF',g(70),g(40),'VBUS','GND',FP['C1206'])
+place('D14','Diode:SMF5.0A','SMF5.0A',g(64),g(40),{'1':'VBUS','2':'GND'},'Diode_SMD:D_SOD-123F',extra={'LCSC':'C2980403'})  # VBUS TVS
 PF('#FLG01',g(76),g(36),'VBUS'); PF('#FLG02',g(82),g(36),'GND')
 
 # ===== B. 充电 =====
@@ -46,10 +47,10 @@ R('R14','1k',g(62),g(76),'VBUS','LED_G')
 text('C. 电池、负载分享、3.3V 稳压 RT9080',g(8),g(92))
 place('J11','Connector_Generic:Conn_01x02','电池 PH2.0',g(16),g(102),{'1':'VBAT','2':'GND'},FP['PH2'])
 place('Q10','Device:Q_PMOS_GSD','AO3401',g(46),g(104),{'1':'VBUS','3':'VBAT','2':'VSYS'},FP['SOT23'])
-R('R16','10k',g(38),g(114),'VBUS','GND')
+R('R16','4.7k',g(38),g(114),'VBUS','GND')
 place('D10','Device:D_Schottky','SS14',g(56),g(96),{'2':'VBUS','1':'VSYS'},FP['SMA'])
 place('U12','ereader:RT9080-33GJ5','RT9080-33GJ5',g(70),g(104),{'1':'VSYS','3':'VSYS','2':'GND','5':'+3V3'},'Package_TO_SOT_SMD:TSOT-23-5',extra={'LCSC':'C841192'})
-C('C22','10uF',g(60),g(114),'VSYS','GND',FP['C1206'])
+C('C22','10uF',g(60),g(114),'VSYS','GND',FP['C1206']); C('C38','22uF',g(64),g(114),'VSYS','GND',FP['C1206'])
 C('C23','22uF',g(80),g(114),'+3V3','GND',FP['C1206'])
 C('C24','100nF',g(86),g(114),'+3V3','GND')
 PF('#FLG03',g(64),g(96),'VSYS'); PF('#FLG04',g(88),g(100),'+3V3')
@@ -64,7 +65,7 @@ esp={'1':'GND','40':'GND','41':'GND','2':'+3V3','3':'EN','27':'IO0','39':'VBAT_A
  '22':'SD_CLK','8':'SD_CMD','9':'SD_D0','10':'SD_D1','11':'SD_D2','23':'SD_D3','13':'USB_DN','14':'USB_DP',
  '37':'U0TXD','36':'U0RXD','28':'NC','29':'NC','30':'NC','31':'VBUS_DET','32':'SD_PWR_EN','33':'EPD_PWR_EN','34':'SD_CD','35':'NC','26':'NC','16':'NC','24':'NC','25':'NC'}
 place('U10','RF_Module:ESP32-S3-WROOM-1','ESP32-S3-WROOM-1-N16R8',g(140),g(40),esp,FP['ESP'])
-C('C26','10uF',g(168),g(20),'+3V3','GND',FP['C1206']); C('C27','100nF',g(174),g(20),'+3V3','GND')
+C('C26','22uF',g(168),g(20),'+3V3','GND',FP['C1206']); C('C27','100nF',g(174),g(20),'+3V3','GND')
 R('R21','10k',g(112),g(64),'+3V3','EN'); C('C28','1uF',g(118),g(64),'EN','GND')
 place('SW15','Switch:SW_Push','RESET',g(126),g(74),{'1':'EN','2':'GND'},FP['TACT'])
 R('R22','10k',g(140),g(64),'+3V3','IO0')
@@ -102,7 +103,7 @@ text('G. 墨水屏电源开关 + 升压（元件值照抄「华为墨水屏驱�
 place('Q12','Device:Q_PMOS_GSD','AO3401',g(220),g(92),{'1':'EPD_PWR_G','2':'+3V3','3':'EPD_3V3'},FP['SOT23'])
 R('R38','100k',g(212),g(100),'+3V3','EPD_PWR_G')
 R('R42','10k',g(212),g(108),'EPD_PWR_G','EPD_PWR_EN'); C('C37','100nF',g(206),g(100),'+3V3','EPD_PWR_G')
-R('R39','0R',g(232),g(100),'+3V3','EPD_3V3',Note='旁路 Q12，先贴；实测后决定')
+R('R39','0R',g(232),g(100),'+3V3','EPD_3V3',Note='DNP：补焊用，Q12 异常时短接')
 C('C1','4.7uF',g(240),g(100),'EPD_3V3','GND',FP['C1206'],LCSC='C51205')
 place('L1','Device:L','47uH NR4018T470M',g(248),g(90),{'1':'EPD_3V3','2':'SWN'},FP['L4018'],extra={'LCSC':'C223059'})
 place('Q1','Device:Q_NMOS_GSD','SI1308EDL-T1-GE3',g(258),g(104),{'1':'GDR','3':'SWN','2':'RESE'},FP['SOT323'],extra={'LCSC':'C469327'})

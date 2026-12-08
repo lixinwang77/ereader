@@ -8,6 +8,7 @@ const js = op => {
   if (k==='rect') return `await eda.sch_PrimitiveRectangle.create(${a[0]},${a[1]},${a[2]},${a[3]},0,0,'#3355AA',null,1,1);`;
   if (k==='text') return `await eda.sch_PrimitiveText.create(${a[0]},${a[1]},${J(a[2])},0,'#3355AA',null,${a[3]});`;
   if (k==='comp') return `{const c=await eda.sch_PrimitiveComponent.create({libraryUuid:'${LIB}',uuid:'${a[1]}'},${a[2]},${a[3]},undefined,${a[4]},${a[5]},true,true); await eda.sch_PrimitiveComponent.modify(c.getState_PrimitiveId(),{designator:${J(a[0])}});}`;
+  if (k==='props') { const {value, ...pr} = a[1]; return `{const c=(await eda.sch_PrimitiveComponent.getAll()).find(x=>x.getState_Designator()===${J(a[0])}); const pr=${J(pr)}; ${value ? `pr.otherProperty=Object.assign({}, c.getState_OtherProperty(), {Value:${J(value)}});` : ''} await eda.sch_PrimitiveComponent.modify(c.getState_PrimitiveId(), pr);}`; }
   if (k==='wire') return `await eda.sch_PrimitiveWire.create(${J(a[0])});`;
   if (k==='flag') return `await eda.sch_PrimitiveComponent.createNetFlag(${J(a[0])},${J(a[1])},${a[2]},${a[3]},${a[4]},false);`;
   if (k==='label') return `await eda.sch_PrimitiveAttribute.createNetLabel(${a[0]},${a[1]},${J(a[2])});`;
