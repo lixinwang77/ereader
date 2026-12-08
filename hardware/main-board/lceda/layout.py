@@ -19,26 +19,25 @@ def R(ref, dev, x, y, n1, n2, rot=90, value=None):
 
 # ============ A. USB-C 输入 ============
 P.rect(30, 1180, 640, 1580, 'A. USB-C 输入（5.1k 下拉 / ESD / 自恢复保险丝）')
-P.comp('J10', 'USBC', 100, 1400, 0, True, nets={
-    'A1B12': 'GND', 'B1A12': 'GND', '13': 'GND', '14': 'GND', 'A4B9': 'VBUS_IN', 'B4A9': 'VBUS_IN',
+P.comp('J10', 'USBC_QT', 100, 1400, 0, True, nets={   # TYPE-C 16P QTWT: all-SMD shell legs (sits behind the front OK key)
+    'A1B12': 'GND', 'B1A12': 'GND', '0': 'GND', 'A4B9': 'VBUS_IN', 'B4A9': 'VBUS_IN',
     'A5': 'CC1', 'B5': 'CC2', 'A6': 'USB_DP', 'B6': 'USB_DP', 'A7': 'USB_DN', 'B7': 'USB_DN', 'A8': 'NC', 'B8': 'NC'})
-g1, g2, e13, e14 = pin('J10', 'A1B12'), pin('J10', 'B1A12'), pin('J10', '13'), pin('J10', '14')
-W(g1, X(g1, 15), X(g1, 15, 25), (50, g1[1] + 25), (50, e14[1]), X(e14, 0, 0))
-W(e13, (50, e13[1]))
-W(g2, X(g2, 15), X(g2, 15, -25))
-gnd(X(g2, 15, -25), n=0)
-gnd((50, e14[1]), n=25)
+g1, g2, sh = pin('J10', 'A1B12'), pin('J10', 'B1A12'), pin('J10', '0')
+W(g1, X(g1, 15), X(g1, 15, -25))
+gnd(X(g1, 15, -25), n=0)
+W(g2, X(g2, 10), X(g2, 10, 25), (45, g2[1] + 25), (45, sh[1]), sh)
+gnd((45, sh[1]), n=25)
 for p_, net in (('B7', 'USB_DN'), ('A6', 'USB_DP'), ('A7', 'USB_DN'), ('B6', 'USB_DP')):
     lab(pin('J10', p_), net, 'R', 45)
-lab(pin('J10', 'B4A9'), 'VBUS_IN', 'R', 45)
+lab(pin('J10', 'A4B9'), 'VBUS_IN', 'R', 45)
 cc1, cc2 = pin('J10', 'A5'), pin('J10', 'B5')
-R('R11', 'R5k1', 220, cc2[1] - 30, 'CC2', 'GND')
-W(cc2, (220, cc2[1]), pin('R11', 1))
-gnd(pin('R11', 2), n=0)
-R('R10', 'R5k1', 280, cc1[1] - 30, 'CC1', 'GND')
-W(cc1, (280, cc1[1]), pin('R10', 1))
-gnd(pin('R10', 2), n=0)
-vb = pin('J10', 'A4B9')
+R('R11', 'R5k1', 270, cc2[1], 'CC2', 'GND', rot=0)
+W(cc2, pin('R11', 1))
+gnd(pin('R11', 2), n=10)
+R('R10', 'R5k1', 270, cc1[1], 'CC1', 'GND', rot=0)
+W(cc1, pin('R10', 1))
+gnd(pin('R10', 2), n=10)
+vb = pin('J10', 'B4A9')
 P.comp('F10', 'FUSE', 340, vb[1], 0, nets={'1': 'VBUS_IN', '2': 'VBUS'})
 W(vb, pin('F10', 1))
 P.labels.append((vb[0] + 45, vb[1], 'VBUS_IN'))
@@ -215,7 +214,7 @@ for i, (ref, net) in enumerate((('TP10', 'U0TXD'), ('TP11', 'U0RXD'), ('TP12', '
 
 # ============ E. 按键 ============
 P.rect(960, 640, 1640, 1160, 'E. 按键（低有效：100k 上拉 + 100nF 去抖 + 1k 串联，ext1 唤醒）')
-keys = [('PREV', '左键'), ('OK', 'Home键'), ('NEXT', '右键'), ('POWER', '电源键')]
+keys = [('PREV', '左键'), ('OK', 'Home键'), ('NEXT', '右键'), ('POWER', '电源键（不贴，外接 J13）')]
 for i, (k, cn) in enumerate(keys):
     x0 = 1060 + i * 140
     raw = f'KEY_{k}_RAW'
@@ -223,7 +222,7 @@ for i, (k, cn) in enumerate(keys):
     pwr(pin(f'R{23 + i * 2}', 1), '+3V3', 'U', 10)
     R(f'R{24 + i * 2}', 'R1k', x0 + 40, 1000, raw, f'KEY_{k}', rot=0)
     R(f'C{29 + i}', 'C100n', x0 - 40, 940, raw, 'GND')
-    P.comp(f'SW{11 + i}', 'KEY6', x0 + 30, 860, 0, nets={'1': raw, '3': 'GND'}, value=cn)
+    P.comp(f'SW{11 + i}', 'KEY5' if k != 'POWER' else 'KEY6', x0 + (20 if k != 'POWER' else 30), 860, 0, nets={'1': raw, '3': 'GND'}, value=cn)
     top = pin(f'R{23 + i * 2}', 2)
     W(top, (x0, 1000), (x0, 960), pin(f'SW{11 + i}', 1))
     W((x0, 1000), pin(f'R{24 + i * 2}', 1))
@@ -373,6 +372,7 @@ epd = {'1': 'NC', '2': 'GDR', '3': 'RESE', '4': 'EPD_P4', '5': 'EPD_P5', '6': 'N
        '24': 'EPD_P24'}
 P.comp('P1', 'EPD24', 840, 410, 0, True, nets=epd, value='24P 金手指 0.8mm')
 P.props['P1'] = {'addIntoBom': False}   # FPC gold fingers solder straight onto these pads: nothing to buy
+P.props['SW14'] = {'addIntoBom': False}   # DNP: power key lives on a side key board wired to J13 pin 4/5; pads kept for bench use
 for n in ('2', '3', '9', '10', '11', '12', '13', '14', '21', '23'):
     lab(pin('P1', n), epd[n], 'R', 20)
 for n in ('8', '17'):
@@ -419,6 +419,7 @@ notes = [
     '4. GPIO：EPD 8–13，按键 4–7，SD 14–18/21，USB 19/20，电池 ADC 1，充电状态 2，USB 检测 38，SD 电源 39，屏电源 40。',
     '5. J12 第 9 脚 CD 卡检测接 GPIO41（SD_CD，1M 上拉到 +3V3）；U12 第 4 脚、D13 第 2 脚 NC。',
     '6. GPIO2 经 D13（BAT54）读 TP4056 CHRG：用内部上拉，低 = 充电中，高 = 未充电/充满/无 USB；内部上拉只在 VBUS_DET 为高时打开，睡眠前关闭。',
+    '7. 电源键装在机身右上侧的小按键板上，经 J13 第 4/5 脚接回；SW14 不贴（留焊盘调试）。SW11–13 用 1.5mm 矮按键，J10 用全贴片 USB-C。',
 ]
 for i, t in enumerate(notes):
     P.text(1390, 590 - i * 28, t, 12 if i == 0 else 10)

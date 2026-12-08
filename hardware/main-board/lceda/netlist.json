@@ -2,27 +2,28 @@
     "version": "2.0.0",
     "projectId": "a9fd192ee143b187834373e95f546a0b6f13cabf0df4d256176f35101c76c5fa",
     "components": {
-        "J10": {
+        "gge1": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge1",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
-                "Device": "7bcbcf69f2417c2d",
-                "Footprint": "11ae9667d2339650",
+                "Device": "fc65516673d84df3",
+                "Footprint": "df7f70ccb6fb7a5a",
                 "PCB Layer": "Default",
-                "Symbol": "5bb7072445813ca7",
+                "Name": "={Manufacturer Part}",
                 "Designator": "J10",
+                "Symbol": "8b8a1d149fd5018f",
                 "LCSC Part Name": "Type-C 母 卧贴",
-                "Supplier Part": "C2765186",
+                "Supplier Part": "C5187472",
                 "Manufacturer": "SHOU HAN(首韩)",
-                "Manufacturer Part": "TYPE-C 16PIN 2MD(073)",
+                "Manufacturer Part": "TYPE-C 16P QTWT",
                 "Supplier Footprint": "SMD",
                 "JLCPCB Part Class": "Extended Part",
-                "Datasheet": "https://item.szlcsc.com/datasheet/TYPE-C%252016PIN%25202MD(073)/2901843.html",
+                "Datasheet": "https://item.szlcsc.com/datasheet/TYPE-C%252016P%2520QTWT/5860367.html",
                 "Supplier": "LCSC",
-                "3D Model": "3a41b9ec9b654a0fad4d118405ec6290|0819f05c4eef4c71ace90d822a990e87",
-                "3D Model Title": "USB-C-SMD_TYPE-C-6PIN-2MD-073",
-                "3D Model Transform": "351.9678,298.4246,0,0,0,0,0,-47.244,-35.433",
+                "3D Model": "6fb0860633a147cbac38b2094b852975|0819f05c4eef4c71ace90d822a990e87",
+                "3D Model Title": "USB-TYPE-C-SMD_TYPE-C-16P-QTWT",
+                "3D Model Transform": "446.456,299.12133,0,0,0,0,-0.002,-49.213,-27.559",
                 "Connector Type": "Type-C",
                 "Protocol Standard": "-",
                 "Gender": "母",
@@ -31,53 +32,32 @@
                 "Number of Ports": "1",
                 "Current Rating-Power": "3A",
                 "Voltage Rating": "5V",
-                "Connect-Disconnect Life": "1万次",
+                "Connect-Disconnect Life": "5千次",
                 "Supplementary Features": "-",
                 "Center Height": "-",
                 "Length": "7.35mm",
                 "Detection color": "黑色",
-                "Operating Temperature": "-25℃~+85℃",
-                "Name": "={Manufacturer Part}",
-                "Description": "连接器类型:Type-C;协议标准:-;公母:母;安装方式:卧贴;触点数量:16P;端口数量:1;额定电流 - 电源:3A;工作温度:-25℃~+85℃;",
+                "Operating Temperature": "-30℃~+80℃",
+                "Description": "连接器类型:Type-C;协议标准:-;公母:母;安装方式:卧贴;触点数量:16P;端口数量:1;额定电流 - 电源:3A;工作温度:-30℃~+80℃;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2351",
-                "DeviceName": "TYPE-C 16PIN 2MD(073)",
-                "FootprintName": "USB-C-SMD_TYPE-C-16PIN-2MD-073"
+                "Channel ID": "$1I2714",
+                "DeviceName": "TYPE-C 16P QTWT",
+                "FootprintName": "USB-TYPE-C-SMD_TYPE-C-16P-QTWT"
             },
             "altLibs": {
                 "devices": [],
                 "footprints": []
             },
             "pinInfoMap": {
-                "13": {
+                "0": {
                     "name": "EH",
-                    "number": "13",
+                    "number": "0",
                     "net": "GND",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
-                        "Pin Number": "13"
-                    }
-                },
-                "14": {
-                    "name": "EH",
-                    "number": "14",
-                    "net": "GND",
-                    "pinClass": "",
-                    "pinDifferentialPairClass": "",
-                    "props": {
-                        "Pin Number": "14"
-                    }
-                },
-                "A1B12": {
-                    "name": "GND",
-                    "number": "A1B12",
-                    "net": "GND",
-                    "pinClass": "",
-                    "pinDifferentialPairClass": "",
-                    "props": {
-                        "Pin Number": "A1B12"
+                        "Pin Number": "0"
                     }
                 },
                 "A4B9": {
@@ -90,58 +70,48 @@
                         "Pin Number": "A4B9"
                     }
                 },
-                "B8": {
-                    "name": "SBU2",
-                    "number": "B8",
-                    "net": "",
+                "A1B12": {
+                    "name": "GND",
+                    "number": "A1B12",
+                    "net": "GND",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
-                        "Pin Number": "B8"
+                        "Pin Number": "A1B12"
                     }
                 },
-                "A5": {
-                    "name": "CC1",
-                    "number": "A5",
-                    "net": "$1N2422",
+                "B1A12": {
+                    "name": "GND",
+                    "number": "B1A12",
+                    "net": "GND",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
-                        "Pin Number": "A5"
+                        "Pin Number": "B1A12"
                     }
                 },
-                "B7": {
-                    "name": "Dn2",
-                    "number": "B7",
-                    "net": "USB_DN",
+                "B4A9": {
+                    "name": "VBUS",
+                    "number": "B4A9",
+                    "net": "VBUS_IN",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
-                        "Pin Number": "B7"
+                        "Pin Number": "B4A9"
                     }
                 },
-                "A6": {
-                    "name": "Dp1",
-                    "number": "A6",
-                    "net": "USB_DP",
+                "B5": {
+                    "name": "CC2",
+                    "number": "B5",
+                    "net": "$1N2798",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
-                        "Pin Number": "A6"
-                    }
-                },
-                "A7": {
-                    "name": "Dn1",
-                    "number": "A7",
-                    "net": "USB_DN",
-                    "pinClass": "",
-                    "pinDifferentialPairClass": "",
-                    "props": {
-                        "Pin Number": "A7"
+                        "Pin Number": "B5"
                     }
                 },
                 "B6": {
-                    "name": "Dp2",
+                    "name": "DP2",
                     "number": "B6",
                     "net": "USB_DP",
                     "pinClass": "",
@@ -160,41 +130,61 @@
                         "Pin Number": "A8"
                     }
                 },
-                "B5": {
-                    "name": "CC2",
-                    "number": "B5",
-                    "net": "$1N2421",
+                "A7": {
+                    "name": "DN1",
+                    "number": "A7",
+                    "net": "USB_DN",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
-                        "Pin Number": "B5"
+                        "Pin Number": "A7"
                     }
                 },
-                "B4A9": {
-                    "name": "VBUS",
-                    "number": "B4A9",
-                    "net": "VBUS_IN",
+                "A6": {
+                    "name": "DP1",
+                    "number": "A6",
+                    "net": "USB_DP",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
-                        "Pin Number": "B4A9"
+                        "Pin Number": "A6"
                     }
                 },
-                "B1A12": {
-                    "name": "GND",
-                    "number": "B1A12",
-                    "net": "GND",
+                "B7": {
+                    "name": "DN2",
+                    "number": "B7",
+                    "net": "USB_DN",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
-                        "Pin Number": "B1A12"
+                        "Pin Number": "B7"
+                    }
+                },
+                "A5": {
+                    "name": "CC1",
+                    "number": "A5",
+                    "net": "$1N2800",
+                    "pinClass": "",
+                    "pinDifferentialPairClass": "",
+                    "props": {
+                        "Pin Number": "A5"
+                    }
+                },
+                "B8": {
+                    "name": "SBU2",
+                    "number": "B8",
+                    "net": "",
+                    "pinClass": "",
+                    "pinDifferentialPairClass": "",
+                    "props": {
+                        "Pin Number": "B8"
                     }
                 }
             }
         },
-        "R11": {
+        "gge2": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge2",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
                 "Device": "9c873ef50812a863",
@@ -224,7 +214,7 @@
                 "Description": "电阻类型:厚膜电阻;阻值:5.1kΩ;精度:±1%;功率:125mW;工作电压:150V;温度系数:±100ppm/℃;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2352",
+                "Channel ID": "$1I2715",
                 "DeviceName": "0805W8F5101T5E",
                 "FootprintName": "R0805"
             },
@@ -236,7 +226,7 @@
                 "1": {
                     "name": "1",
                     "number": "1",
-                    "net": "$1N2421",
+                    "net": "$1N2798",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -255,9 +245,9 @@
                 }
             }
         },
-        "R10": {
+        "gge3": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge3",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
                 "Device": "9c873ef50812a863",
@@ -287,7 +277,7 @@
                 "Description": "电阻类型:厚膜电阻;阻值:5.1kΩ;精度:±1%;功率:125mW;工作电压:150V;温度系数:±100ppm/℃;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2353",
+                "Channel ID": "$1I2716",
                 "DeviceName": "0805W8F5101T5E",
                 "FootprintName": "R0805"
             },
@@ -299,7 +289,7 @@
                 "1": {
                     "name": "1",
                     "number": "1",
-                    "net": "$1N2422",
+                    "net": "$1N2800",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -318,9 +308,9 @@
                 }
             }
         },
-        "F10": {
+        "gge4": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge4",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
                 "Device": "7272d41ccec33153",
@@ -356,7 +346,7 @@
                 "Description": "耐压(Vmax):16V;最大电流(Imax):100A;保持电流(Ihold):1.1A;跳闸电流(Itrip):2.2A;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2354",
+                "Channel ID": "$1I2717",
                 "DeviceName": "SMD1206P110TF/16",
                 "FootprintName": "F1206"
             },
@@ -387,9 +377,9 @@
                 }
             }
         },
-        "C20": {
+        "gge5": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge5",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
                 "Device": "63ce263d64728a8a",
@@ -416,7 +406,7 @@
                 "Description": "容值:10uF;精度:±10%;额定电压:50V;温度系数:X5R;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2355",
+                "Channel ID": "$1I2718",
                 "DeviceName": "CL31A106KBHNNNE",
                 "FootprintName": "C1206"
             },
@@ -447,9 +437,9 @@
                 }
             }
         },
-        "D14": {
+        "gge6": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge6",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
                 "Device": "132862d244542137",
@@ -484,7 +474,7 @@
                 "Description": "极性:单向;反向截止电压(Vrwm):5V;钳位电压:9.2V;峰值脉冲电流(Ipp):21.7A;峰值脉冲功率(Ppp):200W;击穿电压(VBR):6.4V;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2356",
+                "Channel ID": "$1I2719",
                 "DeviceName": "SMF5.0A",
                 "FootprintName": "SOD-123FL_L2.8-W1.7-LS3.6-RD"
             },
@@ -515,9 +505,9 @@
                 }
             }
         },
-        "U13": {
+        "gge7": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge7",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
                 "Device": "a94dbaf4512f9533",
@@ -551,7 +541,7 @@
                 "Description": "极性:单向;反向截止电压(Vrwm):5.25V;钳位电压:17V;峰值脉冲电流(Ipp):5A;击穿电压(VBR):6V;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2357",
+                "Channel ID": "$1I2720",
                 "DeviceName": "USBLC6-2SC6_C7519",
                 "FootprintName": "SOT-23-6_L2.9-W1.6-P0.95-LS2.8-BL"
             },
@@ -622,9 +612,9 @@
                 }
             }
         },
-        "U11": {
+        "gge8": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge8",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
                 "Device": "b20c935985510fc0",
@@ -661,7 +651,7 @@
                 "Description": "工作电压:4V~8V;最大充电电流:1A;电池类型:锂电池;电池节数:1;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2358",
+                "Channel ID": "$1I2721",
                 "DeviceName": "TP4056-42-ESOP8",
                 "FootprintName": "ESOP-8_L4.9-W3.9-P1.27-LS6.0-BL-EP"
             },
@@ -683,7 +673,7 @@
                 "2": {
                     "name": "PROG",
                     "number": "2",
-                    "net": "$1N2437",
+                    "net": "$1N2816",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -723,7 +713,7 @@
                 "6": {
                     "name": "STDBY#",
                     "number": "6",
-                    "net": "$1N2433",
+                    "net": "$1N2812",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -762,9 +752,9 @@
                 }
             }
         },
-        "D11": {
+        "gge9": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge9",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
                 "Device": "d55b30ce6285f111",
@@ -805,7 +795,7 @@
                 "Description": "灯头类型:1.2mm方形灯头;发光颜色:红色;正向压降(Vf):1.6V~2.6V;功率:65mW;测试电流:25mA;波长:615nm~630nm;二极管配置:独立二极管;透镜颜色:无色透明透镜;色温:-;发光强度:195mcd;发光角度:130°;载带方式:正贴;工作温度:-30℃~+85℃;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2359",
+                "Channel ID": "$1I2722",
                 "DeviceName": "NCD0805R1",
                 "FootprintName": "LED0805-RD"
             },
@@ -827,7 +817,7 @@
                 "2": {
                     "name": "+",
                     "number": "2",
-                    "net": "$1N2434",
+                    "net": "$1N2813",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -836,9 +826,9 @@
                 }
             }
         },
-        "D12": {
+        "gge10": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge10",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
                 "Device": "e9c4ba9f15dcfe07",
@@ -875,7 +865,7 @@
                 "Description": "灯头类型:2mmx1.25mm方形灯头;发光颜色:翠绿色;正向压降(Vf):2.6V~3.1V;功率:100mW;正向电流:5mA;波长:513nm~528nm;二极管配置:独立二极管;透镜颜色:无色透明透镜;色温:-;发光强度:430mcd;发光角度:120°;载带方式:-;工作温度:-40℃~+85℃;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2360",
+                "Channel ID": "$1I2723",
                 "DeviceName": "KT-0805G",
                 "FootprintName": "LED0805-R-RD"
             },
@@ -887,7 +877,7 @@
                 "1": {
                     "name": "A",
                     "number": "1",
-                    "net": "$1N2435",
+                    "net": "$1N2814",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -897,7 +887,7 @@
                 "2": {
                     "name": "K",
                     "number": "2",
-                    "net": "$1N2433",
+                    "net": "$1N2812",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -906,9 +896,9 @@
                 }
             }
         },
-        "R13": {
+        "gge11": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge11",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
                 "Device": "cd37203ef2f22558",
@@ -938,7 +928,7 @@
                 "Description": "电阻类型:厚膜电阻;阻值:1kΩ;精度:±1%;功率:125mW;最大工作电压:150V;温度系数:±100ppm/℃;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2361",
+                "Channel ID": "$1I2724",
                 "DeviceName": "0805W8F1001T5E",
                 "FootprintName": "R0805"
             },
@@ -960,7 +950,7 @@
                 "2": {
                     "name": "2",
                     "number": "2",
-                    "net": "$1N2434",
+                    "net": "$1N2813",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -969,9 +959,9 @@
                 }
             }
         },
-        "R14": {
+        "gge12": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge12",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
                 "Device": "cd37203ef2f22558",
@@ -1001,7 +991,7 @@
                 "Description": "电阻类型:厚膜电阻;阻值:1kΩ;精度:±1%;功率:125mW;最大工作电压:150V;温度系数:±100ppm/℃;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2362",
+                "Channel ID": "$1I2725",
                 "DeviceName": "0805W8F1001T5E",
                 "FootprintName": "R0805"
             },
@@ -1023,7 +1013,7 @@
                 "2": {
                     "name": "2",
                     "number": "2",
-                    "net": "$1N2435",
+                    "net": "$1N2814",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -1032,9 +1022,9 @@
                 }
             }
         },
-        "R12": {
+        "gge13": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge13",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
                 "Device": "61c49c678ed34d40",
@@ -1064,7 +1054,7 @@
                 "Description": "电阻类型:厚膜电阻;阻值:3kΩ;精度:±1%;功率:125mW;工作电压:150V;温度系数:±100ppm/℃;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2363",
+                "Channel ID": "$1I2726",
                 "DeviceName": "0805W8F3001T5E",
                 "FootprintName": "R0805"
             },
@@ -1076,7 +1066,7 @@
                 "1": {
                     "name": "1",
                     "number": "1",
-                    "net": "$1N2437",
+                    "net": "$1N2816",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -1095,9 +1085,9 @@
                 }
             }
         },
-        "C21": {
+        "gge14": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge14",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
                 "Device": "63ce263d64728a8a",
@@ -1124,7 +1114,7 @@
                 "Description": "容值:10uF;精度:±10%;额定电压:50V;温度系数:X5R;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2364",
+                "Channel ID": "$1I2727",
                 "DeviceName": "CL31A106KBHNNNE",
                 "FootprintName": "C1206"
             },
@@ -1155,9 +1145,9 @@
                 }
             }
         },
-        "J11": {
+        "gge15": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge15",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
                 "Device": "46beaad3b70a2a12",
@@ -1200,7 +1190,7 @@
                 "Description": "插针结构:1x2P;间距:2mm;安装方式:直插;参考系列:PH;总PIN数:2P;排数:1;每排PIN数:2;行距:-;额定电流:2A;触头材质:黄铜;触头镀层:锡;工作温度:-25℃~+85℃;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2365",
+                "Channel ID": "$1I2728",
                 "DeviceName": "B2B-PH-K-S(LF)(SN)",
                 "FootprintName": "CONN-TH_B2B-PH-K-S"
             },
@@ -1231,9 +1221,9 @@
                 }
             }
         },
-        "Q10": {
+        "gge16": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge16",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
                 "Device": "690732e3cce68fed",
@@ -1268,7 +1258,7 @@
                 "Description": "数量:1个P沟道;漏源电压(Vdss):30V;连续漏极电流(Id):4A;导通电阻(RDS(on)):47mΩ@10V；85mΩ@2.5V；60mΩ@4.5V;耗散功率(Pd):-;阈值电压(Vgs(th)):900mV;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2366",
+                "Channel ID": "$1I2729",
                 "DeviceName": "AO3401A_C15127",
                 "FootprintName": "SOT-23_L2.9-W1.3-P1.90-LS2.4-BR"
             },
@@ -1309,9 +1299,9 @@
                 }
             }
         },
-        "D10": {
+        "gge17": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge17",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
                 "Device": "554b2b13670a1671",
@@ -1342,7 +1332,7 @@
                 "Description": "二极管配置:独立式;正向压降(Vf):550mV@1A;直流反向耐压(Vr):40V;整流电流:1A;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2367",
+                "Channel ID": "$1I2730",
                 "DeviceName": "SS14_C2480",
                 "FootprintName": "SMA_L4.2-W2.6-LS5.0-RD_1"
             },
@@ -1373,9 +1363,9 @@
                 }
             }
         },
-        "R16": {
+        "gge18": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge18",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
                 "Device": "0bbd64bf0f564337",
@@ -1405,7 +1395,7 @@
                 "Description": "电阻类型:厚膜电阻;阻值:4.7kΩ;精度:±1%;功率:125mW;最大工作电压:150V;温度系数:±100ppm/℃;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2368",
+                "Channel ID": "$1I2731",
                 "DeviceName": "0805W8F4701T5E",
                 "FootprintName": "R0805"
             },
@@ -1436,9 +1426,9 @@
                 }
             }
         },
-        "U12": {
+        "gge19": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge19",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
                 "Device": "0ed087a5dba261c9",
@@ -1473,7 +1463,7 @@
                 "Description": "输出极性:正极;工作电压:5.5V;输出电压:3.3V;输出电流:600mA;电源纹波抑制比(PSRR):75dB@(1kHz);输出类型:固定;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2369",
+                "Channel ID": "$1I2732",
                 "DeviceName": "RT9080-33GJ5",
                 "FootprintName": "TSOT-23-5_L2.9-W1.6-P0.95-LS2.8-BL"
             },
@@ -1534,9 +1524,9 @@
                 }
             }
         },
-        "C22": {
+        "gge20": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge20",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
                 "Device": "63ce263d64728a8a",
@@ -1563,7 +1553,7 @@
                 "Description": "容值:10uF;精度:±10%;额定电压:50V;温度系数:X5R;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2370",
+                "Channel ID": "$1I2733",
                 "DeviceName": "CL31A106KBHNNNE",
                 "FootprintName": "C1206"
             },
@@ -1594,9 +1584,9 @@
                 }
             }
         },
-        "C23": {
+        "gge21": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge21",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
                 "Device": "35925e2271658f46",
@@ -1623,7 +1613,7 @@
                 "Description": "容值:22uF;精度:±10%;额定电压:25V;温度系数:X5R;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2371",
+                "Channel ID": "$1I2734",
                 "DeviceName": "CL31A226KAHNNNE",
                 "FootprintName": "C1206"
             },
@@ -1654,9 +1644,9 @@
                 }
             }
         },
-        "C24": {
+        "gge22": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge22",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
                 "Device": "0c18de07425a2e1b",
@@ -1683,7 +1673,7 @@
                 "Description": "容值:100nF;精度:±10%;额定电压:50V;温度系数:X7R;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2372",
+                "Channel ID": "$1I2735",
                 "DeviceName": "CC0805KRX7R9BB104",
                 "FootprintName": "C0805"
             },
@@ -1714,9 +1704,9 @@
                 }
             }
         },
-        "C38": {
+        "gge23": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge23",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
                 "Device": "35925e2271658f46",
@@ -1743,7 +1733,7 @@
                 "Description": "容值:22uF;精度:±10%;额定电压:25V;温度系数:X5R;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2373",
+                "Channel ID": "$1I2736",
                 "DeviceName": "CL31A226KAHNNNE",
                 "FootprintName": "C1206"
             },
@@ -1774,9 +1764,9 @@
                 }
             }
         },
-        "R17": {
+        "gge24": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge24",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
                 "Device": "701710efe11bf8f0",
@@ -1806,7 +1796,7 @@
                 "Description": "电阻类型:厚膜电阻;阻值:1MΩ;精度:±1%;功率:125mW;工作电压:150V;温度系数:±100ppm/℃;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2374",
+                "Channel ID": "$1I2737",
                 "DeviceName": "0805W8F1004T5E",
                 "FootprintName": "R0805"
             },
@@ -1837,9 +1827,9 @@
                 }
             }
         },
-        "R18": {
+        "gge25": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge25",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
                 "Device": "701710efe11bf8f0",
@@ -1869,7 +1859,7 @@
                 "Description": "电阻类型:厚膜电阻;阻值:1MΩ;精度:±1%;功率:125mW;工作电压:150V;温度系数:±100ppm/℃;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2375",
+                "Channel ID": "$1I2738",
                 "DeviceName": "0805W8F1004T5E",
                 "FootprintName": "R0805"
             },
@@ -1900,9 +1890,9 @@
                 }
             }
         },
-        "C25": {
+        "gge26": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge26",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
                 "Device": "0c18de07425a2e1b",
@@ -1929,7 +1919,7 @@
                 "Description": "容值:100nF;精度:±10%;额定电压:50V;温度系数:X7R;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2376",
+                "Channel ID": "$1I2739",
                 "DeviceName": "CC0805KRX7R9BB104",
                 "FootprintName": "C0805"
             },
@@ -1960,9 +1950,9 @@
                 }
             }
         },
-        "R19": {
+        "gge27": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge27",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
                 "Device": "efccca73da84de4a",
@@ -1990,7 +1980,7 @@
                 "Description": "电阻类型:-;阻值:100kΩ;精度:±1%;功率:-;最大工作电压:-;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2377",
+                "Channel ID": "$1I2740",
                 "DeviceName": "0805W8F1003T5E (SMT业务专用)",
                 "FootprintName": "R0805"
             },
@@ -2021,9 +2011,9 @@
                 }
             }
         },
-        "R20": {
+        "gge28": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge28",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
                 "Device": "4e10cfb0ea107f16",
@@ -2053,7 +2043,7 @@
                 "Description": "电阻类型:厚膜电阻;阻值:150kΩ;精度:±1%;功率:125mW;工作电压:150V;温度系数:±100ppm/℃;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2378",
+                "Channel ID": "$1I2741",
                 "DeviceName": "0805W8F1503T5E",
                 "FootprintName": "R0805"
             },
@@ -2084,9 +2074,9 @@
                 }
             }
         },
-        "U10": {
+        "gge29": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge29",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
                 "Device": "ae96bf495fed3365",
@@ -2119,7 +2109,7 @@
                 "Description": "核心芯片:ESP32-S3R8;频率:2.4GHz;天线形式:板载PCB天线;发射功率:20.5dBm;接收灵敏度:-103.5dBm;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2379",
+                "Channel ID": "$1I2742",
                 "DeviceName": "ESP32-S3-WROOM-1-N16R8",
                 "FootprintName": "WIRELM-SMD_ESP32-S3-WROOM-1"
             },
@@ -2151,7 +2141,7 @@
                 "3": {
                     "name": "EN",
                     "number": "3",
-                    "net": "$1N2454",
+                    "net": "$1N2833",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -2391,7 +2381,7 @@
                 "27": {
                     "name": "IO0",
                     "number": "27",
-                    "net": "$1N2484",
+                    "net": "$1N2863",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -2540,9 +2530,9 @@
                 }
             }
         },
-        "C26": {
+        "gge30": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge30",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
                 "Device": "35925e2271658f46",
@@ -2569,7 +2559,7 @@
                 "Description": "容值:22uF;精度:±10%;额定电压:25V;温度系数:X5R;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2380",
+                "Channel ID": "$1I2743",
                 "DeviceName": "CL31A226KAHNNNE",
                 "FootprintName": "C1206"
             },
@@ -2600,9 +2590,9 @@
                 }
             }
         },
-        "C27": {
+        "gge31": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge31",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
                 "Device": "0c18de07425a2e1b",
@@ -2629,7 +2619,7 @@
                 "Description": "容值:100nF;精度:±10%;额定电压:50V;温度系数:X7R;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2381",
+                "Channel ID": "$1I2744",
                 "DeviceName": "CC0805KRX7R9BB104",
                 "FootprintName": "C0805"
             },
@@ -2660,9 +2650,9 @@
                 }
             }
         },
-        "R21": {
+        "gge32": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge32",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
                 "Device": "02f5454f3f0245d5",
@@ -2692,7 +2682,7 @@
                 "Description": "电阻类型:厚膜电阻;阻值:10kΩ;精度:±1%;功率:125mW;工作电压:150V;温度系数:±100ppm/℃;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2382",
+                "Channel ID": "$1I2745",
                 "DeviceName": "0805W8F1002T5E_C17414",
                 "FootprintName": "R0805"
             },
@@ -2714,7 +2704,7 @@
                 "2": {
                     "name": "2",
                     "number": "2",
-                    "net": "$1N2454",
+                    "net": "$1N2833",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -2723,9 +2713,9 @@
                 }
             }
         },
-        "C28": {
+        "gge33": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge33",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
                 "Device": "ac629f65cdd2db8d",
@@ -2752,7 +2742,7 @@
                 "Description": "容值:1uF;精度:±10%;额定电压:50V;温度系数:X7R;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2383",
+                "Channel ID": "$1I2746",
                 "DeviceName": "CL21B105KBFNNNE",
                 "FootprintName": "C0805"
             },
@@ -2764,7 +2754,7 @@
                 "1": {
                     "name": "1",
                     "number": "1",
-                    "net": "$1N2454",
+                    "net": "$1N2833",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -2783,9 +2773,9 @@
                 }
             }
         },
-        "SW15": {
+        "gge34": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge34",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
                 "Device": "bda402005ae5a6f9",
@@ -2823,7 +2813,7 @@
                 "Description": "电路结构:单刀单掷;按钮形状:圆形按钮;作用力:1.6N;安装方式:立贴;开关长度:4.2mm;开关宽度:3.35mm;开关高度:2.5mm;带支架:不带支架;触点电流:50mA;额定电压:12V;带灯:无;工作寿命:3万次;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2384",
+                "Channel ID": "$1I2747",
                 "DeviceName": "HX 3x4x2.5-PA-1.6N",
                 "FootprintName": "SW-SMD_4P-L4.2-W3.4-P2.15-LS5.2"
             },
@@ -2835,7 +2825,7 @@
                 "1": {
                     "name": "1",
                     "number": "1",
-                    "net": "$1N2454",
+                    "net": "$1N2833",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -2874,9 +2864,9 @@
                 }
             }
         },
-        "R22": {
+        "gge35": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge35",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
                 "Device": "02f5454f3f0245d5",
@@ -2906,7 +2896,7 @@
                 "Description": "电阻类型:厚膜电阻;阻值:10kΩ;精度:±1%;功率:125mW;工作电压:150V;温度系数:±100ppm/℃;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2385",
+                "Channel ID": "$1I2748",
                 "DeviceName": "0805W8F1002T5E_C17414",
                 "FootprintName": "R0805"
             },
@@ -2928,7 +2918,7 @@
                 "2": {
                     "name": "2",
                     "number": "2",
-                    "net": "$1N2484",
+                    "net": "$1N2863",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -2937,9 +2927,9 @@
                 }
             }
         },
-        "SW16": {
+        "gge36": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge36",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
                 "Device": "bda402005ae5a6f9",
@@ -2977,7 +2967,7 @@
                 "Description": "电路结构:单刀单掷;按钮形状:圆形按钮;作用力:1.6N;安装方式:立贴;开关长度:4.2mm;开关宽度:3.35mm;开关高度:2.5mm;带支架:不带支架;触点电流:50mA;额定电压:12V;带灯:无;工作寿命:3万次;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2386",
+                "Channel ID": "$1I2749",
                 "DeviceName": "HX 3x4x2.5-PA-1.6N",
                 "FootprintName": "SW-SMD_4P-L4.2-W3.4-P2.15-LS5.2"
             },
@@ -2989,7 +2979,7 @@
                 "1": {
                     "name": "1",
                     "number": "1",
-                    "net": "$1N2484",
+                    "net": "$1N2863",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -3028,9 +3018,9 @@
                 }
             }
         },
-        "TP10": {
+        "gge37": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge37",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
                 "Device": "de6a194af3e39a82",
@@ -3056,7 +3046,7 @@
                 "Description": "测试针  高温尼龙/磷青铜镀银 5003测试点 100x80mm",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2387",
+                "Channel ID": "$1I2750",
                 "DeviceName": "RH-5003",
                 "FootprintName": "TESTPOINT_TH_BD2.5-D1.2"
             },
@@ -3077,9 +3067,9 @@
                 }
             }
         },
-        "TP11": {
+        "gge38": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge38",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
                 "Device": "de6a194af3e39a82",
@@ -3105,7 +3095,7 @@
                 "Description": "测试针  高温尼龙/磷青铜镀银 5003测试点 100x80mm",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2388",
+                "Channel ID": "$1I2751",
                 "DeviceName": "RH-5003",
                 "FootprintName": "TESTPOINT_TH_BD2.5-D1.2"
             },
@@ -3126,9 +3116,9 @@
                 }
             }
         },
-        "TP12": {
+        "gge39": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge39",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
                 "Device": "de6a194af3e39a82",
@@ -3154,7 +3144,7 @@
                 "Description": "测试针  高温尼龙/磷青铜镀银 5003测试点 100x80mm",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2389",
+                "Channel ID": "$1I2752",
                 "DeviceName": "RH-5003",
                 "FootprintName": "TESTPOINT_TH_BD2.5-D1.2"
             },
@@ -3175,9 +3165,9 @@
                 }
             }
         },
-        "TP13": {
+        "gge40": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge40",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
                 "Device": "de6a194af3e39a82",
@@ -3203,7 +3193,7 @@
                 "Description": "测试针  高温尼龙/磷青铜镀银 5003测试点 100x80mm",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2390",
+                "Channel ID": "$1I2753",
                 "DeviceName": "RH-5003",
                 "FootprintName": "TESTPOINT_TH_BD2.5-D1.2"
             },
@@ -3224,9 +3214,9 @@
                 }
             }
         },
-        "R23": {
+        "gge41": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge41",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
                 "Device": "efccca73da84de4a",
@@ -3254,7 +3244,7 @@
                 "Description": "电阻类型:-;阻值:100kΩ;精度:±1%;功率:-;最大工作电压:-;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2391",
+                "Channel ID": "$1I2754",
                 "DeviceName": "0805W8F1003T5E (SMT业务专用)",
                 "FootprintName": "R0805"
             },
@@ -3285,9 +3275,9 @@
                 }
             }
         },
-        "R24": {
+        "gge42": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge42",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
                 "Device": "cd37203ef2f22558",
@@ -3317,7 +3307,7 @@
                 "Description": "电阻类型:厚膜电阻;阻值:1kΩ;精度:±1%;功率:125mW;最大工作电压:150V;温度系数:±100ppm/℃;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2392",
+                "Channel ID": "$1I2755",
                 "DeviceName": "0805W8F1001T5E",
                 "FootprintName": "R0805"
             },
@@ -3348,9 +3338,9 @@
                 }
             }
         },
-        "C29": {
+        "gge43": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge43",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
                 "Device": "0c18de07425a2e1b",
@@ -3377,7 +3367,7 @@
                 "Description": "容值:100nF;精度:±10%;额定电压:50V;温度系数:X7R;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2393",
+                "Channel ID": "$1I2756",
                 "DeviceName": "CC0805KRX7R9BB104",
                 "FootprintName": "C0805"
             },
@@ -3408,46 +3398,48 @@
                 }
             }
         },
-        "SW11": {
+        "gge44": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge44",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
-                "Device": "9f86d3c89463115b",
-                "Footprint": "9373aca38f570be7",
+                "Device": "367dc516a376e6c9",
+                "Footprint": "0417a9296db56c76",
                 "PCB Layer": "Default",
-                "Symbol": "5cfeec6697ef022b",
+                "Symbol": "7f91b282bbe82b9f",
                 "Designator": "SW11",
-                "LCSC Part Name": "K2-1102SP-C4SC-04 贴片",
-                "Supplier Part": "C127509",
-                "Manufacturer": "韩国韩荣",
-                "Manufacturer Part": "K2-1102SP-C4SC-04",
-                "Supplier Footprint": "SMD-4P,6x6mm",
-                "JLCPCB Part Class": "Extended Part",
-                "Datasheet": "https://item.szlcsc.com/datasheet/K2-1102SP-C4SC-04/138792.html",
+                "LCSC Part Name": "5.1*5.1*1.5mm 立贴 轻触开关",
+                "Supplier Part": "C318884",
+                "Manufacturer": "XKB Connection(中国星坤)",
+                "Manufacturer Part": "TS-1187A-B-A-B",
+                "Supplier Footprint": "SMD-4P,5.1x5.1mm",
+                "JLCPCB Part Class": "Basic Part",
+                "Datasheet": "https://item.szlcsc.com/datasheet/TS-1187A-B-A-B/299976.html",
                 "Supplier": "LCSC",
-                "3D Model": "72c8e5cad29845a292897855f9cded0a|0819f05c4eef4c71ace90d822a990e87",
-                "3D Model Title": "KEY-SMD_4P-L6.0-W6.0-P4.50-LS9.5-BL",
-                "3D Model Transform": "354.33,236.22,0,90,0,0,0,0,0",
+                "3D Model": "56992f66d31b474c84a0c3bd0a81f82f|0819f05c4eef4c71ace90d822a990e87",
+                "3D Model Title": "SW-SMD_4P-L5.1-W5.1-P3.70-LS6.5-TL_H1.5",
+                "3D Model Transform": "255.905,204.76337,0,0,0,0,0,0,0",
                 "Circuit": "单刀单掷",
                 "Actuator Style": "圆形按钮",
-                "Operating Force": "2.5N",
+                "Operating Force": "1.6N",
                 "Mounting Type": "立贴",
-                "Length": "6mm",
-                "Width": "6mm",
-                "Switch Height": "5mm",
+                "Length": "5.1mm",
+                "Width": "5.1mm",
+                "Switch Height": "1.5mm",
+                "with Bracket": "不带支架",
                 "Contact Current": "50mA",
                 "Voltage Rating": "12V",
-                "With Lamp": "-",
+                "Actuator/Cap Color": "金色",
+                "With Lamp": "无",
                 "Life": "10万次",
-                "Operating Temperature": "-25℃~+85℃",
+                "Operating Temperature": "-30℃~+85℃",
                 "Name": "={Manufacturer Part}",
-                "Description": "电路结构:单刀单掷;按钮形状:圆形按钮;作用力:2.5N;安装方式:立贴;开关长度:6mm;开关宽度:6mm;开关高度:5mm;触点电流:50mA;额定电压:12V;带灯:-;工作寿命:10万次;",
+                "Description": "电路结构:单刀单掷;按钮形状:圆形按钮;作用力:1.6N;安装方式:立贴;开关长度:5.1mm;开关宽度:5.1mm;开关高度:1.5mm;带支架:不带支架;触点电流:50mA;额定电压:12V;带灯:无;工作寿命:10万次;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2394",
-                "DeviceName": "K2-1102SP-C4SC-04",
-                "FootprintName": "KEY-SMD_4P-L6.0-W6.0-P4.50-LS9.5-BL"
+                "Channel ID": "$1I2757",
+                "DeviceName": "TS-1187A-B-A-B",
+                "FootprintName": "SW-SMD_4P-L5.1-W5.1-P3.70-LS6.5-TL_H1.5"
             },
             "altLibs": {
                 "devices": [],
@@ -3455,7 +3447,7 @@
             },
             "pinInfoMap": {
                 "1": {
-                    "name": "1",
+                    "name": "A",
                     "number": "1",
                     "net": "KEY_PREV_RAW",
                     "pinClass": "",
@@ -3465,7 +3457,7 @@
                     }
                 },
                 "2": {
-                    "name": "2",
+                    "name": "B",
                     "number": "2",
                     "net": "",
                     "pinClass": "",
@@ -3475,7 +3467,7 @@
                     }
                 },
                 "3": {
-                    "name": "3",
+                    "name": "C",
                     "number": "3",
                     "net": "GND",
                     "pinClass": "",
@@ -3485,7 +3477,7 @@
                     }
                 },
                 "4": {
-                    "name": "4",
+                    "name": "D",
                     "number": "4",
                     "net": "",
                     "pinClass": "",
@@ -3496,9 +3488,9 @@
                 }
             }
         },
-        "R25": {
+        "gge45": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge45",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
                 "Device": "efccca73da84de4a",
@@ -3526,7 +3518,7 @@
                 "Description": "电阻类型:-;阻值:100kΩ;精度:±1%;功率:-;最大工作电压:-;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2395",
+                "Channel ID": "$1I2758",
                 "DeviceName": "0805W8F1003T5E (SMT业务专用)",
                 "FootprintName": "R0805"
             },
@@ -3557,9 +3549,9 @@
                 }
             }
         },
-        "R26": {
+        "gge46": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge46",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
                 "Device": "cd37203ef2f22558",
@@ -3589,7 +3581,7 @@
                 "Description": "电阻类型:厚膜电阻;阻值:1kΩ;精度:±1%;功率:125mW;最大工作电压:150V;温度系数:±100ppm/℃;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2396",
+                "Channel ID": "$1I2759",
                 "DeviceName": "0805W8F1001T5E",
                 "FootprintName": "R0805"
             },
@@ -3620,9 +3612,9 @@
                 }
             }
         },
-        "C30": {
+        "gge47": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge47",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
                 "Device": "0c18de07425a2e1b",
@@ -3649,7 +3641,7 @@
                 "Description": "容值:100nF;精度:±10%;额定电压:50V;温度系数:X7R;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2397",
+                "Channel ID": "$1I2760",
                 "DeviceName": "CC0805KRX7R9BB104",
                 "FootprintName": "C0805"
             },
@@ -3680,46 +3672,48 @@
                 }
             }
         },
-        "SW12": {
+        "gge48": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge48",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
-                "Device": "9f86d3c89463115b",
-                "Footprint": "9373aca38f570be7",
+                "Device": "367dc516a376e6c9",
+                "Footprint": "0417a9296db56c76",
                 "PCB Layer": "Default",
-                "Symbol": "5cfeec6697ef022b",
+                "Symbol": "7f91b282bbe82b9f",
                 "Designator": "SW12",
-                "LCSC Part Name": "K2-1102SP-C4SC-04 贴片",
-                "Supplier Part": "C127509",
-                "Manufacturer": "韩国韩荣",
-                "Manufacturer Part": "K2-1102SP-C4SC-04",
-                "Supplier Footprint": "SMD-4P,6x6mm",
-                "JLCPCB Part Class": "Extended Part",
-                "Datasheet": "https://item.szlcsc.com/datasheet/K2-1102SP-C4SC-04/138792.html",
+                "LCSC Part Name": "5.1*5.1*1.5mm 立贴 轻触开关",
+                "Supplier Part": "C318884",
+                "Manufacturer": "XKB Connection(中国星坤)",
+                "Manufacturer Part": "TS-1187A-B-A-B",
+                "Supplier Footprint": "SMD-4P,5.1x5.1mm",
+                "JLCPCB Part Class": "Basic Part",
+                "Datasheet": "https://item.szlcsc.com/datasheet/TS-1187A-B-A-B/299976.html",
                 "Supplier": "LCSC",
-                "3D Model": "72c8e5cad29845a292897855f9cded0a|0819f05c4eef4c71ace90d822a990e87",
-                "3D Model Title": "KEY-SMD_4P-L6.0-W6.0-P4.50-LS9.5-BL",
-                "3D Model Transform": "354.33,236.22,0,90,0,0,0,0,0",
+                "3D Model": "56992f66d31b474c84a0c3bd0a81f82f|0819f05c4eef4c71ace90d822a990e87",
+                "3D Model Title": "SW-SMD_4P-L5.1-W5.1-P3.70-LS6.5-TL_H1.5",
+                "3D Model Transform": "255.905,204.76337,0,0,0,0,0,0,0",
                 "Circuit": "单刀单掷",
                 "Actuator Style": "圆形按钮",
-                "Operating Force": "2.5N",
+                "Operating Force": "1.6N",
                 "Mounting Type": "立贴",
-                "Length": "6mm",
-                "Width": "6mm",
-                "Switch Height": "5mm",
+                "Length": "5.1mm",
+                "Width": "5.1mm",
+                "Switch Height": "1.5mm",
+                "with Bracket": "不带支架",
                 "Contact Current": "50mA",
                 "Voltage Rating": "12V",
-                "With Lamp": "-",
+                "Actuator/Cap Color": "金色",
+                "With Lamp": "无",
                 "Life": "10万次",
-                "Operating Temperature": "-25℃~+85℃",
+                "Operating Temperature": "-30℃~+85℃",
                 "Name": "={Manufacturer Part}",
-                "Description": "电路结构:单刀单掷;按钮形状:圆形按钮;作用力:2.5N;安装方式:立贴;开关长度:6mm;开关宽度:6mm;开关高度:5mm;触点电流:50mA;额定电压:12V;带灯:-;工作寿命:10万次;",
+                "Description": "电路结构:单刀单掷;按钮形状:圆形按钮;作用力:1.6N;安装方式:立贴;开关长度:5.1mm;开关宽度:5.1mm;开关高度:1.5mm;带支架:不带支架;触点电流:50mA;额定电压:12V;带灯:无;工作寿命:10万次;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2398",
-                "DeviceName": "K2-1102SP-C4SC-04",
-                "FootprintName": "KEY-SMD_4P-L6.0-W6.0-P4.50-LS9.5-BL"
+                "Channel ID": "$1I2761",
+                "DeviceName": "TS-1187A-B-A-B",
+                "FootprintName": "SW-SMD_4P-L5.1-W5.1-P3.70-LS6.5-TL_H1.5"
             },
             "altLibs": {
                 "devices": [],
@@ -3727,7 +3721,7 @@
             },
             "pinInfoMap": {
                 "1": {
-                    "name": "1",
+                    "name": "A",
                     "number": "1",
                     "net": "KEY_OK_RAW",
                     "pinClass": "",
@@ -3737,7 +3731,7 @@
                     }
                 },
                 "2": {
-                    "name": "2",
+                    "name": "B",
                     "number": "2",
                     "net": "",
                     "pinClass": "",
@@ -3747,7 +3741,7 @@
                     }
                 },
                 "3": {
-                    "name": "3",
+                    "name": "C",
                     "number": "3",
                     "net": "GND",
                     "pinClass": "",
@@ -3757,7 +3751,7 @@
                     }
                 },
                 "4": {
-                    "name": "4",
+                    "name": "D",
                     "number": "4",
                     "net": "",
                     "pinClass": "",
@@ -3768,9 +3762,9 @@
                 }
             }
         },
-        "R27": {
+        "gge49": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge49",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
                 "Device": "efccca73da84de4a",
@@ -3798,7 +3792,7 @@
                 "Description": "电阻类型:-;阻值:100kΩ;精度:±1%;功率:-;最大工作电压:-;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2399",
+                "Channel ID": "$1I2762",
                 "DeviceName": "0805W8F1003T5E (SMT业务专用)",
                 "FootprintName": "R0805"
             },
@@ -3829,9 +3823,9 @@
                 }
             }
         },
-        "R28": {
+        "gge50": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge50",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
                 "Device": "cd37203ef2f22558",
@@ -3861,7 +3855,7 @@
                 "Description": "电阻类型:厚膜电阻;阻值:1kΩ;精度:±1%;功率:125mW;最大工作电压:150V;温度系数:±100ppm/℃;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2400",
+                "Channel ID": "$1I2763",
                 "DeviceName": "0805W8F1001T5E",
                 "FootprintName": "R0805"
             },
@@ -3892,9 +3886,9 @@
                 }
             }
         },
-        "C31": {
+        "gge51": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge51",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
                 "Device": "0c18de07425a2e1b",
@@ -3921,7 +3915,7 @@
                 "Description": "容值:100nF;精度:±10%;额定电压:50V;温度系数:X7R;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2401",
+                "Channel ID": "$1I2764",
                 "DeviceName": "CC0805KRX7R9BB104",
                 "FootprintName": "C0805"
             },
@@ -3952,46 +3946,48 @@
                 }
             }
         },
-        "SW13": {
+        "gge52": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge52",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
-                "Device": "9f86d3c89463115b",
-                "Footprint": "9373aca38f570be7",
+                "Device": "367dc516a376e6c9",
+                "Footprint": "0417a9296db56c76",
                 "PCB Layer": "Default",
-                "Symbol": "5cfeec6697ef022b",
+                "Symbol": "7f91b282bbe82b9f",
                 "Designator": "SW13",
-                "LCSC Part Name": "K2-1102SP-C4SC-04 贴片",
-                "Supplier Part": "C127509",
-                "Manufacturer": "韩国韩荣",
-                "Manufacturer Part": "K2-1102SP-C4SC-04",
-                "Supplier Footprint": "SMD-4P,6x6mm",
-                "JLCPCB Part Class": "Extended Part",
-                "Datasheet": "https://item.szlcsc.com/datasheet/K2-1102SP-C4SC-04/138792.html",
+                "LCSC Part Name": "5.1*5.1*1.5mm 立贴 轻触开关",
+                "Supplier Part": "C318884",
+                "Manufacturer": "XKB Connection(中国星坤)",
+                "Manufacturer Part": "TS-1187A-B-A-B",
+                "Supplier Footprint": "SMD-4P,5.1x5.1mm",
+                "JLCPCB Part Class": "Basic Part",
+                "Datasheet": "https://item.szlcsc.com/datasheet/TS-1187A-B-A-B/299976.html",
                 "Supplier": "LCSC",
-                "3D Model": "72c8e5cad29845a292897855f9cded0a|0819f05c4eef4c71ace90d822a990e87",
-                "3D Model Title": "KEY-SMD_4P-L6.0-W6.0-P4.50-LS9.5-BL",
-                "3D Model Transform": "354.33,236.22,0,90,0,0,0,0,0",
+                "3D Model": "56992f66d31b474c84a0c3bd0a81f82f|0819f05c4eef4c71ace90d822a990e87",
+                "3D Model Title": "SW-SMD_4P-L5.1-W5.1-P3.70-LS6.5-TL_H1.5",
+                "3D Model Transform": "255.905,204.76337,0,0,0,0,0,0,0",
                 "Circuit": "单刀单掷",
                 "Actuator Style": "圆形按钮",
-                "Operating Force": "2.5N",
+                "Operating Force": "1.6N",
                 "Mounting Type": "立贴",
-                "Length": "6mm",
-                "Width": "6mm",
-                "Switch Height": "5mm",
+                "Length": "5.1mm",
+                "Width": "5.1mm",
+                "Switch Height": "1.5mm",
+                "with Bracket": "不带支架",
                 "Contact Current": "50mA",
                 "Voltage Rating": "12V",
-                "With Lamp": "-",
+                "Actuator/Cap Color": "金色",
+                "With Lamp": "无",
                 "Life": "10万次",
-                "Operating Temperature": "-25℃~+85℃",
+                "Operating Temperature": "-30℃~+85℃",
                 "Name": "={Manufacturer Part}",
-                "Description": "电路结构:单刀单掷;按钮形状:圆形按钮;作用力:2.5N;安装方式:立贴;开关长度:6mm;开关宽度:6mm;开关高度:5mm;触点电流:50mA;额定电压:12V;带灯:-;工作寿命:10万次;",
+                "Description": "电路结构:单刀单掷;按钮形状:圆形按钮;作用力:1.6N;安装方式:立贴;开关长度:5.1mm;开关宽度:5.1mm;开关高度:1.5mm;带支架:不带支架;触点电流:50mA;额定电压:12V;带灯:无;工作寿命:10万次;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2402",
-                "DeviceName": "K2-1102SP-C4SC-04",
-                "FootprintName": "KEY-SMD_4P-L6.0-W6.0-P4.50-LS9.5-BL"
+                "Channel ID": "$1I2765",
+                "DeviceName": "TS-1187A-B-A-B",
+                "FootprintName": "SW-SMD_4P-L5.1-W5.1-P3.70-LS6.5-TL_H1.5"
             },
             "altLibs": {
                 "devices": [],
@@ -3999,7 +3995,7 @@
             },
             "pinInfoMap": {
                 "1": {
-                    "name": "1",
+                    "name": "A",
                     "number": "1",
                     "net": "KEY_NEXT_RAW",
                     "pinClass": "",
@@ -4009,7 +4005,7 @@
                     }
                 },
                 "2": {
-                    "name": "2",
+                    "name": "B",
                     "number": "2",
                     "net": "",
                     "pinClass": "",
@@ -4019,7 +4015,7 @@
                     }
                 },
                 "3": {
-                    "name": "3",
+                    "name": "C",
                     "number": "3",
                     "net": "GND",
                     "pinClass": "",
@@ -4029,7 +4025,7 @@
                     }
                 },
                 "4": {
-                    "name": "4",
+                    "name": "D",
                     "number": "4",
                     "net": "",
                     "pinClass": "",
@@ -4040,9 +4036,9 @@
                 }
             }
         },
-        "R29": {
+        "gge53": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge53",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
                 "Device": "efccca73da84de4a",
@@ -4070,7 +4066,7 @@
                 "Description": "电阻类型:-;阻值:100kΩ;精度:±1%;功率:-;最大工作电压:-;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2403",
+                "Channel ID": "$1I2766",
                 "DeviceName": "0805W8F1003T5E (SMT业务专用)",
                 "FootprintName": "R0805"
             },
@@ -4101,9 +4097,9 @@
                 }
             }
         },
-        "R30": {
+        "gge54": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge54",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
                 "Device": "cd37203ef2f22558",
@@ -4133,7 +4129,7 @@
                 "Description": "电阻类型:厚膜电阻;阻值:1kΩ;精度:±1%;功率:125mW;最大工作电压:150V;温度系数:±100ppm/℃;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2404",
+                "Channel ID": "$1I2767",
                 "DeviceName": "0805W8F1001T5E",
                 "FootprintName": "R0805"
             },
@@ -4164,9 +4160,9 @@
                 }
             }
         },
-        "C32": {
+        "gge55": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge55",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
                 "Device": "0c18de07425a2e1b",
@@ -4193,7 +4189,7 @@
                 "Description": "容值:100nF;精度:±10%;额定电压:50V;温度系数:X7R;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2405",
+                "Channel ID": "$1I2768",
                 "DeviceName": "CC0805KRX7R9BB104",
                 "FootprintName": "C0805"
             },
@@ -4224,10 +4220,10 @@
                 }
             }
         },
-        "SW14": {
+        "gge56": {
             "props": {
-                "Unique ID": "",
-                "Add into BOM": "yes",
+                "Unique ID": "gge56",
+                "Add into BOM": "no",
                 "Convert to PCB": "yes",
                 "Device": "9f86d3c89463115b",
                 "Footprint": "9373aca38f570be7",
@@ -4261,7 +4257,7 @@
                 "Description": "电路结构:单刀单掷;按钮形状:圆形按钮;作用力:2.5N;安装方式:立贴;开关长度:6mm;开关宽度:6mm;开关高度:5mm;触点电流:50mA;额定电压:12V;带灯:-;工作寿命:10万次;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2406",
+                "Channel ID": "$1I2769",
                 "DeviceName": "K2-1102SP-C4SC-04",
                 "FootprintName": "KEY-SMD_4P-L6.0-W6.0-P4.50-LS9.5-BL"
             },
@@ -4312,9 +4308,9 @@
                 }
             }
         },
-        "J13": {
+        "gge57": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge57",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
                 "Device": "349611905575457d",
@@ -4353,7 +4349,7 @@
                 "Description": "插针结构:1x5P;间距:2.54mm;行距:-;圆针/方针:方针;安装方式:直插;排数:单排;总PIN位数:5P;额定电流:3A;额定电压:250V;配合针长度:6.1mm;塑高:2.5mm;端接针长度:3mm;触头材质:黄铜;触头镀层:金;工作温度:-40℃~+105℃;颜色:黑色;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2407",
+                "Channel ID": "$1I2770",
                 "DeviceName": "PZ254V-11-05P",
                 "FootprintName": "HDR-TH_5P-P2.54-V-M"
             },
@@ -4414,9 +4410,9 @@
                 }
             }
         },
-        "Q11": {
+        "gge58": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge58",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
                 "Device": "690732e3cce68fed",
@@ -4451,7 +4447,7 @@
                 "Description": "数量:1个P沟道;漏源电压(Vdss):30V;连续漏极电流(Id):4A;导通电阻(RDS(on)):47mΩ@10V；85mΩ@2.5V；60mΩ@4.5V;耗散功率(Pd):-;阈值电压(Vgs(th)):900mV;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2408",
+                "Channel ID": "$1I2771",
                 "DeviceName": "AO3401A_C15127",
                 "FootprintName": "SOT-23_L2.9-W1.3-P1.90-LS2.4-BR"
             },
@@ -4463,7 +4459,7 @@
                 "1": {
                     "name": "G",
                     "number": "1",
-                    "net": "$1N2513",
+                    "net": "$1N2892",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -4492,9 +4488,9 @@
                 }
             }
         },
-        "R31": {
+        "gge59": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge59",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
                 "Device": "efccca73da84de4a",
@@ -4522,7 +4518,7 @@
                 "Description": "电阻类型:-;阻值:100kΩ;精度:±1%;功率:-;最大工作电压:-;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2409",
+                "Channel ID": "$1I2772",
                 "DeviceName": "0805W8F1003T5E (SMT业务专用)",
                 "FootprintName": "R0805"
             },
@@ -4544,7 +4540,7 @@
                 "2": {
                     "name": "2",
                     "number": "2",
-                    "net": "$1N2513",
+                    "net": "$1N2892",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -4553,9 +4549,9 @@
                 }
             }
         },
-        "C36": {
+        "gge60": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge60",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
                 "Device": "0c18de07425a2e1b",
@@ -4582,7 +4578,7 @@
                 "Description": "容值:100nF;精度:±10%;额定电压:50V;温度系数:X7R;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2410",
+                "Channel ID": "$1I2773",
                 "DeviceName": "CC0805KRX7R9BB104",
                 "FootprintName": "C0805"
             },
@@ -4604,7 +4600,7 @@
                 "2": {
                     "name": "2",
                     "number": "2",
-                    "net": "$1N2513",
+                    "net": "$1N2892",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -4613,9 +4609,9 @@
                 }
             }
         },
-        "R41": {
+        "gge61": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge61",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
                 "Device": "02f5454f3f0245d5",
@@ -4645,7 +4641,7 @@
                 "Description": "电阻类型:厚膜电阻;阻值:10kΩ;精度:±1%;功率:125mW;工作电压:150V;温度系数:±100ppm/℃;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2411",
+                "Channel ID": "$1I2774",
                 "DeviceName": "0805W8F1002T5E_C17414",
                 "FootprintName": "R0805"
             },
@@ -4657,7 +4653,7 @@
                 "1": {
                     "name": "1",
                     "number": "1",
-                    "net": "$1N2513",
+                    "net": "$1N2892",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -4676,9 +4672,9 @@
                 }
             }
         },
-        "C33": {
+        "gge62": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge62",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
                 "Device": "63ce263d64728a8a",
@@ -4705,7 +4701,7 @@
                 "Description": "容值:10uF;精度:±10%;额定电压:50V;温度系数:X5R;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2412",
+                "Channel ID": "$1I2775",
                 "DeviceName": "CL31A106KBHNNNE",
                 "FootprintName": "C1206"
             },
@@ -4736,9 +4732,9 @@
                 }
             }
         },
-        "C34": {
+        "gge63": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge63",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
                 "Device": "0c18de07425a2e1b",
@@ -4765,7 +4761,7 @@
                 "Description": "容值:100nF;精度:±10%;额定电压:50V;温度系数:X7R;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2413",
+                "Channel ID": "$1I2776",
                 "DeviceName": "CC0805KRX7R9BB104",
                 "FootprintName": "C0805"
             },
@@ -4796,9 +4792,9 @@
                 }
             }
         },
-        "J12": {
+        "gge64": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge64",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
                 "Device": "ca1da8903fa2629a",
@@ -4828,7 +4824,7 @@
                 "Description": "卡连接方式:自弹式;卡类型:MicroSD卡(TF卡);连接器类型:卡座;本体最大高度:1.85mm;工作温度:-;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2414",
+                "Channel ID": "$1I2777",
                 "DeviceName": "TF-01A_C91145",
                 "FootprintName": "TF-SMD_TF-01A"
             },
@@ -4880,7 +4876,7 @@
                 "5": {
                     "name": "CLK(SCLK)",
                     "number": "5",
-                    "net": "$1N2526",
+                    "net": "$1N2905",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -4969,9 +4965,9 @@
                 }
             }
         },
-        "R33": {
+        "gge65": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge65",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
                 "Device": "02f5454f3f0245d5",
@@ -5001,7 +4997,7 @@
                 "Description": "电阻类型:厚膜电阻;阻值:10kΩ;精度:±1%;功率:125mW;工作电压:150V;温度系数:±100ppm/℃;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2415",
+                "Channel ID": "$1I2778",
                 "DeviceName": "0805W8F1002T5E_C17414",
                 "FootprintName": "R0805"
             },
@@ -5032,9 +5028,9 @@
                 }
             }
         },
-        "R34": {
+        "gge66": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge66",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
                 "Device": "02f5454f3f0245d5",
@@ -5064,7 +5060,7 @@
                 "Description": "电阻类型:厚膜电阻;阻值:10kΩ;精度:±1%;功率:125mW;工作电压:150V;温度系数:±100ppm/℃;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2416",
+                "Channel ID": "$1I2779",
                 "DeviceName": "0805W8F1002T5E_C17414",
                 "FootprintName": "R0805"
             },
@@ -5095,9 +5091,9 @@
                 }
             }
         },
-        "R35": {
+        "gge67": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge67",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
                 "Device": "02f5454f3f0245d5",
@@ -5127,7 +5123,7 @@
                 "Description": "电阻类型:厚膜电阻;阻值:10kΩ;精度:±1%;功率:125mW;工作电压:150V;温度系数:±100ppm/℃;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2417",
+                "Channel ID": "$1I2780",
                 "DeviceName": "0805W8F1002T5E_C17414",
                 "FootprintName": "R0805"
             },
@@ -5158,9 +5154,9 @@
                 }
             }
         },
-        "R36": {
+        "gge68": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge68",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
                 "Device": "02f5454f3f0245d5",
@@ -5190,7 +5186,7 @@
                 "Description": "电阻类型:厚膜电阻;阻值:10kΩ;精度:±1%;功率:125mW;工作电压:150V;温度系数:±100ppm/℃;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2418",
+                "Channel ID": "$1I2781",
                 "DeviceName": "0805W8F1002T5E_C17414",
                 "FootprintName": "R0805"
             },
@@ -5221,9 +5217,9 @@
                 }
             }
         },
-        "R32": {
+        "gge69": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge69",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
                 "Device": "02f5454f3f0245d5",
@@ -5253,7 +5249,7 @@
                 "Description": "电阻类型:厚膜电阻;阻值:10kΩ;精度:±1%;功率:125mW;工作电压:150V;温度系数:±100ppm/℃;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2419",
+                "Channel ID": "$1I2782",
                 "DeviceName": "0805W8F1002T5E_C17414",
                 "FootprintName": "R0805"
             },
@@ -5284,9 +5280,9 @@
                 }
             }
         },
-        "R37": {
+        "gge70": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge70",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
                 "Device": "39410f67368c7e58",
@@ -5316,7 +5312,7 @@
                 "Description": "电阻类型:厚膜电阻;阻值:33Ω;精度:±1%;功率:125mW;工作电压:150V;温度系数:±200ppm/℃;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2420",
+                "Channel ID": "$1I2783",
                 "DeviceName": "0805W8F330JT5E",
                 "FootprintName": "R0805"
             },
@@ -5338,7 +5334,7 @@
                 "2": {
                     "name": "2",
                     "number": "2",
-                    "net": "$1N2526",
+                    "net": "$1N2905",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -5347,9 +5343,9 @@
                 }
             }
         },
-        "R40": {
+        "gge71": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge71",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
                 "Device": "701710efe11bf8f0",
@@ -5379,7 +5375,7 @@
                 "Description": "电阻类型:厚膜电阻;阻值:1MΩ;精度:±1%;功率:125mW;工作电压:150V;温度系数:±100ppm/℃;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2421",
+                "Channel ID": "$1I2784",
                 "DeviceName": "0805W8F1004T5E",
                 "FootprintName": "R0805"
             },
@@ -5410,9 +5406,9 @@
                 }
             }
         },
-        "C35": {
+        "gge72": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge72",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
                 "Device": "0c18de07425a2e1b",
@@ -5439,7 +5435,7 @@
                 "Description": "容值:100nF;精度:±10%;额定电压:50V;温度系数:X7R;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2422",
+                "Channel ID": "$1I2785",
                 "DeviceName": "CC0805KRX7R9BB104",
                 "FootprintName": "C0805"
             },
@@ -5470,9 +5466,9 @@
                 }
             }
         },
-        "Q12": {
+        "gge73": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge73",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
                 "Device": "690732e3cce68fed",
@@ -5507,7 +5503,7 @@
                 "Description": "数量:1个P沟道;漏源电压(Vdss):30V;连续漏极电流(Id):4A;导通电阻(RDS(on)):47mΩ@10V；85mΩ@2.5V；60mΩ@4.5V;耗散功率(Pd):-;阈值电压(Vgs(th)):900mV;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2423",
+                "Channel ID": "$1I2786",
                 "DeviceName": "AO3401A_C15127",
                 "FootprintName": "SOT-23_L2.9-W1.3-P1.90-LS2.4-BR"
             },
@@ -5519,7 +5515,7 @@
                 "1": {
                     "name": "G",
                     "number": "1",
-                    "net": "$1N2535",
+                    "net": "$1N2914",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -5548,9 +5544,9 @@
                 }
             }
         },
-        "R38": {
+        "gge74": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge74",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
                 "Device": "efccca73da84de4a",
@@ -5578,7 +5574,7 @@
                 "Description": "电阻类型:-;阻值:100kΩ;精度:±1%;功率:-;最大工作电压:-;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2424",
+                "Channel ID": "$1I2787",
                 "DeviceName": "0805W8F1003T5E (SMT业务专用)",
                 "FootprintName": "R0805"
             },
@@ -5600,7 +5596,7 @@
                 "2": {
                     "name": "2",
                     "number": "2",
-                    "net": "$1N2535",
+                    "net": "$1N2914",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -5609,9 +5605,9 @@
                 }
             }
         },
-        "C37": {
+        "gge75": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge75",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
                 "Device": "0c18de07425a2e1b",
@@ -5638,7 +5634,7 @@
                 "Description": "容值:100nF;精度:±10%;额定电压:50V;温度系数:X7R;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2425",
+                "Channel ID": "$1I2788",
                 "DeviceName": "CC0805KRX7R9BB104",
                 "FootprintName": "C0805"
             },
@@ -5660,7 +5656,7 @@
                 "2": {
                     "name": "2",
                     "number": "2",
-                    "net": "$1N2535",
+                    "net": "$1N2914",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -5669,9 +5665,9 @@
                 }
             }
         },
-        "R42": {
+        "gge76": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge76",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
                 "Device": "02f5454f3f0245d5",
@@ -5701,7 +5697,7 @@
                 "Description": "电阻类型:厚膜电阻;阻值:10kΩ;精度:±1%;功率:125mW;工作电压:150V;温度系数:±100ppm/℃;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2426",
+                "Channel ID": "$1I2789",
                 "DeviceName": "0805W8F1002T5E_C17414",
                 "FootprintName": "R0805"
             },
@@ -5713,7 +5709,7 @@
                 "1": {
                     "name": "1",
                     "number": "1",
-                    "net": "$1N2535",
+                    "net": "$1N2914",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -5732,9 +5728,9 @@
                 }
             }
         },
-        "R39": {
+        "gge77": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge77",
                 "Add into BOM": "no",
                 "Convert to PCB": "yes",
                 "Device": "389b07d76764aa77",
@@ -5764,7 +5760,7 @@
                 "Description": "电阻类型:厚膜电阻;阻值:0Ω;精度:±1%;功率:125mW;工作电压:150V;温度系数:±800ppm/℃;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2427",
+                "Channel ID": "$1I2790",
                 "DeviceName": "0805W8F0000T5E",
                 "FootprintName": "R0805"
             },
@@ -5795,9 +5791,9 @@
                 }
             }
         },
-        "C1": {
+        "gge78": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge78",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
                 "Device": "eebe6f35ca67e9c0",
@@ -5824,7 +5820,7 @@
                 "Description": "容值:4.7uF;精度:±10%;额定电压:50V;温度系数:X7R;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2428",
+                "Channel ID": "$1I2791",
                 "DeviceName": "CL31B475KBHNNNE",
                 "FootprintName": "C1206"
             },
@@ -5855,9 +5851,9 @@
                 }
             }
         },
-        "L1": {
+        "gge79": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge79",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
                 "Device": "9f2b1e838a2c9fff",
@@ -5886,7 +5882,7 @@
                 "Description": "电感值:47uH;精度:±20%;额定电流:420mA;饱和电流(Isat):570mA;类型:-;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2429",
+                "Channel ID": "$1I2792",
                 "DeviceName": "NR4018T470M",
                 "FootprintName": "IND-SMD_L4.0-W4.0_HPC4018BM"
             },
@@ -5908,7 +5904,7 @@
                 "2": {
                     "name": "2",
                     "number": "2",
-                    "net": "$1N2538",
+                    "net": "$1N2917",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -5917,9 +5913,9 @@
                 }
             }
         },
-        "Q1": {
+        "gge80": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge80",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
                 "Device": "9121a4f29ef535d8",
@@ -5956,7 +5952,7 @@
                 "Description": "数量:1个N沟道;漏源电压(Vdss):30V;连续漏极电流(Id):1.5A;导通电阻(RDS(on)):132mΩ@10V;耗散功率(Pd):400mW;阈值电压(Vgs(th)):1.5V;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2430",
+                "Channel ID": "$1I2793",
                 "DeviceName": "SI1308EDL-T1-GE3",
                 "FootprintName": "SOT-323_L2.0-W1.3-P1.30-LS2.1-BR"
             },
@@ -5988,7 +5984,7 @@
                 "3": {
                     "name": "D",
                     "number": "3",
-                    "net": "$1N2538",
+                    "net": "$1N2917",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -5997,9 +5993,9 @@
                 }
             }
         },
-        "R2": {
+        "gge81": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge81",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
                 "Device": "1ee6202292e88101",
@@ -6029,7 +6025,7 @@
                 "Description": "电阻类型:厚膜电阻;阻值:2.2Ω;精度:±1%;功率:125mW;工作电压:150V;温度系数:±200ppm/℃;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2431",
+                "Channel ID": "$1I2794",
                 "DeviceName": "RC0805FR-072R2L",
                 "FootprintName": "R0805"
             },
@@ -6060,9 +6056,9 @@
                 }
             }
         },
-        "R1": {
+        "gge82": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge82",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
                 "Device": "d83c2a5d30a86af2",
@@ -6092,7 +6088,7 @@
                 "Description": "电阻类型:厚膜电阻;阻值:10kΩ;精度:±1%;功率:125mW;工作电压:150V;温度系数:±100ppm/℃;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2432",
+                "Channel ID": "$1I2795",
                 "DeviceName": "0805W8F1002T5E",
                 "FootprintName": "R0805"
             },
@@ -6123,9 +6119,9 @@
                 }
             }
         },
-        "D1": {
+        "gge83": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge83",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
                 "Device": "fb26483e1d4a6789",
@@ -6154,7 +6150,7 @@
                 "Description": "正向压降(Vf):430mV@500mA;直流反向耐压(Vr):30V;整流电流:500mA;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2433",
+                "Channel ID": "$1I2796",
                 "DeviceName": "MBR0530T1G",
                 "FootprintName": "SOD-123_L2.7-W1.6-LS3.7-RD-1"
             },
@@ -6176,7 +6172,7 @@
                 "2": {
                     "name": "A",
                     "number": "2",
-                    "net": "$1N2538",
+                    "net": "$1N2917",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -6185,9 +6181,9 @@
                 }
             }
         },
-        "C10": {
+        "gge84": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge84",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
                 "Device": "b4317ff6d730d8c2",
@@ -6214,7 +6210,7 @@
                 "Description": "容值:4.7uF;精度:±10%;额定电压:50V;温度系数:X7R;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2434",
+                "Channel ID": "$1I2797",
                 "DeviceName": "0805B475K500NT",
                 "FootprintName": "C0805"
             },
@@ -6245,9 +6241,9 @@
                 }
             }
         },
-        "C11": {
+        "gge85": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge85",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
                 "Device": "b4317ff6d730d8c2",
@@ -6274,7 +6270,7 @@
                 "Description": "容值:4.7uF;精度:±10%;额定电压:50V;温度系数:X7R;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2435",
+                "Channel ID": "$1I2798",
                 "DeviceName": "0805B475K500NT",
                 "FootprintName": "C0805"
             },
@@ -6286,7 +6282,7 @@
                 "1": {
                     "name": "1",
                     "number": "1",
-                    "net": "$1N2538",
+                    "net": "$1N2917",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -6296,7 +6292,7 @@
                 "2": {
                     "name": "2",
                     "number": "2",
-                    "net": "$1N2542",
+                    "net": "$1N2921",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -6305,9 +6301,9 @@
                 }
             }
         },
-        "D2": {
+        "gge86": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge86",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
                 "Device": "fb26483e1d4a6789",
@@ -6336,7 +6332,7 @@
                 "Description": "正向压降(Vf):430mV@500mA;直流反向耐压(Vr):30V;整流电流:500mA;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2436",
+                "Channel ID": "$1I2799",
                 "DeviceName": "MBR0530T1G",
                 "FootprintName": "SOD-123_L2.7-W1.6-LS3.7-RD-1"
             },
@@ -6358,7 +6354,7 @@
                 "2": {
                     "name": "A",
                     "number": "2",
-                    "net": "$1N2542",
+                    "net": "$1N2921",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -6367,9 +6363,9 @@
                 }
             }
         },
-        "D3": {
+        "gge87": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge87",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
                 "Device": "fb26483e1d4a6789",
@@ -6398,7 +6394,7 @@
                 "Description": "正向压降(Vf):430mV@500mA;直流反向耐压(Vr):30V;整流电流:500mA;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2437",
+                "Channel ID": "$1I2800",
                 "DeviceName": "MBR0530T1G",
                 "FootprintName": "SOD-123_L2.7-W1.6-LS3.7-RD-1"
             },
@@ -6410,7 +6406,7 @@
                 "1": {
                     "name": "C",
                     "number": "1",
-                    "net": "$1N2542",
+                    "net": "$1N2921",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -6429,9 +6425,9 @@
                 }
             }
         },
-        "C12": {
+        "gge88": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge88",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
                 "Device": "b4317ff6d730d8c2",
@@ -6458,7 +6454,7 @@
                 "Description": "容值:4.7uF;精度:±10%;额定电压:50V;温度系数:X7R;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2438",
+                "Channel ID": "$1I2801",
                 "DeviceName": "0805B475K500NT",
                 "FootprintName": "C0805"
             },
@@ -6489,9 +6485,9 @@
                 }
             }
         },
-        "P1": {
+        "gge89": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge89",
                 "Add into BOM": "no",
                 "Convert to PCB": "yes",
                 "Device": "adfc2aab1f391b49",
@@ -6502,7 +6498,7 @@
                 "Name": "",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2439",
+                "Channel ID": "$1I2802",
                 "Manufacturer": "",
                 "Manufacturer Part": "",
                 "Supplier": "",
@@ -6548,7 +6544,7 @@
                 "4": {
                     "name": "4",
                     "number": "4",
-                    "net": "$1N2563",
+                    "net": "$1N2942",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -6558,7 +6554,7 @@
                 "5": {
                     "name": "5",
                     "number": "5",
-                    "net": "$1N2562",
+                    "net": "$1N2941",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -6688,7 +6684,7 @@
                 "18": {
                     "name": "18",
                     "number": "18",
-                    "net": "$1N2561",
+                    "net": "$1N2940",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -6698,7 +6694,7 @@
                 "19": {
                     "name": "19",
                     "number": "19",
-                    "net": "$1N2560",
+                    "net": "$1N2939",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -6708,7 +6704,7 @@
                 "20": {
                     "name": "20",
                     "number": "20",
-                    "net": "$1N2559",
+                    "net": "$1N2938",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -6728,7 +6724,7 @@
                 "22": {
                     "name": "22",
                     "number": "22",
-                    "net": "$1N2558",
+                    "net": "$1N2937",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -6748,7 +6744,7 @@
                 "24": {
                     "name": "24",
                     "number": "24",
-                    "net": "$1N2557",
+                    "net": "$1N2936",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -6757,9 +6753,9 @@
                 }
             }
         },
-        "C9": {
+        "gge90": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge90",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
                 "Device": "ac629f65cdd2db8d",
@@ -6786,7 +6782,7 @@
                 "Description": "容值:1uF;精度:±10%;额定电压:50V;温度系数:X7R;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2440",
+                "Channel ID": "$1I2803",
                 "DeviceName": "CL21B105KBFNNNE",
                 "FootprintName": "C0805"
             },
@@ -6798,7 +6794,7 @@
                 "1": {
                     "name": "1",
                     "number": "1",
-                    "net": "$1N2557",
+                    "net": "$1N2936",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -6817,9 +6813,9 @@
                 }
             }
         },
-        "C8": {
+        "gge91": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge91",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
                 "Device": "ac629f65cdd2db8d",
@@ -6846,7 +6842,7 @@
                 "Description": "容值:1uF;精度:±10%;额定电压:50V;温度系数:X7R;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2441",
+                "Channel ID": "$1I2804",
                 "DeviceName": "CL21B105KBFNNNE",
                 "FootprintName": "C0805"
             },
@@ -6858,7 +6854,7 @@
                 "1": {
                     "name": "1",
                     "number": "1",
-                    "net": "$1N2558",
+                    "net": "$1N2937",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -6877,9 +6873,9 @@
                 }
             }
         },
-        "C7": {
+        "gge92": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge92",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
                 "Device": "ac629f65cdd2db8d",
@@ -6906,7 +6902,7 @@
                 "Description": "容值:1uF;精度:±10%;额定电压:50V;温度系数:X7R;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2442",
+                "Channel ID": "$1I2805",
                 "DeviceName": "CL21B105KBFNNNE",
                 "FootprintName": "C0805"
             },
@@ -6918,7 +6914,7 @@
                 "1": {
                     "name": "1",
                     "number": "1",
-                    "net": "$1N2559",
+                    "net": "$1N2938",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -6937,9 +6933,9 @@
                 }
             }
         },
-        "C6": {
+        "gge93": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge93",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
                 "Device": "ac629f65cdd2db8d",
@@ -6966,7 +6962,7 @@
                 "Description": "容值:1uF;精度:±10%;额定电压:50V;温度系数:X7R;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2443",
+                "Channel ID": "$1I2806",
                 "DeviceName": "CL21B105KBFNNNE",
                 "FootprintName": "C0805"
             },
@@ -6978,7 +6974,7 @@
                 "1": {
                     "name": "1",
                     "number": "1",
-                    "net": "$1N2560",
+                    "net": "$1N2939",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -6997,9 +6993,9 @@
                 }
             }
         },
-        "C5": {
+        "gge94": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge94",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
                 "Device": "ac629f65cdd2db8d",
@@ -7026,7 +7022,7 @@
                 "Description": "容值:1uF;精度:±10%;额定电压:50V;温度系数:X7R;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2444",
+                "Channel ID": "$1I2807",
                 "DeviceName": "CL21B105KBFNNNE",
                 "FootprintName": "C0805"
             },
@@ -7038,7 +7034,7 @@
                 "1": {
                     "name": "1",
                     "number": "1",
-                    "net": "$1N2561",
+                    "net": "$1N2940",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -7057,9 +7053,9 @@
                 }
             }
         },
-        "C13": {
+        "gge95": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge95",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
                 "Device": "ac629f65cdd2db8d",
@@ -7086,7 +7082,7 @@
                 "Description": "容值:1uF;精度:±10%;额定电压:50V;温度系数:X7R;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2445",
+                "Channel ID": "$1I2808",
                 "DeviceName": "CL21B105KBFNNNE",
                 "FootprintName": "C0805"
             },
@@ -7117,9 +7113,9 @@
                 }
             }
         },
-        "C2": {
+        "gge96": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge96",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
                 "Device": "ac629f65cdd2db8d",
@@ -7146,7 +7142,7 @@
                 "Description": "容值:1uF;精度:±10%;额定电压:50V;温度系数:X7R;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2446",
+                "Channel ID": "$1I2809",
                 "DeviceName": "CL21B105KBFNNNE",
                 "FootprintName": "C0805"
             },
@@ -7177,9 +7173,9 @@
                 }
             }
         },
-        "C4": {
+        "gge97": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge97",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
                 "Device": "ac629f65cdd2db8d",
@@ -7206,7 +7202,7 @@
                 "Description": "容值:1uF;精度:±10%;额定电压:50V;温度系数:X7R;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2447",
+                "Channel ID": "$1I2810",
                 "DeviceName": "CL21B105KBFNNNE",
                 "FootprintName": "C0805"
             },
@@ -7218,7 +7214,7 @@
                 "1": {
                     "name": "1",
                     "number": "1",
-                    "net": "$1N2562",
+                    "net": "$1N2941",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -7237,9 +7233,9 @@
                 }
             }
         },
-        "C3": {
+        "gge98": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge98",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
                 "Device": "ac629f65cdd2db8d",
@@ -7266,7 +7262,7 @@
                 "Description": "容值:1uF;精度:±10%;额定电压:50V;温度系数:X7R;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2448",
+                "Channel ID": "$1I2811",
                 "DeviceName": "CL21B105KBFNNNE",
                 "FootprintName": "C0805"
             },
@@ -7278,7 +7274,7 @@
                 "1": {
                     "name": "1",
                     "number": "1",
-                    "net": "$1N2563",
+                    "net": "$1N2942",
                     "pinClass": "",
                     "pinDifferentialPairClass": "",
                     "props": {
@@ -7297,9 +7293,9 @@
                 }
             }
         },
-        "D13": {
+        "gge99": {
             "props": {
-                "Unique ID": "",
+                "Unique ID": "gge99",
                 "Add into BOM": "yes",
                 "Convert to PCB": "yes",
                 "Device": "e26291ea74517a5e",
@@ -7330,7 +7326,7 @@
                 "Description": "二极管配置:1个独立式;正向压降(Vf):1V@100mA;直流反向耐压(Vr):30V;整流电流:200mA;",
                 "Reuse Block": "",
                 "Group ID": "",
-                "Channel ID": "$1I2449",
+                "Channel ID": "$1I2812",
                 "DeviceName": "BAT54",
                 "FootprintName": "SOT-23-3_L2.9-W1.3-P1.90-LS2.4-BR"
             },
@@ -7424,14 +7420,14 @@
                     "TrackPhysics": ""
                 }
             },
-            "$1N2421": {
-                "net": "$1N2421",
+            "$1N2798": {
+                "net": "$1N2798",
                 "ruleMap": {
                     "TrackPhysics": ""
                 }
             },
-            "$1N2422": {
-                "net": "$1N2422",
+            "$1N2800": {
+                "net": "$1N2800",
                 "ruleMap": {
                     "TrackPhysics": ""
                 }
@@ -7454,26 +7450,26 @@
                     "TrackPhysics": ""
                 }
             },
-            "$1N2433": {
-                "net": "$1N2433",
+            "$1N2812": {
+                "net": "$1N2812",
                 "ruleMap": {
                     "TrackPhysics": ""
                 }
             },
-            "$1N2434": {
-                "net": "$1N2434",
+            "$1N2813": {
+                "net": "$1N2813",
                 "ruleMap": {
                     "TrackPhysics": ""
                 }
             },
-            "$1N2435": {
-                "net": "$1N2435",
+            "$1N2814": {
+                "net": "$1N2814",
                 "ruleMap": {
                     "TrackPhysics": ""
                 }
             },
-            "$1N2437": {
-                "net": "$1N2437",
+            "$1N2816": {
+                "net": "$1N2816",
                 "ruleMap": {
                     "TrackPhysics": ""
                 }
@@ -7502,8 +7498,8 @@
                     "TrackPhysics": ""
                 }
             },
-            "$1N2454": {
-                "net": "$1N2454",
+            "$1N2833": {
+                "net": "$1N2833",
                 "ruleMap": {
                     "TrackPhysics": ""
                 }
@@ -7640,8 +7636,8 @@
                     "TrackPhysics": ""
                 }
             },
-            "$1N2484": {
-                "net": "$1N2484",
+            "$1N2863": {
+                "net": "$1N2863",
                 "ruleMap": {
                     "TrackPhysics": ""
                 }
@@ -7670,8 +7666,8 @@
                     "TrackPhysics": ""
                 }
             },
-            "$1N2513": {
-                "net": "$1N2513",
+            "$1N2892": {
+                "net": "$1N2892",
                 "ruleMap": {
                     "TrackPhysics": ""
                 }
@@ -7682,14 +7678,14 @@
                     "TrackPhysics": ""
                 }
             },
-            "$1N2526": {
-                "net": "$1N2526",
+            "$1N2905": {
+                "net": "$1N2905",
                 "ruleMap": {
                     "TrackPhysics": ""
                 }
             },
-            "$1N2535": {
-                "net": "$1N2535",
+            "$1N2914": {
+                "net": "$1N2914",
                 "ruleMap": {
                     "TrackPhysics": ""
                 }
@@ -7700,8 +7696,8 @@
                     "TrackPhysics": ""
                 }
             },
-            "$1N2538": {
-                "net": "$1N2538",
+            "$1N2917": {
+                "net": "$1N2917",
                 "ruleMap": {
                     "TrackPhysics": ""
                 }
@@ -7724,8 +7720,8 @@
                     "TrackPhysics": ""
                 }
             },
-            "$1N2542": {
-                "net": "$1N2542",
+            "$1N2921": {
+                "net": "$1N2921",
                 "ruleMap": {
                     "TrackPhysics": ""
                 }
@@ -7736,44 +7732,44 @@
                     "TrackPhysics": ""
                 }
             },
-            "$1N2557": {
-                "net": "$1N2557",
+            "$1N2936": {
+                "net": "$1N2936",
                 "ruleMap": {
                     "TrackPhysics": ""
                 }
             },
-            "$1N2558": {
-                "net": "$1N2558",
+            "$1N2937": {
+                "net": "$1N2937",
                 "ruleMap": {
                     "TrackPhysics": ""
                 }
             },
-            "$1N2559": {
-                "net": "$1N2559",
+            "$1N2938": {
+                "net": "$1N2938",
                 "ruleMap": {
                     "TrackPhysics": ""
                 }
             },
-            "$1N2560": {
-                "net": "$1N2560",
+            "$1N2939": {
+                "net": "$1N2939",
                 "ruleMap": {
                     "TrackPhysics": ""
                 }
             },
-            "$1N2561": {
-                "net": "$1N2561",
+            "$1N2940": {
+                "net": "$1N2940",
                 "ruleMap": {
                     "TrackPhysics": ""
                 }
             },
-            "$1N2562": {
-                "net": "$1N2562",
+            "$1N2941": {
+                "net": "$1N2941",
                 "ruleMap": {
                     "TrackPhysics": ""
                 }
             },
-            "$1N2563": {
-                "net": "$1N2563",
+            "$1N2942": {
+                "net": "$1N2942",
                 "ruleMap": {
                     "TrackPhysics": ""
                 }

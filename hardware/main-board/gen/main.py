@@ -11,6 +11,8 @@ FP=dict(
  L4018='Inductor_SMD:L_Taiyo-Yuden_NR-40xx_HandSoldering',
  FUSE='Fuse:Fuse_1206_3216Metric_Pad1.42x1.75mm_HandSolder',
  USBC='Connector_USB:USB_C_Receptacle_HRO_TYPE-C-31-M-12',
+ # JLC EDA board uses: J10 SHOU HAN TYPE-C 16P QTWT (C5187472, all-SMD shell); SW11-13 TS-1187A-B-A-B (C318884, 1.5mm);
+ # SW14 DNP - the power key sits on a side key board wired to J13 pins 4/5.
  PH2='Connector_JST:JST_PH_B2B-PH-K_1x02_P2.00mm_Vertical',
  SD='Connector_Card:microSD_HC_Molex_104031-0811',
  SPDT='Button_Switch_SMD:SW_SPDT_PCM12', KEY='Button_Switch_THT:SW_PUSH_6mm', TACT='Button_Switch_SMD:SW_SPST_TL3342',
