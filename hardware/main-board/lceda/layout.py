@@ -366,12 +366,13 @@ W(sw, (380, 560), pin('D1', 2))
 W(sw, pin('C11', 1))
 
 # ============ H. 24P 金手指 ============
-P.rect(780, 170, 1350, 620, 'H. 墨水屏 24P 金手指（脚序照抄验证板 P1；暂用 24P 排针占位）')
+P.rect(780, 170, 1350, 620, 'H. 墨水屏 24P 金手指（脚序照抄验证板 P1；封装 EPD_24P_GoldFinger_P0.8mm）')
 epd = {'1': 'NC', '2': 'GDR', '3': 'RESE', '4': 'EPD_P4', '5': 'EPD_P5', '6': 'NC', '7': 'NC', '8': 'GND', '9': 'EPD_BUSY',
        '10': 'EPD_RST', '11': 'EPD_DC', '12': 'EPD_CS', '13': 'EPD_SCK', '14': 'EPD_DIN', '15': 'EPD_3V3', '16': 'EPD_3V3',
        '17': 'GND', '18': 'EPD_P18', '19': 'EPD_P19', '20': 'EPD_P20', '21': 'PREVGH', '22': 'EPD_P22', '23': 'PREVGL',
        '24': 'EPD_P24'}
-P.comp('P1', 'HDR24', 840, 410, 0, True, nets=epd, value='24P 金手指 0.8mm（占位）')
+P.comp('P1', 'EPD24', 840, 410, 0, True, nets=epd, value='24P 金手指 0.8mm')
+P.props['P1'] = {'addIntoBom': False}   # FPC gold fingers solder straight onto these pads: nothing to buy
 for n in ('2', '3', '9', '10', '11', '12', '13', '14', '21', '23'):
     lab(pin('P1', n), epd[n], 'R', 20)
 for n in ('8', '17'):
@@ -414,7 +415,7 @@ notes = [
     '说明',
     '1. 区内用导线连接；跨区信号用网络标签，电源用电源符号（VBUS / VSYS / +3V3 / SD_3V3 / EPD_3V3 / GND）。',
     '2. 网表与 hardware/main-board/gen/main.py（v0.1）一致；屏幕升压部分位号、取值、LCSC 编号照抄验证板 V1.0。',
-    '3. P1 暂用 2.54mm 24P 排针占位，正式版换成驱动板的 24P_golden_finger 封装（脚序不变）。',
+    '3. P1 用工程库封装 EPD_24P_GoldFinger_P0.8mm（0.8mm 间距，0.45×4mm 长圆焊盘，脚序不变），不进 BOM。',
     '4. GPIO：EPD 8–13，按键 4–7，SD 14–18/21，USB 19/20，电池 ADC 1，充电状态 2，USB 检测 38，SD 电源 39，屏电源 40。',
     '5. J12 第 9 脚 CD 卡检测接 GPIO41（SD_CD，1M 上拉到 +3V3）；U12 第 4 脚、D13 第 2 脚 NC。',
     '6. GPIO2 经 D13（BAT54）读 TP4056 CHRG：用内部上拉，低 = 充电中，高 = 未充电/充满/无 USB；内部上拉只在 VBUS_DET 为高时打开，睡眠前关闭。',

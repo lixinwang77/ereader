@@ -15,7 +15,7 @@ FP=dict(
  SD='Connector_Card:microSD_HC_Molex_104031-0811',
  SPDT='Button_Switch_SMD:SW_SPDT_PCM12', KEY='Button_Switch_THT:SW_PUSH_6mm', TACT='Button_Switch_SMD:SW_SPST_TL3342',
  HDR5='Connector_PinHeader_2.54mm:PinHeader_1x05_P2.54mm_Vertical', TP='TestPoint:TestPoint_Pad_D1.5mm',
- ESP='RF_Module:ESP32-S3-WROOM-1', EPD='ereader:EPD_24P_GoldenFinger_P0.8mm')
+ ESP='RF_Module:ESP32-S3-WROOM-1', EPD='ereader:EPD_24P_GoldFinger_P0.8mm')  # 0.8mm pitch, 24x 0.45x4mm oval pads; not in BOM
 def R(ref,val,x,y,a,b,fp=None,**kw): place(ref,'Device:R',val,x,y,{'1':a,'2':b},fp or FP['R'],extra=kw)
 def C(ref,val,x,y,a,b,fp=None,**kw): place(ref,'Device:C',val,x,y,{'1':a,'2':b},fp or FP['C'],extra=kw)
 def PF(ref,x,y,net): place(ref,'power:PWR_FLAG','PWR_FLAG',x,y,{'1':net},hide_val=True)
