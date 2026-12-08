@@ -30,13 +30,15 @@ put('R29', T, 6.5, 11.2); put('R30', T, 10.5, 11.2); put('C32', T, 14.5, 11.2)
 # ---------------- BOTTOM (back) ----------------
 put('J10', B, 33.5, 5.06, 180)                            # USB-C, mouth flush with the bottom edge
 # chin right: LEDs on the bottom edge (light pipe), CC / VBUS / charger power parts
-for x, r in zip((42.6, 44.4, 46.2, 48.0, 49.8, 51.6, 53.4, 55.2, 57.0), ('D11', 'D12', 'R13', 'R14', 'R10', 'R11', 'R16', 'R19', 'R20')):
+for x, r in zip((42.6, 44.4, 49.8, 51.6, 53.4, 55.2, 57.0), ('D11', 'D12', 'R10', 'R11', 'R16', 'R19', 'R20')):
     put(r, B, x, 1.95, 90)
+# each charge LED next to its own resistor (D11/D12 fixed under the light pipe): R13 left of D11, R14 right of D12 turned so pin 2 faces D12 pin 1
+put('R13', B, 40.8, 1.95, 90); put('R14', B, 46.2, 1.95, 270)
 put('U13', B, 42.3, 5.45, 90); put('F10', B, 46.3, 5.2); put('C20', B, 51.0, 5.2); put('D14', B, 55.6, 5.2); put('C21', B, 60.2, 5.2)
 put('Q10', B, 42.4, 8.6); put('U12', B, 46.0, 8.6); put('D10', B, 51.0, 8.6); put('R17', B, 56.0, 8.6); put('R18', B, 59.6, 8.6)
 put('C22', B, 43.0, 12.0); put('C38', B, 48.0, 12.0); put('C23', B, 53.0, 12.0); put('C24', B, 57.4, 12.0); put('C25', B, 61.3, 12.0)
 # panel caps in a row just above the P1 pad band (y 8.5-12.5), so each gets a via to its P1 pad clear of the gold fingers
-PANEL_CAPS = ('C2', 'C3', 'C4', 'C5', 'C6', 'C7', 'C8', 'C9', 'C13')   # placed after SHIFT below (final y 13.6)
+PANEL_CAPS = ('C2', 'C3', 'C4', 'C6', 'C5', 'C7', 'C8', 'C9', 'C13')   # placed after SHIFT below (final y 13.6); C5/C6 swapped (both 1 uF)
 # chin left: boost (L1/Q1/D1-D3/C10-C12/R1/R2/C1) + EPD power switch (Q12/R38/R42/R39/C37)
 put('L1', B, 7.0, 10.3); put('D1', B, 7.0, 6.5); put('D2', B, 7.0, 4.4); put('D3', B, 7.0, 2.3)
 put('Q1', B, 12.0, 10.6); put('R1', B, 12.0, 6.9, 90); put('R2', B, 13.8, 6.9, 90)
