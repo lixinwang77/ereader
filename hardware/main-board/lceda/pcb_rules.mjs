@@ -1,7 +1,7 @@
 // node pcb_rules.mjs -> track-width classes for the main board (JLC 2-layer rules as base)
 const run = async code => (await (await fetch('http://127.0.0.1:49620/execute',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code, timeout:120000})})).json());
 const CLASSES = {   // name: [min, default, max] mm
-  PWR: [0.4, 0.8, 2.54], V33: [0.3, 0.5, 2.54], V33S: [0.3, 0.4, 2.54], USB: [0.2, 0.3, 0.5], SIG: [0.15, 0.2, 2.54] };
+  PWR: [0.4, 0.6, 2.54], V33: [0.3, 0.4, 2.54], V33S: [0.25, 0.3, 2.54], USB: [0.2, 0.3, 0.5], SIG: [0.15, 0.2, 2.54] };
 const NETS = { PWR: ['VBUS', 'VBUS_IN', 'VSYS', 'VBAT'], V33: ['+3V3'], V33S: ['EPD_3V3', 'SD_3V3', 'GND'], USB: ['USB_DP', 'USB_DN'] };
 const code = `
 const cfg = await eda.pcb_Drc.getCurrentRuleConfiguration();
