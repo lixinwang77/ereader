@@ -67,7 +67,7 @@ SHIFT = CHIN - 13.0
 for _r, (_l, _x, _y, _a) in list(P.items()):
     if _l == B and _y > 13.0: P[_r] = (_l, _x, _y + SHIFT, _a)
 for i, c in enumerate(PANEL_CAPS):
-    put(c, B, 23.6 + i * 1.75, 13.6, 90)
+    put(c, B, 23.6 + i * 1.75, 13.6, 270 if c in ('C6', 'C8') else 90)   # C6/C8 turned: signal pad away from P1
 
 def unplaced(): return [r for r in REFS if r not in P]
 
