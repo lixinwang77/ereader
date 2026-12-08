@@ -373,6 +373,8 @@ epd = {'1': 'NC', '2': 'GDR', '3': 'RESE', '4': 'EPD_P4', '5': 'EPD_P5', '6': 'N
 P.comp('P1', 'EPD24', 840, 410, 0, True, nets=epd, value='24P 金手指 0.8mm')
 P.props['P1'] = {'addIntoBom': False}   # FPC gold fingers solder straight onto these pads: nothing to buy
 P.props['SW14'] = {'addIntoBom': False}   # DNP: power key lives on a side key board wired to J13 pin 4/5; pads kept for bench use
+for _r in ('J11', 'J13', 'TP10', 'TP11', 'TP12', 'TP13'):   # nothing fitted: battery / power-key wires solder into the holes, TPs are bare pads (height limit 3.5mm)
+    P.props[_r] = {'addIntoBom': False}
 for n in ('2', '3', '9', '10', '11', '12', '13', '14', '21', '23'):
     lab(pin('P1', n), epd[n], 'R', 20)
 for n in ('8', '17'):
