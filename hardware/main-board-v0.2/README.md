@@ -35,7 +35,7 @@
   - `step2_tracks.py`：把第一版的走线按同样的拉伸映射搬过来，删掉和新位置冲突的线，加 USB-C 那块的手工走线。输入是第一版 PCB 的导出（`dump.js` 在 PCB1 上跑一次）。
   - `router.py`：网格布线器，补齐剩下没连上的网络。`status.py` 查未连接，`check.py` 查间距。
   - `finalize.py`：线头补到焊盘中心，过孔不小于 0.5mm。
-  - `apply.py`：把 `final.json` 写进 EDA（板框、槽、天线禁布区、走线、过孔、四层 GND 铺铜）。写完会调用 `touch_vias.js`：用 API 新建的过孔要“动一下”嘉立创EDA 才会把它算进连通，否则 DRC 会报所有带过孔的网络未连接。
+  - `apply.py`：把 `final.json` 写进 EDA（板框、槽〔多层填充＝挖槽区域〕、天线禁布区、走线、过孔、四层 GND 铺铜）。写完会调用 `touch_vias.js`：用 API 新建的过孔要“动一下”嘉立创EDA 才会把它算进连通，否则 DRC 会报所有带过孔的网络未连接。
   - `final.json`：现在 EDA 里的走线和过孔快照。
 
 ## 还没做
