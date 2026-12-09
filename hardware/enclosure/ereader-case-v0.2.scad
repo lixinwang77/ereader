@@ -42,6 +42,7 @@ P1_C = [33.5, 14.9];                      // 背面排线焊盘中心（板坐�
 FPC_W = 19;  FPC_L = 11;                   // 排线从底边中部伸出，末端 24P 金手指
 AA_W = 59.0;  AA_H = 82.1;                 // 552×768 @ 0.1069mm 推算
 AA_L = 2.0;   AA_TOP = 2.1;                // 照片实测（±0.3）：左右边框各 ~2.2，无排线一边 ~2.2，排线一边 ~6.2
+AA_R = 5.0;   SCR_R = 2.0;                // 可视区圆角 R≈5、玻璃外角 R≈2（照片实测）
 WIN_M = 0.5;                               // 视窗比可视区每边大
 SCR_GAP = 0.2;                             // 屏幕定位筋间隙
 SCR_BK = T - SKIN - SCR_T;                 // 屏幕背面 z = 7.5
@@ -158,11 +159,11 @@ module front_shell() {
     for (s = SNAPS) snap_at(s) translate([-0.01, -SNAP_W / 2 - 0.3, BUMP_Z[0] - 0.15]) cube([BUMP + 0.1, SNAP_W + 0.6, BUMP_Z[3] - BUMP_Z[0] + 0.3]);
     // 视窗（正面向外 45° 倒角 0.6）
     translate([SCR_X + AA_L - WIN_M, SCR_Y + SCR_H - AA_TOP - AA_H - WIN_M, T - SKIN - 1])
-      linear_extrude(SKIN + 2) square([AA_W + 2 * WIN_M, AA_H + 2 * WIN_M]);
+      linear_extrude(SKIN + 2) rsq([AA_W + 2 * WIN_M, AA_H + 2 * WIN_M], AA_R + WIN_M);
     translate([SCR_X + AA_L - WIN_M, SCR_Y + SCR_H - AA_TOP - AA_H - WIN_M, T - 0.6])
       hull() {
-        linear_extrude(0.01) square([AA_W + 2 * WIN_M, AA_H + 2 * WIN_M]);
-        translate([-0.6, -0.6, 0.6]) linear_extrude(0.01) square([AA_W + 2 * WIN_M + 1.2, AA_H + 2 * WIN_M + 1.2]);
+        linear_extrude(0.01) rsq([AA_W + 2 * WIN_M, AA_H + 2 * WIN_M], AA_R + WIN_M);
+        translate([-0.6, -0.6, 0.6]) linear_extrude(0.01) rsq([AA_W + 2 * WIN_M + 1.2, AA_H + 2 * WIN_M + 1.2], AA_R + WIN_M + 0.6);
       }
     chin_deco();
     // 键孔
@@ -363,7 +364,7 @@ module internals() {
     for (p = MH) translate(dev(p)) circle(d = 3.4);
   }
   // 屏幕
-  color("white") translate([SCR_X, SCR_Y, SCR_BK]) cube([SCR_W, SCR_H, SCR_T]);
+  color("white") translate([SCR_X, SCR_Y, SCR_BK]) linear_extrude(SCR_T) rsq([SCR_W, SCR_H], SCR_R);
   // 排线（从屏幕底边垂到主板 P1，占 主板正面 ~ 屏幕背面 这一层）
   color("orange") fpc();
   // 正面开关
@@ -403,8 +404,8 @@ else if (part == "v_front") front_shell();
 else if (part == "v_back") back_cover();
 else if (part == "v_keys") keys_assembled();
 else if (part == "v_pcb") translate([0, 0, PCB_B]) linear_extrude(PCB_T) difference() { pcb2d(); for (p = MH) translate(dev(p)) circle(d = 1.7); }
-else if (part == "v_screen") translate([SCR_X, SCR_Y, SCR_BK]) cube([SCR_W, SCR_H, SCR_T]);
-else if (part == "v_aa") translate([SCR_X + AA_L, SCR_Y + SCR_H - AA_TOP - AA_H, SCR_BK + SCR_T]) cube([AA_W, AA_H, 0.02]);
+else if (part == "v_screen") translate([SCR_X, SCR_Y, SCR_BK]) linear_extrude(SCR_T) rsq([SCR_W, SCR_H], SCR_R);
+else if (part == "v_aa") translate([SCR_X + AA_L, SCR_Y + SCR_H - AA_TOP - AA_H, SCR_BK + SCR_T]) linear_extrude(0.02) rsq([AA_W, AA_H], AA_R);
 else if (part == "v_fpc") fpc();
 else if (part == "v_bat") translate([BAT_X, BAT_Y, BACK + 0.1]) cube(BAT);
 else if (part == "v_sw") {
@@ -418,7 +419,7 @@ else if (part == "v_parts") {
   translate([BX + 7 - 2, BY + 10.3 - 2, PCB_B - 1.8]) cube([4, 4, 1.8]);      // L1
 }
 else if (part == "closed") { color("#5a5a5e") front_shell(); color("#55554f") back_cover(); color("#d0a040") keys_assembled();
-  color("white") translate([SCR_X, SCR_Y, SCR_BK]) cube([SCR_W, SCR_H, SCR_T]); }
+  color("white") translate([SCR_X, SCR_Y, SCR_BK]) linear_extrude(SCR_T) rsq([SCR_W, SCR_H], SCR_R); }
 else if (part == "exploded") {
   color("#3a3a38") translate([0, 0, 30]) front_shell();
   color("#d0a040") translate([0, 0, 30]) keys_assembled();
@@ -436,3 +437,5 @@ else if (part == "c_keys_int") check("keys", "int");
 else if (part == "c_front_back") check("front", "back");
 else if (part == "c_front_keys") check("front", "keys");
 else if (part == "c_back_keys") check("back", "keys");
+
+module rsq(sz, r) translate([r, r]) offset(r) square([sz[0] - 2 * r, sz[1] - 2 * r]);
