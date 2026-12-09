@@ -11,7 +11,7 @@
 $fn = 48;
 part = "assembly";
 // 下巴样式：plain 原样 | text 压印文字 | bigkeys 大键帽 | grille 横纹
-CHIN = "plain";
+CHIN = "bigkeys";
 CHIN_TEXT = "ereader";
 
 // ---------- 整机 ----------
@@ -285,8 +285,8 @@ module front_print() { translate([0, H, T]) rotate([180, 0, 0]) front_shell(); }
 module back_print()  { back_cover(); }                                               // 外表面贴床
 // 打印姿态：键面贴床（翻过来），法兰和压柱朝上，没有悬空
 module keys_print() {
-  for (i = [0 : 2]) translate([i * 12, 0, SKIN + KEY_UP + FLANGE_T + 0.4]) mirror([0, 0, 1]) key_cap(i);
-  translate([36, 0, WALL + 0.5 + PWR_FL + PWR_NUB]) mirror([0, 0, 1]) rotate(90) power_cap();
+  for (i = [0 : 2]) translate([i * 18, 0, SKIN + KEY_UP + FLANGE_T + 0.4]) mirror([0, 0, 1]) key_cap(i);
+  translate([52, 0, WALL + 0.5 + PWR_FL + PWR_NUB]) mirror([0, 0, 1]) rotate(90) power_cap();
 }
 
 // 装配状态下的键帽
