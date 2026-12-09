@@ -12,6 +12,7 @@ def f(y):
     return Y0 + (y - Y0) * (Y1 + D - Y0) / (Y1 - Y0)
 SCREEN_Y = 11.0                     # screen bottom edge (chin 12.5 on the device, board bottom 1.5 above it)
 SLOT = (22.4, 9.1, 44.4, 10.3)      # FPC slot x0,y0,x1,y1 (FPC 24P 0.8 mm pitch, ~19.5 wide)
+PEGS = ((30.61, 5.64), (36.39, 5.64))   # J10 NPTH pegs (J10 moved 0.66 mm outward by hand)
 ANT_Y = 25.5                        # antenna keep-out x>=60, y>=ANT_Y
 def run(code, timeout=600000):
     req = urllib.request.Request('http://127.0.0.1:49620/execute', data=json.dumps({'code': code, 'timeout': timeout}).encode(), headers={'Content-Type': 'application/json'})

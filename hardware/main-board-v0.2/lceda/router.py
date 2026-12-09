@@ -94,14 +94,14 @@ class State:
             for k, shapes in by.items():
                 r = raster(shapes, value=1)
                 arr[r > 0] = k
-        pegs = [Point(30.61, 6.3).buffer(0.55, 16), Point(36.39, 6.3).buffer(0.55, 16)]     # J10 NPTH pegs (~0.7 mm) + clearance
+        pegs = [Point(*p).buffer(0.55, 16) for p in PEGS]     # J10 NPTH pegs (~0.7 mm) + clearance
         self.hard = raster([self.forbid.buffer(0.3), self.slot.buffer(0.4), self.ant] + pegs) > 0
         hs = [Point(v['x'], v['y']).buffer(v['h'] / 2 + 0.3 + VIA_H / 2, 12) for v in self.vias]
         for p in self.pads:
             if p['hole']:
                 hd = (p['hole'][1] if isinstance(p['hole'][1], (int, float)) else 30) * MIL
                 hs.append(Point(p['x'], p['y']).buffer(max(hd, 0.3) / 2 + 0.3 + VIA_H / 2, 12))
-        hs += [Point(30.61, 6.3).buffer(0.35 + 0.3 + VIA_H / 2, 12), Point(36.39, 6.3).buffer(0.35 + 0.3 + VIA_H / 2, 12)]
+        hs += [Point(*p).buffer(0.35 + 0.3 + VIA_H / 2, 12) for p in PEGS]
         self.holes = raster(hs) > 0
 
     def blocked(self, net, w):
