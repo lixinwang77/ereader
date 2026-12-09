@@ -74,7 +74,7 @@ TF_Y = BY + 36.5;   TF_W = 13;    TF_Z0 = PCB_B - 2.4;  TF_Z1 = PCB_B - 0.2;
 LED = [dev([42.6, 1.95]), dev([44.4, 1.95])];   // D11 红 / D12 绿（背面，朝后盖）
 LED_D = 1.5;
 PIN = [dev([38.9, 31.4]), dev([35.2, 30.6])];   // RESET / BOOT 针孔
-PIN_D = 1.4;
+PINH_D = 1.4;
 
 // ---------- 电池 60×40×4 ----------
 BAT = [60, 40, 4];
@@ -83,7 +83,19 @@ BAT_X = 3.5;  BAT_Y = BY + PCB_H + 3;     // 主板上方 3mm，靠左
 // ---------- 螺丝 ----------
 M16_PILOT = 1.3;   M16_CLR = 1.8;   M16_CSK = 3.2;   // M1.6 沉头自攻
 M2_PILOT = 1.6;    M2_CLR = 2.3;    M2_CSK = 4.0;    // M2 沉头自攻
-TOP_SCREW = [[12, H - 2.6], [W - 12, H - 2.6]];
+TOP_SCREW = [];   // v0.2 卡扣版不用螺丝
+
+// ---------- 卡扣 ----------
+// 后盖上的悬臂卡扣：贴着侧壁内侧往上伸，头上的凸点卡进侧壁内侧的凹槽
+SNAP_T = 1.0;  SNAP_W = 6;  SNAP_Z1 = SCR_BK - 0.3;   // 臂厚、宽、顶端高度（7.2）
+BUMP = 0.6;    BUMP_Z = [5.6, 5.95, 6.25, 7.1];        // 凸点：底部 60° 斜面（卡住，用力可撬开），顶部 45° 导入
+// [壁内表面上的点 x, y, 法向 nx, ny]
+SNAPS = [[WALL, 60, -1, 0], [WALL, 88, -1, 0], [W - WALL, 60, 1, 0], [W - WALL, 78, 1, 0],
+         [22, H - WALL, 0, 1], [W - 22, H - WALL, 0, 1]];
+// 底边：前壳底壁伸出一条 0.55 厚的唇边压住后盖下沿（后盖先把下沿插进去，再压上面）
+LIP_X = [7, W - 7];  LIP_Y = 2.6;  LIP_Z = 0.55;
+PIN_D = 1.4;       // 前壳安装柱上的定位销，穿过主板 1.7 孔，插进后盖压柱
+PIN_HOLE = 1.9;
 
 // ======================================================================
 module rrect(w, h, r) { offset(r) offset(-r) square([w, h]); }
@@ -131,7 +143,19 @@ module front_shell() {
       // 顶部两颗后盖螺丝柱
       for (p = TOP_SCREW) translate([each p, BACK]) cylinder(d = 4.2, h = T - SKIN - BACK + 0.01);
       power_holder();
+      // 定位销
+      for (p = MH) translate([each dev(p), PCB_B - 1.6]) cylinder(d = PIN_D, h = PCB_F - PCB_B + 1.6 + 0.01);
+      // 底边唇边
+      intersection() {
+        body(0, BACK + 0.01);
+        translate([LIP_X[0], -1, 0]) union() {
+          cube([LIP_X[1] - LIP_X[0], 1 + WALL_B, BACK + 0.02]);
+          cube([LIP_X[1] - LIP_X[0], 1 + LIP_Y, LIP_Z]);
+        }
+      }
     }
+    // 卡扣凹槽
+    for (s = SNAPS) snap_at(s) translate([-0.01, -SNAP_W / 2 - 0.3, BUMP_Z[0] - 0.15]) cube([BUMP + 0.1, SNAP_W + 0.6, BUMP_Z[3] - BUMP_Z[0] + 0.3]);
     // 视窗（正面向外 45° 倒角 0.6）
     translate([SCR_X + AA_L - WIN_M, SCR_Y + SCR_H - AA_TOP - AA_H - WIN_M, T - SKIN - 1])
       linear_extrude(SKIN + 2) square([AA_W + 2 * WIN_M, AA_H + 2 * WIN_M]);
@@ -143,8 +167,6 @@ module front_shell() {
     chin_deco();
     // 键孔
     for (i = [0 : 2]) translate([KEY_X[i], KEY_Y, T - SKIN - 1]) linear_extrude(SKIN + 2) key2d(i, KEY_CLR);
-    // 安装柱导孔（不打穿面板，留 0.5）
-    for (p = MH) translate([each dev(p), PCB_F - 1]) cylinder(d = M16_PILOT, h = T - 0.5 - PCB_F + 1);
     for (p = TOP_SCREW) translate([each p, BACK - 1]) cylinder(d = M2_PILOT, h = T - 0.6 - BACK + 1);
     // USB-C
     translate([USB_X, -1, USB_Z]) rotate([-90, 0, 0]) linear_extrude(WALL_B + 2) stadium(USB_W, USB_H);
@@ -213,8 +235,9 @@ module back_cover() {
         cavity2d(-FIT - 0.8);
         square([W, BY + PCB_H + 1]);                                  // 主板区不要裙边（靠压柱定位）
         translate([W - 12, PWR_Y - 9]) square([12, 18]);              // 电源键座
-        for (p = TOP_SCREW) translate(p) circle(d = 6);
+        for (s = SNAPS) snap_at2(s) translate([-2.5, -SNAP_W / 2 - 0.6]) square([3.5, SNAP_W + 1.2]);   // 卡扣两边断开
       }
+      for (s = SNAPS) snap_at(s) snap_arm();
       // 主板压柱
       for (p = MH) translate([each dev(p), BACK - 0.01]) cylinder(d = 3.2, h = standoff_h + 0.01);
       // 电池围边（高 1.2）
@@ -223,18 +246,31 @@ module back_cover() {
         translate([BAT_X - 0.2, BAT_Y - 0.2]) square([BAT[0] + 0.4, BAT[1] + 0.4]);
         translate([BAT_X + 12, BAT_Y - 2]) square([16, 3]);         // 电池线出口（朝 J11）
         translate([BAT_X + BAT[0] - 3, BAT_Y + 8]) square([4, 24]); // 右侧让电源键线经过
+        for (s = SNAPS) snap_at2(s) translate([-3, -SNAP_W / 2 - 0.6]) square([4, SNAP_W + 1.2]);
       }
       // 屏幕上部支撑柱（电池上方），顶到屏幕背面下 0.2，贴泡棉胶
       for (x = [12, 30, 48]) translate([x, BAT_Y + BAT[1] + 5, BACK - 0.01])
         cylinder(d = 4, h = SCR_BK - 0.2 - BACK + 0.01);
     }
-    // 沉头螺丝孔
-    for (p = MH) translate(dev(p)) csk(M16_CLR, M16_CSK, standoff_h + BACK);
-    for (p = TOP_SCREW) translate(p) csk(M2_CLR, M2_CSK, BACK);
+    // 压柱顶上的销孔
+    for (p = MH) translate([each dev(p), PCB_B - 1.9]) cylinder(d = PIN_HOLE, h = 2);
+    // 底边：让开前壳底壁，下沿做薄插到唇边下面
+    translate([LIP_X[0] - 0.2, -1, -1]) cube([LIP_X[1] - LIP_X[0] + 0.4, 1 + WALL_B + 0.2, BACK + 3]);
+    translate([LIP_X[0] - 0.2, -1, -1]) cube([LIP_X[1] - LIP_X[0] + 0.4, 1 + LIP_Y + 0.2, 1 + LIP_Z + 0.1]);
+    // 顶边中间撬口
+    translate([W / 2 - 5, H - WALL - 0.6, -1]) cube([10, 3, 1 + 0.5]);
     // 充电灯孔、RESET/BOOT 针孔
     for (p = LED) translate([each p, -1]) cylinder(d = LED_D, h = BACK + 2);
-    for (p = PIN) translate([each p, -1]) cylinder(d = PIN_D, h = BACK + 2);
+    for (p = PIN) translate([each p, -1]) cylinder(d = PINH_D, h = BACK + 2);
   }
+}
+// 卡扣局部坐标：x 沿法向朝外（壁内表面在 x=0），y 沿壁，z 不变
+module snap_at(s) translate([s[0], s[1], 0]) rotate(atan2(s[3], s[2])) children();
+module snap_at2(s) translate([s[0], s[1]]) rotate(atan2(s[3], s[2])) children();
+module snap_arm() {
+  translate([-FIT - SNAP_T, -SNAP_W / 2, BACK - 0.01]) cube([SNAP_T, SNAP_W, SNAP_Z1 - BACK + 0.01]);
+  translate([0, SNAP_W / 2 - 0.5, 0]) rotate([90, 0, 0]) linear_extrude(SNAP_W - 1)
+    polygon([[-FIT - 0.01, BUMP_Z[0]], [-FIT + BUMP, BUMP_Z[1]], [-FIT + BUMP, BUMP_Z[2]], [-FIT - 0.01, BUMP_Z[3]]]);
 }
 module csk(d, dk, h) {
   translate([0, 0, -1]) cylinder(d = d, h = h + 2);
@@ -320,7 +356,7 @@ module fpc() {
 }
 // 内部件简化模型（用于干涉检查和预览）
 module internals() {
-  color("darkgreen") translate([0, 0, PCB_B]) linear_extrude(PCB_T) pcb2d();
+  color("darkgreen") translate([0, 0, PCB_B]) linear_extrude(PCB_T) difference() { pcb2d(); for (p = MH) translate(dev(p)) circle(d = 1.7); }
   // 背面元件包络（整板 3.5 高）
   color("gray") translate([0, 0, PCB_B - BACK_COMP]) linear_extrude(BACK_COMP) difference() {
     offset(-0.3) pcb2d();
@@ -391,6 +427,8 @@ else if (part == "exploded") {
 }
 else if (part == "inside") { color("#3a3a38") front_shell(); color("#d0a040") keys_assembled(); }
 else if (part == "section") intersection() { assembly(); translate([-1, KEY_Y - 50, -1]) cube([W + 2, 50 + 0.01, T + 2]); }
+else if (part == "snapsec") intersection() { union() { color("#5a5a5e") front_shell(); color("#8fb3e0") back_cover(); } translate([-1, 55, -1]) cube([12, 10, T + 2]); }
+else if (part == "lipsec") intersection() { union() { color("#5a5a5e") front_shell(); color("#8fb3e0") back_cover(); } translate([12, -1, -1]) cube([8, 10, T + 2]); }
 else if (part == "xsec") intersection() { assembly(); translate([35.5, -1, -1]) cube([40, 32, T + 2]); }
 else if (part == "c_front_int") check("front", "int");
 else if (part == "c_back_int") check("back", "int");
