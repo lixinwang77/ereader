@@ -34,7 +34,7 @@ dropped = {'slot': 0, 'pad': 0}
 keep_s = []
 for s in segs:
     g = sg(s)
-    if g.distance(slot) < 0.25: dropped['slot'] += 1; continue
+    if g.distance(slot) < 0.4: dropped['slot'] += 1; continue
     bad = False
     for p in B.pads:
         if s['layer'] in p['layers'] and p['net'] != s['net'] and g.distance(p['g']) < CLR: bad = True; break
@@ -44,7 +44,7 @@ for s in segs:
 keep_v = []
 for v in vias:
     g = vg(v)
-    if g.distance(slot) < 0.25: dropped['slot'] += 1; continue
+    if g.distance(slot) < 0.4: dropped['slot'] += 1; continue
     if any(g.distance(p['g']) < CLR and p['net'] != v['net'] for p in B.pads): dropped['pad'] += 1; continue
     if g.intersects(ZONE) or g.intersects(ZONE_J10) or (v['net'] == 'VBUS_IN' and g.intersects(box(28.5, 2.0, 39.5, 9.0))): dropped['zone'] = dropped.get('zone', 0) + 1; continue
     keep_v.append(v)

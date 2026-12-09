@@ -95,7 +95,7 @@ class State:
                 r = raster(shapes, value=1)
                 arr[r > 0] = k
         pegs = [Point(30.61, 6.3).buffer(0.55, 16), Point(36.39, 6.3).buffer(0.55, 16)]     # J10 NPTH pegs (~0.7 mm) + clearance
-        self.hard = raster([self.forbid.buffer(0.3), self.slot.buffer(0.25), self.ant] + pegs) > 0
+        self.hard = raster([self.forbid.buffer(0.3), self.slot.buffer(0.4), self.ant] + pegs) > 0
         hs = [Point(v['x'], v['y']).buffer(v['h'] / 2 + 0.3 + VIA_H / 2, 12) for v in self.vias]
         for p in self.pads:
             if p['hole']:

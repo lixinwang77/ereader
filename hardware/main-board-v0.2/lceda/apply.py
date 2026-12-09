@@ -18,7 +18,7 @@ for (const p of await eda.pcb_PrimitivePour.getAll()) await eda.pcb_PrimitivePou
 for (const r of await eda.pcb_PrimitiveRegion.getAll()) await eda.pcb_PrimitiveRegion.delete([r.getState_PrimitiveId()]);
 for (const p of await eda.pcb_PrimitivePolyline.getAll(undefined, 11)) await eda.pcb_PrimitivePolyline.delete([p.getState_PrimitiveId()]);
 const a = !!await eda.pcb_PrimitivePolyline.create('', 11, eda.pcb_MathPolygon.createPolygon({json.dumps(outline)}), 10);
-const b = !!await eda.pcb_PrimitivePolyline.create('', 11, eda.pcb_MathPolygon.createPolygon({json.dumps(slot)}), 10);
+const b = !!await eda.pcb_PrimitivePolyline.create('', 11, eda.pcb_MathPolygon.createPolygon({json.dumps(slot)}), 4);
 const c = !!await eda.pcb_PrimitiveRegion.create(12, eda.pcb_MathPolygon.createPolygon({json.dumps(ant)}), [5,6,7], 'ANTENNA_KEEPOUT');
 return [a,b,c];"""
 START = int(sys.argv[2]) if len(sys.argv) > 2 else -1

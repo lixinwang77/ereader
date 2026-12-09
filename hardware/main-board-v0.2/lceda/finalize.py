@@ -16,6 +16,20 @@ for s in list(T['segs']):
                 w = max(min(s['w'], x1 - x0, y1 - y0), MINW.get(s['net'], 0.2))
                 T['segs'].append(dict(net=s['net'], layer=s['layer'], w=w, a=tuple(pt), b=(round(c.x, 4), round(c.y, 4)))); add += 1
                 break
+# power nets: bring router fallback widths up to the class minimum
+for s in T['segs']:
+    if s['w'] < MINW.get(s['net'], 0) - 1e-6: s['w'] = MINW[s['net']]
+# drop copper islands that touch no pad (non-GND)
+from conn import islands
+isl = islands(B.pads, T['segs'], T['vias'])
+ds, dv = set(), set()
+for net, groups in isl.items():
+    if net == 'GND': continue
+    for g in groups:
+        if not any(t == 'P' for t, i in g):
+            ds |= {i for t, i in g if t == 'S'}; dv |= {i for t, i in g if t == 'V'}
+T['segs'] = [s for i, s in enumerate(T['segs']) if i not in ds]; T['vias'] = [v for i, v in enumerate(T['vias']) if i not in dv]
+print('padless islands removed', len(ds), 'segs', len(dv), 'vias')
 for v in T['vias']:
     if v['d'] < 0.51: v['d'] = 0.51
 json.dump(T, open(sys.argv[3], 'w'))
