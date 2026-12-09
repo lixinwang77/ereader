@@ -318,6 +318,25 @@ else if (part == "plate") {           // A1 mini 180×180 一盘
   translate([W + 12, -20, 0]) rotate(90) keys_print();
 }
 else if (part == "assembly") assembly();
+// 网页预览用的分件（装配坐标）
+else if (part == "v_front") front_shell();
+else if (part == "v_back") back_cover();
+else if (part == "v_keys") keys_assembled();
+else if (part == "v_pcb") translate([0, 0, PCB_B]) linear_extrude(PCB_T) difference() { pcb2d(); for (p = MH) translate(dev(p)) circle(d = 1.7); }
+else if (part == "v_screen") translate([SCR_X, SCR_Y, SCR_BK]) cube([SCR_W, SCR_H, SCR_T]);
+else if (part == "v_aa") translate([SCR_X + AA_L, SCR_Y + SCR_H - AA_TOP - AA_H, SCR_BK + SCR_T]) cube([AA_W, AA_H, 0.02]);
+else if (part == "v_fpc") translate([W / 2 - FPC_W / 2, BY + 8.5, PCB_F]) cube([FPC_W, SCR_Y - BY - 8.5 + 1, 0.15]);
+else if (part == "v_bat") translate([BAT_X, BAT_Y, BACK + 0.1]) cube(BAT);
+else if (part == "v_sw") {
+  for (x = KEY_X) translate([x - SWB / 2, KEY_Y - SWB / 2, PCB_F]) cube([SWB, SWB, SW_H]);
+  translate([PWR_SW_BACK, PWR_Y - SWB / 2, PWR_Z - SWB / 2]) cube([SW_H, SWB, SWB]);
+}
+else if (part == "v_esp") translate([BX + 50.6 - 12.75, BY + 28.5 - 9, PCB_B - 3.1]) cube([25.5, 18, 3.1]);
+else if (part == "v_parts") {
+  translate([USB_X - 4.47, BY, PCB_B - 3.2]) cube([8.94, 7.3, 3.2]);          // USB-C
+  translate([BX, TF_Y - 7, PCB_B - 1.9]) cube([14, 14, 1.9]);                 // TF 卡座
+  translate([BX + 7 - 2, BY + 10.3 - 2, PCB_B - 1.8]) cube([4, 4, 1.8]);      // L1
+}
 else if (part == "closed") { color("#3a3a38") front_shell(); color("#55554f") back_cover(); color("#d0a040") keys_assembled();
   color("white") translate([SCR_X, SCR_Y, SCR_BK]) cube([SCR_W, SCR_H, SCR_T]); }
 else if (part == "exploded") {
