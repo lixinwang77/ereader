@@ -31,12 +31,13 @@ BACK_COMP = 3.5;                 // 背面元件最高
 MH = [[2.4, 9.2], [64.8, 9.0], [23.6, 2.4]];   // 安装孔（板坐标）
 function dev(p) = [BX + p[0], BY + p[1]];
 
-// ---------- 屏幕 SE0398NZ07（尺寸待卡尺确认） ----------
-SCR_W = 63;  SCR_H = 91;  SCR_T = 1.0;
-SCR_X = (W - SCR_W) / 2;  SCR_Y = 20;      // 屏幕下边 = 下巴 20
+// ---------- 屏幕 SE0398NZ07（拆机实测：本体 63 × 90 × 1，排线根部再多 1） ----------
+SCR_W = 63;  SCR_H = 90;  SCR_T = 1.0;
+SCR_X = (W - SCR_W) / 2;  SCR_Y = 21;      // 排线根部下沿 = 下巴 20，本体从 21 开始
+FPC_W = 19;  FPC_L = 11;                   // 排线从底边中部伸出，末端 24P 金手指
 AA_W = 59.0;  AA_H = 82.1;                 // 552×768 @ 0.1069mm 推算
-AA_L = 2.0;   AA_TOP = 2.0;                // 可视区离屏幕左边、上边的距离（待量）
-WIN_M = 0.3;                               // 视窗比可视区每边大
+AA_L = 2.0;   AA_TOP = 2.0;                // 可视区位置：左右居中，上边框按常见 2mm 估
+WIN_M = 0.5;                               // 视窗比可视区每边大
 SCR_GAP = 0.2;                             // 屏幕定位筋间隙
 SCR_BK = T - SKIN - SCR_T;                 // 屏幕背面 z = 7.5
 
@@ -283,6 +284,8 @@ module internals() {
   }
   // 屏幕
   color("white") translate([SCR_X, SCR_Y, SCR_BK]) cube([SCR_W, SCR_H, SCR_T]);
+  // 排线（从屏幕底边垂到主板 P1，占 主板正面 ~ 屏幕背面 这一层）
+  color("orange") translate([W / 2 - FPC_W / 2, SCR_Y - FPC_L, PCB_F]) cube([FPC_W, FPC_L + 1, SCR_T + SCR_BK - PCB_F]);
   // 正面开关
   color("black") for (x = KEY_X) translate([x - SWB / 2, KEY_Y - SWB / 2, PCB_F]) cube([SWB, SWB, SW_H]);
   // 电池
