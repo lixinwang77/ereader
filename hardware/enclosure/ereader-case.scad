@@ -10,6 +10,9 @@
 
 $fn = 48;
 part = "assembly";
+// 下巴样式：plain 原样 | text 压印文字 | bigkeys 大键帽 | grille 横纹
+CHIN = "plain";
+CHIN_TEXT = "ereader";
 
 // ---------- 整机 ----------
 W = 71;  H = 116;  T = 10;
@@ -130,6 +133,7 @@ module front_shell() {
         linear_extrude(0.01) square([AA_W + 2 * WIN_M, AA_H + 2 * WIN_M]);
         translate([-0.6, -0.6, 0.6]) linear_extrude(0.01) square([AA_W + 2 * WIN_M + 1.2, AA_H + 2 * WIN_M + 1.2]);
       }
+    chin_deco();
     // 键孔
     for (i = [0 : 2]) translate([KEY_X[i], KEY_Y, T - SKIN - 1]) linear_extrude(SKIN + 2) key2d(i, KEY_CLR);
     // 安装柱导孔（不打穿面板，留 0.5）
@@ -233,8 +237,27 @@ module csk(d, dk, h) {
 // ======================================================================
 // 键帽：k = 0 上页，1 确定，2 下页，3 电源
 module key2d(i, grow = 0) {
-  if (i == 1) circle(d = KEY_OK_D + 2 * grow);
+  if (CHIN == "bigkeys") translate([0, 2]) {          // 键帽往上加高，压柱仍在开关正中
+    if (i == 1) circle(d = 11 + 2 * grow);
+    else offset(2.5 + grow) square([14 - 5, 10 - 5], center = true);
+  }
+  else if (i == 1) circle(d = KEY_OK_D + 2 * grow);
   else stadium(KEY_PILL[0] + 2 * grow, KEY_PILL[1] + 2 * grow);
+}
+// 下巴装饰（正面向里压 0.5）
+CHIN_Y0 = KEY_Y + 2.1;  CHIN_Y1 = SCR_Y + SCR_H - AA_TOP - AA_H - WIN_M;
+module chin_deco() {
+  d = 0.5;
+  if (CHIN == "text")
+    translate([W / 2, (CHIN_Y0 + CHIN_Y1) / 2, T - d]) linear_extrude(d + 1)
+      text(CHIN_TEXT, size = 4.2, font = "DejaVu Sans:style=Bold", halign = "center", valign = "center", spacing = 1.1);
+  if (CHIN == "grille")
+    for (y = [CHIN_Y0 + 4 : 1.6 : CHIN_Y1 - 3.5]) translate([14, y, T - d]) linear_extrude(d + 1) hull() {
+      circle(d = 0.7); translate([W - 28, 0]) circle(d = 0.7);
+    }
+  if (CHIN == "bigkeys")
+    translate([W / 2, (CHIN_Y1 + KEY_Y + 2 + 5.5) / 2, T - 0.3]) linear_extrude(1.3)
+      text(CHIN_TEXT, size = 3, font = "DejaVu Sans:style=Bold", halign = "center", valign = "center", spacing = 1.1);
 }
 // 打印姿态：法兰贴床，键面朝上
 module key_cap(i) {
@@ -337,7 +360,7 @@ else if (part == "v_parts") {
   translate([BX, TF_Y - 7, PCB_B - 1.9]) cube([14, 14, 1.9]);                 // TF 卡座
   translate([BX + 7 - 2, BY + 10.3 - 2, PCB_B - 1.8]) cube([4, 4, 1.8]);      // L1
 }
-else if (part == "closed") { color("#3a3a38") front_shell(); color("#55554f") back_cover(); color("#d0a040") keys_assembled();
+else if (part == "closed") { color("#5a5a5e") front_shell(); color("#55554f") back_cover(); color("#d0a040") keys_assembled();
   color("white") translate([SCR_X, SCR_Y, SCR_BK]) cube([SCR_W, SCR_H, SCR_T]); }
 else if (part == "exploded") {
   color("#3a3a38") translate([0, 0, 30]) front_shell();
