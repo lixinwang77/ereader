@@ -32,6 +32,12 @@ PCB_F = T - SKIN - 2.5;          // 主板正面 z = 6.0（下巴叠层：面板
 PCB_B = PCB_F - PCB_T;           // 主板背面 z = 5.0
 BACK_COMP = 3.5;                 // 背面元件最高
 MH = [[2.4, 9.2], [64.8, 9.0], [23.6, 2.4]];   // 安装孔（板坐标）
+// v0.2.1：主板只有上面 3 个安装孔，都在下沿 11mm 以内，上半块板原来悬着。
+// 加 4 根顶柱（后盖上，顶住主板背面没元件的地方，位置按 v0.2 坐标文件和背面图避开元件），
+// 再加 4 块压块（前壳侧壁内侧，压住主板左右边上屏幕盖不到的 1.6mm 窄条）。板上没孔，所以不用螺丝也不用销。
+SUP = [[1.9, 22, 3.0], [65.1, 19, 3.0], [33.5, 34, 3.0], [1.9, 46.0, 2.6]];  // 顶柱 [板 x, 板 y, 直径]
+CLAMP = [[-1, 22], [1, 19], [-1, 45.6], [1, 45]];   // 压块 [左 -1 / 右 1, 板 y 中心]
+CLAMP_L = 3.4;  CLAMP_IN = 2.1;                     // 压块沿边长度、从侧壁往里伸多少（盖住板边 1.6）
 function dev(p) = [BX + p[0], BY + p[1]];
 
 // ---------- 屏幕 SE0398NZ07（拆机实测：本体 63 × 90 × 1，排线根部再多 1） ----------
@@ -147,6 +153,9 @@ module front_shell() {
       // 定位销（用螺丝的孔不要销）
       for (i = [0 : len(MH) - 1]) if (len(search(i, BOT_SCREW)) == 0)
         translate([each dev(MH[i]), PCB_B - 1.6]) cylinder(d = PIN_D, h = PCB_F - PCB_B + 1.6 + 0.01);
+      // 主板压块：贴着侧壁，从面板一直到主板正面，压住板边
+      for (c = CLAMP) translate([c[0] < 0 ? WALL - 0.01 : W - WALL - CLAMP_IN, BY + c[1] - CLAMP_L / 2, PCB_F])
+        cube([CLAMP_IN + 0.01, CLAMP_L, T - SKIN - PCB_F + 0.01]);
     }
     // 底边螺丝的底孔（M1.6 自攻，深到 z 8.3，离正面还有 1.7）
     for (i = BOT_SCREW) translate([each dev(MH[i]), PCB_F - 0.01]) cylinder(d = M16_PILOT, h = 8.3 - PCB_F);
@@ -205,12 +214,14 @@ module screen_ribs() {
 // 背筋顶住开关背面，左右两片导向夹住开关，下面一条托底。键帽先从里面插进侧壁孔，
 // 开关焊好线压进托座，盖后盖时开关正好停在键帽压柱后面（留 0.1 间隙）。
 PWR_RIB = PWR_SW_BACK - 0.1;   // 背筋前面 x（开关背面贴着它）
+PWR_RIB_T = 2.8;               // 背筋厚
 module power_cradle() {
   g0 = PWR_RIB + 0.4;          // 导向片从这里开始，开关引脚和焊线留在后面
   g1 = PWR_SW_TOP - 0.1;       // 到开关按钮面为止，不碰键帽
   zt = PWR_Z + SWB / 2 - 0.7;  // 导向片顶 z 5.95
-  // 背筋（中间 4mm 宽，两边给焊线走）
-  translate([PWR_RIB - 1.2, PWR_Y - 2, BACK - 0.01]) cube([1.2, 4, zt - BACK + 0.01]);
+  // 背筋（中间 4mm 宽，两边给焊线走）。v0.2.1：厚度 1.2 → 2.8（往电池那边加厚，贴到电池围边），
+  // 1.2 厚的薄片用力按电源键时会弯，层间也容易断。前壳这里正好在屏幕边缘下面，挂不了支撑。
+  translate([PWR_RIB - PWR_RIB_T, PWR_Y - 2, BACK - 0.01]) cube([PWR_RIB_T, 4, zt - BACK + 0.01]);
   // 左右导向片：间隙每边 0.05，开关压进去靠摩擦固定
   for (s = [-1, 1]) translate([g0, PWR_Y + s * (SWB / 2 + 0.05) - (s < 0 ? 1.0 : 0), BACK - 0.01])
     cube([g1 - g0, 1.0, zt - BACK + 0.01]);
@@ -237,6 +248,8 @@ module back_cover() {
       power_cradle();
       // 主板压柱
       for (p = MH) translate([each dev(p), BACK - 0.01]) cylinder(d = 3.2, h = standoff_h + 0.01);
+      // 主板顶柱（上半块板）
+      for (p = SUP) translate([each dev([p[0], p[1]]), BACK - 0.01]) cylinder(d = p[2], h = standoff_h + 0.01);
       // 电池围边（高 1.2）
       translate([0, 0, BACK - 0.01]) linear_extrude(1.2) difference() {
         translate([BAT_X - 1.0, BAT_Y - 1.0]) square([BAT[0] + 2.0, BAT[1] + 2.0]);
@@ -352,6 +365,7 @@ module internals() {
   color("gray") translate([0, 0, PCB_B - BACK_COMP]) linear_extrude(BACK_COMP) difference() {
     offset(-0.3) pcb2d();
     for (p = MH) translate(dev(p)) circle(d = 3.4);
+    for (p = SUP) translate(dev([p[0], p[1]])) circle(d = p[2] + 0.2);
   }
   // 屏幕
   color("white") translate([SCR_X, SCR_Y, SCR_BK]) linear_extrude(SCR_T) rsq([SCR_W, SCR_H], SCR_R);
