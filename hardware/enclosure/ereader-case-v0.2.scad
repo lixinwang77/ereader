@@ -79,7 +79,13 @@ PWR_SW_BACK = PWR_SW_TOP - SW_H;            // 开关焊盘面 x
 
 // ---------- 接口 ----------
 USB_X = BX + 33.5;  USB_W = 9.4;  USB_H = 3.6;  USB_Z = PCB_B - 1.6;
-TF_Y = BY + 36.5;   TF_W = 13;    TF_Z0 = PCB_B - 2.4;  TF_Z1 = PCB_B - 0.2;
+// v0.2.1：TF-01A 卡座 36.5 是座子中心，卡片本身偏向板 y 小的一侧（8 个触点中心约 34.5，
+// 座子丝印 28.8..43.5，推弹机构在 y 大的一侧），卡片约在板 y 29.3..40.6。
+// 开口改成对着卡片：中心板 y 35.0、宽 13.6；上沿一直开到主板背面，卡片离主板很近。
+TF_Y = BY + 35.0;   TF_W = 13.6;  TF_Z0 = PCB_B - 2.4;  TF_Z1 = PCB_B;
+// USB-C（SHOU HAN TYPE-C 16P QTWT）外壳前沿伸出板边 0.7（主板 v0.2 把座子往外挪了 0.66），
+// 在装配里前沿 y≈0.8，底壁内面在 y 1.2：底壁内侧挖一个让位槽，深 0.6，USB_POCKET 是槽的宽和顶。
+USB_FRONT = BY - 0.7;  USB_POCKET = [10.0, PCB_B + 0.05];
 // v0.2.1：后盖不开任何孔（充电灯、RESET、BOOT 都不开，需要时拆后盖按）
 
 // ---------- 电池 60×40×4 ----------
@@ -187,6 +193,8 @@ module front_shell() {
       translate([0, 0, -0.5]) linear_extrude(0.01) stadium(USB_W, USB_H);
       translate([0, 0, 0.01]) linear_extrude(0.01) stadium(USB_W + 1, USB_H + 1);
     }
+    // USB-C 让位槽：底壁内侧，从背面边一直开到主板背面，留 0.6 壁厚
+    translate([USB_X - USB_POCKET[0] / 2, 0.6, BACK - 1]) cube([USB_POCKET[0], WALL_B, USB_POCKET[1] - BACK + 1]);
     // TF 卡口（v0.2.1：去掉上下两边的指甲槽台阶，只留一个方口）
     translate([-1, TF_Y - TF_W / 2, TF_Z0]) cube([WALL + 2, TF_W, TF_Z1 - TF_Z0]);
     // 电源键孔
@@ -424,8 +432,8 @@ else if (part == "v_sw") {
 }
 else if (part == "v_esp") translate([BX + 50.6 - 12.75, BY + 36.5 - 9, PCB_B - 3.1]) cube([25.5, 18, 3.1]);
 else if (part == "v_parts") {
-  translate([USB_X - 4.47, BY, PCB_B - 3.2]) cube([8.94, 7.3, 3.2]);          // USB-C
-  translate([BX, TF_Y - 7, PCB_B - 1.9]) cube([14, 14, 1.9]);                 // TF 卡座
+  translate([USB_X - 4.5, USB_FRONT, PCB_B - 3.2]) cube([9.0, 7.26, 3.2]);    // USB-C（前沿伸出板边 0.7）
+  translate([BX, BY + 28.8, PCB_B - 1.85]) cube([14.6, 14.7, 1.85]);          // TF 卡座（丝印范围）
   translate([BX + 7 - 2, BY + 10.3 - 2, PCB_B - 1.8]) cube([4, 4, 1.8]);      // L1
 }
 else if (part == "closed") { color("#5a5a5e") front_shell(); color("#55554f") back_cover(); color("#d0a040") keys_assembled();
