@@ -1,4 +1,4 @@
-// 墨水屏阅读器外壳 v0.2（配主板 v0.2：67×47.5，排线穿槽折到背面；拓竹 A1 mini，PLA/PETG）
+// 墨水屏阅读器外壳 v0.2.1（配主板 v0.2：67×47.5，排线穿槽折到背面；拓竹 A1 mini，PLA/PETG）
 // 用法：openscad -D 'part="front"' -o front.stl ereader-case-v0.2.scad
 // part: front | back | keys | plate | assembly | check
 //
@@ -54,7 +54,7 @@ KEY_PILL = [8.0, 4.2];      // 上页 / 下页 胶囊键
 KEY_OK_D = 6.0;             // 确定键圆键
 KEY_CLR = 0.25;             // 键帽与孔每边间隙
 KEY_FLANGE = 1.0;           // 法兰比键帽每边大
-KEY_UP = 0.4;               // 键帽凸出正面
+KEY_UP = 1.5;               // 键帽凸出正面（v0.2.1：0.4 打出来和面板平齐，加到 1.5）
 SW_H = 1.5;                 // 轻触开关总高
 SW_TOP = PCB_F + SW_H;      // 开关顶 z = 7.5
 FLANGE_T = (T - SKIN) - SW_TOP - 0.4;   // 法兰厚 0.6，下面留 0.4 的压柱
@@ -65,6 +65,8 @@ PWR_Z = 4.1;
 PWR_SLOT = [9.0, 3.0];      // 侧壁开孔（y × z）
 PWR_FL = 0.8;               // 法兰厚
 PWR_NUB = 0.4;
+PWR_NUB_D = 3.0;            // 压柱直径（加粗，开关位置有点偏也能压到）
+PWR_OUT = 1.5;              // 电源键凸出侧壁（v0.2.1：0.5 → 1.5）
 SWB = 5.1;                  // 开关本体边长
 PWR_SW_TOP = W - WALL - PWR_FL - PWR_NUB;   // 开关按钮顶 x
 PWR_SW_BACK = PWR_SW_TOP - SW_H;            // 开关焊盘面 x
@@ -72,8 +74,7 @@ PWR_SW_BACK = PWR_SW_TOP - SW_H;            // 开关焊盘面 x
 // ---------- 接口 ----------
 USB_X = BX + 33.5;  USB_W = 9.4;  USB_H = 3.6;  USB_Z = PCB_B - 1.6;
 TF_Y = BY + 36.5;   TF_W = 13;    TF_Z0 = PCB_B - 2.4;  TF_Z1 = PCB_B - 0.2;
-LED = [dev([42.6, 1.95]), dev([44.4, 1.95])];   // D11 红 / D12 绿（背面，朝后盖）
-LED_D = 1.5;
+// v0.2.1：后盖不再开充电灯孔（D11/D12 另想办法），只留 RESET/BOOT 两个针孔
 PIN = [dev([38.9, 31.4]), dev([35.2, 30.6])];   // RESET / BOOT 针孔
 PINH_D = 1.4;
 
@@ -93,10 +94,12 @@ BUMP = 0.6;    BUMP_Z = [5.6, 5.95, 6.25, 7.1];        // 凸点：底部 60° �
 // [壁内表面上的点 x, y, 法向 nx, ny]
 SNAPS = [[WALL, 60, -1, 0], [WALL, 88, -1, 0], [W - WALL, 60, 1, 0], [W - WALL, 78, 1, 0],
          [22, H - WALL, 0, 1], [W - 22, H - WALL, 0, 1]];
-// 底边：前壳底壁伸出一条 0.55 厚的唇边压住后盖下沿（后盖先把下沿插进去，再压上面）
-LIP_X = [7, W - 7];  LIP_Y = 2.6;  LIP_Z = 0.55;
+// v0.2.1：底边不再用唇边 + 后盖下沿台阶（打印悬空、拉丝），顶边也不再开撬口台阶。
+// 底边改成两颗 M1.6×8 沉头自攻：从后盖穿过压柱、主板 MH1/MH2，拧进前壳安装柱。
+BOT_SCREW = [0, 1];  // 用螺丝的安装孔（MH 序号），其余的仍用定位销
 PIN_D = 1.4;       // 前壳安装柱上的定位销，穿过主板 1.7 孔，插进后盖压柱
 PIN_HOLE = 1.9;
+SEAM = 0.4;        // 前壳背面外沿倒角，和后盖之间留一道小 V 缝，指甲能撬开卡扣
 
 // ======================================================================
 module rrect(w, h, r) { offset(r) offset(-r) square([w, h]); }
@@ -143,16 +146,18 @@ module front_shell() {
       for (p = MH) translate([each dev(p), PCB_F]) cylinder(d = 3.2, h = T - SKIN - PCB_F + 0.01);
       // 顶部两颗后盖螺丝柱
       for (p = TOP_SCREW) translate([each p, BACK]) cylinder(d = 4.2, h = T - SKIN - BACK + 0.01);
-      power_holder();
-      // 定位销
-      for (p = MH) translate([each dev(p), PCB_B - 1.6]) cylinder(d = PIN_D, h = PCB_F - PCB_B + 1.6 + 0.01);
-      // 底边唇边
-      intersection() {
-        body(0, BACK + 0.01);
-        translate([LIP_X[0], -1, 0]) union() {
-          cube([LIP_X[1] - LIP_X[0], 1 + WALL_B, BACK + 0.02]);
-          cube([LIP_X[1] - LIP_X[0], 1 + LIP_Y, LIP_Z]);
-        }
+      // 定位销（用螺丝的孔不要销）
+      for (i = [0 : len(MH) - 1]) if (len(search(i, BOT_SCREW)) == 0)
+        translate([each dev(MH[i]), PCB_B - 1.6]) cylinder(d = PIN_D, h = PCB_F - PCB_B + 1.6 + 0.01);
+    }
+    // 底边螺丝的底孔（M1.6 自攻，深到 z 8.3，离正面还有 1.7）
+    for (i = BOT_SCREW) translate([each dev(MH[i]), PCB_F - 0.01]) cylinder(d = M16_PILOT, h = 8.3 - PCB_F);
+    // 背面外沿小倒角（和后盖之间形成撬缝）
+    difference() {
+      translate([-1, -1, BACK - 0.01]) cube([W + 2, H + 2, SEAM + 0.01]);
+      hull() {
+        translate([0, 0, BACK - 0.02]) linear_extrude(0.01) outline(SEAM);
+        translate([0, 0, BACK + SEAM]) linear_extrude(0.01) outline();
       }
     }
     // 卡扣凹槽
@@ -175,9 +180,8 @@ module front_shell() {
       translate([0, 0, -0.5]) linear_extrude(0.01) stadium(USB_W, USB_H);
       translate([0, 0, 0.01]) linear_extrude(0.01) stadium(USB_W + 1, USB_H + 1);
     }
-    // TF 卡口 + 指甲槽
+    // TF 卡口（v0.2.1：去掉上下两边的指甲槽台阶，只留一个方口）
     translate([-1, TF_Y - TF_W / 2, TF_Z0]) cube([WALL + 2, TF_W, TF_Z1 - TF_Z0]);
-    translate([-1, TF_Y, (TF_Z0 + TF_Z1) / 2]) scale([1, 1, 0.6]) rotate([0, 90, 0]) cylinder(d = 8, h = 1.6);
     // 电源键孔
     translate([W - WALL - 1, PWR_Y, PWR_Z]) rotate([0, 90, 0]) linear_extrude(WALL + 2)
       rotate(90) stadium(PWR_SLOT[0] + 2 * KEY_CLR, PWR_SLOT[1] + 2 * KEY_CLR);
@@ -198,29 +202,22 @@ module screen_ribs() {
   }
 }
 
-// 电源键座：TS-1187A 按钮朝右壁，焊盘面靠后挡板，挡板中间开走线槽
-module power_holder() {
-  z0 = BACK + 0.4;  z1 = SCR_BK - 0.2;      // 1.6 .. 7.3
-  cl = 0.15;
-  difference() {
-    union() {
-      // 后挡板
-      translate([PWR_SW_BACK - 1.2, PWR_Y - 7.5, z0]) cube([1.2, 15, z1 - z0]);
-      // 两侧连到侧壁的臂（避开键帽法兰）
-      for (s = [-1, 1]) translate([PWR_SW_BACK - 1.2, PWR_Y + s * 6.6 - (s < 0 ? 1.4 : 0), z0])
-        cube([W - WALL - PWR_SW_BACK + 1.2 + 0.01, 1.4, z1 - z0]);
-      // 开关左右夹壁
-      for (s = [-1, 1]) translate([PWR_SW_BACK - 0.01, PWR_Y + s * (SWB / 2 + cl) - (s < 0 ? 1.0 : 0), z0])
-        cube([SW_H - 0.3, 1.0, z1 - z0]);
-      // 臂在屏幕外侧的部分一直连到面板，打印时不悬空
-      for (s = [-1, 1]) translate([SCR_X + SCR_W + SCR_GAP + 0.2, PWR_Y + s * 6.6 - (s < 0 ? 1.4 : 0), z0])
-        cube([W - WALL - (SCR_X + SCR_W + SCR_GAP + 0.2) + 0.01, 1.4, T - SKIN - z0 + 0.01]);
-      // 顶部挡块，防止开关往屏幕方向滑
-      translate([PWR_SW_BACK - 0.01, PWR_Y - SWB / 2 - cl - 1, z1 - 0.6])
-        cube([SW_H - 0.3, SWB + 2 * cl + 2, 0.6]);
-    }
-    translate([PWR_SW_BACK - 2, PWR_Y - 1.5, z0 - 1]) cube([3, 3, PWR_Z - z0 + 1]);   // 走线槽（朝后盖开口）
-  }
+// 电源键座（v0.2.1 移到后盖上）：v0.2 的座做在前壳里，要从背面斜着塞开关，而且挡板悬空、
+// x 方向零间隙，打出来装不进去。现在前壳只留侧壁上的键孔，开关压进后盖上的小托座：
+// 背筋顶住开关背面，左右两片导向夹住开关，下面一条托底。键帽先从里面插进侧壁孔，
+// 开关焊好线压进托座，盖后盖时开关正好停在键帽压柱后面（留 0.1 间隙）。
+PWR_RIB = PWR_SW_BACK - 0.1;   // 背筋前面 x（开关背面贴着它）
+module power_cradle() {
+  g0 = PWR_RIB + 0.4;          // 导向片从这里开始，开关引脚和焊线留在后面
+  g1 = PWR_SW_TOP - 0.1;       // 到开关按钮面为止，不碰键帽
+  zt = PWR_Z + SWB / 2 - 0.7;  // 导向片顶 z 5.95
+  // 背筋（中间 4mm 宽，两边给焊线走）
+  translate([PWR_RIB - 1.2, PWR_Y - 2, BACK - 0.01]) cube([1.2, 4, zt - BACK + 0.01]);
+  // 左右导向片：间隙每边 0.05，开关压进去靠摩擦固定
+  for (s = [-1, 1]) translate([g0, PWR_Y + s * (SWB / 2 + 0.05) - (s < 0 ? 1.0 : 0), BACK - 0.01])
+    cube([g1 - g0, 1.0, zt - BACK + 0.01]);
+  // 托底：开关下沿落在 z 1.55
+  translate([g0, PWR_Y - SWB / 2 - 0.05, BACK - 0.01]) cube([g1 - g0, SWB + 0.1, PWR_Z - SWB / 2 - BACK + 0.01]);
 }
 
 // ======================================================================
@@ -239,6 +236,7 @@ module back_cover() {
         for (s = SNAPS) snap_at2(s) translate([-2.5, -SNAP_W / 2 - 0.6]) square([3.5, SNAP_W + 1.2]);   // 卡扣两边断开
       }
       for (s = SNAPS) snap_at(s) snap_arm();
+      power_cradle();
       // 主板压柱
       for (p = MH) translate([each dev(p), BACK - 0.01]) cylinder(d = 3.2, h = standoff_h + 0.01);
       // 电池围边（高 1.2）
@@ -253,15 +251,11 @@ module back_cover() {
       for (x = [12, 30, 48]) translate([x, BAT_Y + BAT[1] + 5, BACK - 0.01])
         cylinder(d = 4, h = SCR_BK - 0.2 - BACK + 0.01);
     }
-    // 压柱顶上的销孔
-    for (p = MH) translate([each dev(p), PCB_B - 1.9]) cylinder(d = PIN_HOLE, h = 2);
-    // 底边：让开前壳底壁，下沿做薄插到唇边下面
-    translate([LIP_X[0] - 0.2, -1, -1]) cube([LIP_X[1] - LIP_X[0] + 0.4, 1 + WALL_B + 0.2, BACK + 3]);
-    translate([LIP_X[0] - 0.2, -1, -1]) cube([LIP_X[1] - LIP_X[0] + 0.4, 1 + LIP_Y + 0.2, 1 + LIP_Z + 0.1]);
-    // 顶边中间撬口
-    translate([W / 2 - 5, H - WALL - 0.6, -1]) cube([10, 3, 1 + 0.5]);
-    // 充电灯孔、RESET/BOOT 针孔
-    for (p = LED) translate([each p, -1]) cylinder(d = LED_D, h = BACK + 2);
+    // 压柱顶上的销孔 / 底边螺丝过孔 + 沉头
+    for (i = [0 : len(MH) - 1])
+      if (len(search(i, BOT_SCREW)) == 0) translate([each dev(MH[i]), PCB_B - 1.9]) cylinder(d = PIN_HOLE, h = 2);
+      else translate(dev(MH[i])) csk(M16_CLR, M16_CSK, PCB_B);
+    // RESET/BOOT 针孔
     for (p = PIN) translate([each p, -1]) cylinder(d = PINH_D, h = BACK + 2);
   }
 }
@@ -322,11 +316,11 @@ module key_cap(i) {
 }
 module power_cap() {
   // 打印姿态：法兰贴床；装配时法兰在侧壁内侧，键面朝外（+x）
-  translate([0, 0, 0]) cylinder(d = 2.2, h = PWR_NUB + 0.01);
+  translate([0, 0, 0]) cylinder(d = PWR_NUB_D, h = PWR_NUB + 0.01);
   translate([0, 0, PWR_NUB]) linear_extrude(PWR_FL) stadium(PWR_SLOT[0] + 2.4, PWR_SLOT[1] + 1.6);
   translate([0, 0, PWR_NUB + PWR_FL - 0.01]) hull() {
-    linear_extrude(WALL + 0.5 - 0.3) stadium(PWR_SLOT[0], PWR_SLOT[1]);
-    linear_extrude(WALL + 0.5) stadium(PWR_SLOT[0] - 0.6, PWR_SLOT[1] - 0.6);
+    linear_extrude(WALL + PWR_OUT - 0.3) stadium(PWR_SLOT[0], PWR_SLOT[1]);
+    linear_extrude(WALL + PWR_OUT) stadium(PWR_SLOT[0] - 0.6, PWR_SLOT[1] - 0.6);
   }
 }
 
@@ -337,7 +331,7 @@ module back_print()  { back_cover(); }                                          
 // 打印姿态：键面贴床（翻过来），法兰和压柱朝上，没有悬空
 module keys_print() {
   for (i = [0 : 2]) translate([i * 18, 0, SKIN + KEY_UP + FLANGE_T + 0.4]) mirror([0, 0, 1]) key_cap(i);
-  translate([52, 0, WALL + 0.5 + PWR_FL + PWR_NUB]) mirror([0, 0, 1]) rotate(90) power_cap();
+  translate([52, 0, WALL + PWR_OUT + PWR_FL + PWR_NUB]) mirror([0, 0, 1]) rotate(90) power_cap();
 }
 
 // 装配状态下的键帽
@@ -372,7 +366,7 @@ module internals() {
   // 电池
   color("steelblue") translate([BAT_X, BAT_Y, BACK + 0.1]) cube(BAT);
   // 电源键开关
-  color("black") translate([PWR_SW_BACK, PWR_Y - SWB / 2, PWR_Z - SWB / 2]) cube([SW_H, SWB, SWB]);
+  color("black") translate([PWR_RIB, PWR_Y - SWB / 2, PWR_Z - SWB / 2]) cube([SW_H, SWB, SWB]);
 }
 
 module assembly() {
@@ -410,7 +404,7 @@ else if (part == "v_fpc") fpc();
 else if (part == "v_bat") translate([BAT_X, BAT_Y, BACK + 0.1]) cube(BAT);
 else if (part == "v_sw") {
   for (x = KEY_X) translate([x - SWB / 2, KEY_Y - SWB / 2, PCB_F]) cube([SWB, SWB, SW_H]);
-  translate([PWR_SW_BACK, PWR_Y - SWB / 2, PWR_Z - SWB / 2]) cube([SW_H, SWB, SWB]);
+  translate([PWR_RIB, PWR_Y - SWB / 2, PWR_Z - SWB / 2]) cube([SW_H, SWB, SWB]);
 }
 else if (part == "v_esp") translate([BX + 50.6 - 12.75, BY + 36.5 - 9, PCB_B - 3.1]) cube([25.5, 18, 3.1]);
 else if (part == "v_parts") {
@@ -439,3 +433,10 @@ else if (part == "c_front_keys") check("front", "keys");
 else if (part == "c_back_keys") check("back", "keys");
 
 module rsq(sz, r) translate([r, r]) offset(r) square([sz[0] - 2 * r, sz[1] - 2 * r]);
+// v0.2.1 预览：电源键附近（后盖 + 开关 + 键帽 + 前壳右侧壁一段）
+if (part == "pwr3d") intersection() {
+  union() { color("#8fb3e0") back_cover(); color("#d0a040") keys_assembled();
+    color("#222") translate([PWR_RIB, PWR_Y - SWB / 2, PWR_Z - SWB / 2]) cube([SW_H, SWB, SWB]);
+    color("#5a5a5e") intersection() { front_shell(); translate([W - WALL - 0.01, 0, 0]) cube([5, H, BACK + 5]); } }
+  translate([W - 16, PWR_Y - 10, -1]) cube([17, 20, T + 2]);
+}
