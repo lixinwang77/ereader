@@ -74,9 +74,7 @@ PWR_SW_BACK = PWR_SW_TOP - SW_H;            // 开关焊盘面 x
 // ---------- 接口 ----------
 USB_X = BX + 33.5;  USB_W = 9.4;  USB_H = 3.6;  USB_Z = PCB_B - 1.6;
 TF_Y = BY + 36.5;   TF_W = 13;    TF_Z0 = PCB_B - 2.4;  TF_Z1 = PCB_B - 0.2;
-// v0.2.1：后盖不再开充电灯孔（D11/D12 另想办法），只留 RESET/BOOT 两个针孔
-PIN = [dev([38.9, 31.4]), dev([35.2, 30.6])];   // RESET / BOOT 针孔
-PINH_D = 1.4;
+// v0.2.1：后盖不开任何孔（充电灯、RESET、BOOT 都不开，需要时拆后盖按）
 
 // ---------- 电池 60×40×4 ----------
 BAT = [60, 40, 4];
@@ -255,8 +253,6 @@ module back_cover() {
     for (i = [0 : len(MH) - 1])
       if (len(search(i, BOT_SCREW)) == 0) translate([each dev(MH[i]), PCB_B - 1.9]) cylinder(d = PIN_HOLE, h = 2);
       else translate(dev(MH[i])) csk(M16_CLR, M16_CSK, PCB_B);
-    // RESET/BOOT 针孔
-    for (p = PIN) translate([each p, -1]) cylinder(d = PINH_D, h = BACK + 2);
   }
 }
 // 卡扣局部坐标：x 沿法向朝外（壁内表面在 x=0），y 沿壁，z 不变
