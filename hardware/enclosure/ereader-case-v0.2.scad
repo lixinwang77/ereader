@@ -1,4 +1,4 @@
-// 墨水屏阅读器外壳 v0.2.1（配主板 v0.2：67×47.5，排线穿槽折到背面；拓竹 A1 mini，PLA/PETG）
+// 墨水屏阅读器外壳 v0.2.1c（配主板 v0.2：67×47.5，排线穿槽折到背面；拓竹 A1 mini，PLA/PETG）
 // 用法：openscad -D 'part="front"' -o front.stl ereader-case-v0.2.scad
 // part: front | back | keys | plate | assembly | check
 //
@@ -105,8 +105,15 @@ BUMP = 0.6;    BUMP_Z = [5.6, 5.95, 6.25, 7.1];        // 凸点：底部 60° �
 SNAPS = [[WALL, 60, -1, 0], [WALL, 88, -1, 0], [W - WALL, 60, 1, 0], [W - WALL, 78, 1, 0],
          [22, H - WALL, 0, 1], [W - 22, H - WALL, 0, 1]];
 // v0.2.1：底边不再用唇边 + 后盖下沿台阶（打印悬空、拉丝），顶边也不再开撬口台阶。
-// 底边改成两颗 M1.6×8 沉头自攻：从后盖穿过压柱、主板 MH1/MH2，拧进前壳安装柱。
-BOT_SCREW = [0, 1];  // 用螺丝的安装孔（MH 序号），其余的仍用定位销
+// v0.2.1c：用户不要螺丝。底边改成 4 个短卡扣（见 SNAPS2），3 个安装孔都用定位销。
+BOT_SCREW = [];      // 用螺丝的安装孔（MH 序号），其余的仍用定位销
+// 主板区的短卡扣：藏在主板下面（主板背面 z 5.0 以下），只放在板边上没有元件、也没有顶柱的地方
+// 板坐标空位（v0.2 CPL + 背面图）：底边 x 18.5–21.8、58–62.5；左边 y 12–19；右边 x 63.4 以外 y 24–44
+SNAP2_T = 0.7;  SNAP2_Z0 = 0.5;  SNAP2_Z1 = PCB_B - 0.4;     // 臂根从后盖里 0.5 起（让臂长一点），顶到 4.6
+BUMP2 = 0.35;   BUMP2_Z = [3.4, 3.75, 3.95, 4.5];
+// [壁内表面上的点 x, y, 法向 nx, ny, 宽]
+SNAPS2 = [[WALL, BY + 14.8, -1, 0, 5], [W - WALL, BY + 30, 1, 0, 6],
+          [BX + 20.1, WALL_B, 0, -1, 3], [BX + 60.2, WALL_B, 0, -1, 4]];
 PIN_D = 1.4;       // 前壳安装柱上的定位销，穿过主板 1.7 孔，插进后盖压柱
 PIN_HOLE = 1.9;
 SEAM = 0.4;        // 前壳背面外沿倒角，和后盖之间留一道小 V 缝，指甲能撬开卡扣
@@ -175,6 +182,7 @@ module front_shell() {
     }
     // 卡扣凹槽
     for (s = SNAPS) snap_at(s) translate([-0.01, -SNAP_W / 2 - 0.3, BUMP_Z[0] - 0.15]) cube([BUMP + 0.1, SNAP_W + 0.6, BUMP_Z[3] - BUMP_Z[0] + 0.3]);
+    for (s = SNAPS2) snap_at(s) translate([-0.01, -s[4] / 2 - 0.3, BUMP2_Z[0] - 0.15]) cube([BUMP2 + 0.1, s[4] + 0.6, BUMP2_Z[3] - BUMP2_Z[0] + 0.3]);
     // 视窗（正面向外 45° 倒角 0.6）
     translate([SCR_X + AA_L - WIN_M, SCR_Y + SCR_H - AA_TOP - AA_H - WIN_M, T - SKIN - 1])
       linear_extrude(SKIN + 2) rsq([AA_W + 2 * WIN_M, AA_H + 2 * WIN_M], AA_R + WIN_M);
@@ -245,6 +253,7 @@ module power_cradle() {
 // 后盖：平板 + 定位裙边 + 主板压柱 + 电池围边 + 屏幕支撑柱
 module back_cover() {
   standoff_h = PCB_B - BACK;   // 3.8
+  for (s = SNAPS2) snap_at(s) snap_arm2(s[4]);   // 短卡扣在让位槽外面单独加，免得被槽切掉
   difference() {
     union() {
       body(0, BACK);
@@ -274,6 +283,8 @@ module back_cover() {
       for (x = [12, 30, 48]) translate([x, BAT_Y + BAT[1] + 5, BACK - 0.01])
         cylinder(d = 4, h = SCR_BK - 0.2 - BACK + 0.01);
     }
+    // 短卡扣根部让位槽（臂从后盖里 0.5 起，长一点更软）
+    for (s = SNAPS2) snap_at(s) translate([-FIT - SNAP2_T - 0.6, -s[4] / 2 - 0.4, SNAP2_Z0]) cube([SNAP2_T + 0.6 + FIT + 0.01, s[4] + 0.8, BACK]);
     // 压柱顶上的销孔 / 底边螺丝过孔 + 沉头
     for (i = [0 : len(MH) - 1])
       if (len(search(i, BOT_SCREW)) == 0) translate([each dev(MH[i]), PCB_B - 1.9]) cylinder(d = PIN_HOLE, h = 2);
@@ -287,6 +298,11 @@ module snap_arm() {
   translate([-FIT - SNAP_T, -SNAP_W / 2, BACK - 0.01]) cube([SNAP_T, SNAP_W, SNAP_Z1 - BACK + 0.01]);
   translate([0, SNAP_W / 2 - 0.5, 0]) rotate([90, 0, 0]) linear_extrude(SNAP_W - 1)
     polygon([[-FIT - 0.01, BUMP_Z[0]], [-FIT + BUMP, BUMP_Z[1]], [-FIT + BUMP, BUMP_Z[2]], [-FIT - 0.01, BUMP_Z[3]]]);
+}
+module snap_arm2(w) {
+  translate([-FIT - SNAP2_T, -w / 2, SNAP2_Z0 - 0.01]) cube([SNAP2_T, w, SNAP2_Z1 - SNAP2_Z0 + 0.01]);
+  translate([0, w / 2 - 0.3, 0]) rotate([90, 0, 0]) linear_extrude(w - 0.6)
+    polygon([[-FIT - 0.01, BUMP2_Z[0]], [-FIT + BUMP2, BUMP2_Z[1]], [-FIT + BUMP2, BUMP2_Z[2]], [-FIT - 0.01, BUMP2_Z[3]]]);
 }
 module csk(d, dk, h) {
   translate([0, 0, -1]) cylinder(d = d, h = h + 2);
@@ -380,6 +396,8 @@ module internals() {
     offset(-0.3) pcb2d();
     for (p = MH) translate(dev(p)) circle(d = 3.4);
     for (p = SUP) translate(dev([p[0], p[1]])) circle(d = p[2] + 0.2);
+    // 板边空位（CPL 里这些地方离板边 1mm 内没有元件），给短卡扣
+    for (s = SNAPS2) snap_at2(s) translate([-FIT - SNAP2_T - 0.6, -s[4] / 2 - 0.3]) square([SNAP2_T + FIT + 0.6, s[4] + 0.6]);
   }
   // 屏幕
   color("white") translate([SCR_X, SCR_Y, SCR_BK]) linear_extrude(SCR_T) rsq([SCR_W, SCR_H], SCR_R);
