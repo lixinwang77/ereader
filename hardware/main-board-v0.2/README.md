@@ -12,8 +12,9 @@
 - 屏幕排线触点在“显示面的反面”，不能像草图那样 180° 折到板子正面，所以：
   - 板上开了一个 **22 × 1.2mm 的槽**，(22.4, 9.1) 到 (44.4, 10.3)，两端圆头，就在屏幕下沿下面（排线 24 脚 0.8mm 间距，宽约 19.5mm，两边各留约 1.2mm；和屏幕托板 STEP 里 22mm 的排线槽一致）；
   - 排线在屏幕下沿往后折 90°，穿过槽，再贴着板子背面往上；
-  - 排线座 **P1 改到背面**，中心 (33.5, 14.9)，正面看 1 脚在左边（x = 24.3mm）。方向示意见 `p1-pin1-orientation.png`，打板前请拿屏幕实物核对一次。
-- 屏幕的 9 个滤波电容（C2–C9、C13）放在背面 P1 上方一排；Q10 / C22 在 P1 右边。
+  - 排线座 **P1 改到背面**，中心 (33.5, 17.9)，正面看 1 脚在左边（x = 24.3mm）。方向示意见 `p1-pin1-orientation.png`，打板前请拿屏幕实物核对一次。
+- 屏幕的 9 个滤波电容（C2–C9、C13）放在背面 P1 上方一排（中心 y = 22.9mm）；Q10 / C22 在 P1 右边。
+- 2026-12-14：**P1 和这排电容整体上移了 3mm**（P1 中心 y 14.9 → 17.9，电容 y 19.9 → 22.9，x 不变）。槽、屏幕下沿、Q10 / C22 / C38 和其他元件都没动。挪完后删掉冲突的走线，重新布通，DRC 0 错误。改前改后见 `images/p1-area-before-3mm.png` / `images/p1-area-after-3mm.png`（嘉立创EDA 底层视图）。改之前的工程备份：`lceda/backup/ereader-main-before-p1-up-3mm-20261214.epro`。
 - 屏幕背后（正面 y > 11）的正面元件都在原位往上平移了 8mm，高度和第一版一样。
 - USB-C、TF 卡、天线、电池座、侧面电源键（TS-1187A，接 J13）位置和第一版一样，只随上半部分整体上移 8mm 的那部分跟着移。天线净空区不变（x ≥ 60，y ≥ 25.5）。
 - 去掉了三个按键：
@@ -35,7 +36,7 @@
 - `fab/ereader-main-v0.2-gerber.zip`、`fab/ereader-main-v0.2-BOM.csv`、`fab/ereader-main-v0.2-CPL.csv`：嘉立创EDA 导出的生产文件。
 - `images/pcb-top.png`、`images/pcb-bottom.png`：两面的渲染图（背面图是从背面看的镜像）。
 - `p1-pin1-orientation.png`：P1 排线 1 脚方向。
-- `lceda/`：改板用的脚本（通过 easyeda 桥接在打开的 PCB_v0.2 里执行）。
+- `lceda/`：改板用的脚本。脚本要用 shapely / numpy / pillow（`pip install shapely numpy pillow`）（通过 easyeda 桥接在打开的 PCB_v0.2 里执行）。
   - `step1_move.py`：删旧铺铜/板框，挪元件（上半部分 +8mm，下巴阻容挪到背面，P1 翻到背面）。
   - `step2_tracks.py`：把第一版的走线按同样的拉伸映射搬过来，删掉和新位置冲突的线，加 USB-C 那块的手工走线。输入是第一版 PCB 的导出（`dump.js` 在 PCB1 上跑一次）。
   - `router.py`：网格布线器，补齐剩下没连上的网络。`status.py` 查未连接，`check.py` 查间距。
@@ -45,6 +46,7 @@
   - `step4_fix.py`：读 EDA 里现在的铜（手工改过的），删掉所有违反间距的线和过孔，剪掉悬空线头，交给 `router.py` 补。
   - `sw_to_pads.js`：在 `apply.py` 之后跑，删 SW14 / SW15 / SW16，换成焊盘和丝印。
   - `final.json`：最近一次写进 EDA 的走线和过孔快照。
+  - 只改局部时（比如 2026-12-14 挪 P1）用增量流程，不动板框和铺铜：`dump.js` 导出 → `step4_fix.py` → `router.py` → `finalize_new.py`（只给新走线补焊盘中心短线）→ `diffapply.py dump.json final.json --go`（只删多余的、只加新的）→ `touch_vias.js` → `drc.js`。`totracks.py` 把 dump 转成 tracks 格式，给 `status.py` / `check.py` 用。`router.py` 里 USB-C 定位孔的禁布半径从 0.55 改成 0.67mm，之前新布的线离孔只有 0.27mm，DRC 报错。
 
 ## 还没做
 
