@@ -14,6 +14,13 @@ ESP-IDF project for 合宙 **ESP32-S3 N16R8V** + Huawei panel `SE0398NZ07-FNG-A1
 
 SPIFFS 已弃用，不采用。完整书架仍属后续里程碑；本切片只把文件落到 `books/`。
 
+## Main board v0.2
+
+- Console / `idf.py monitor` is on the **native USB-C** (USB-Serial-JTAG, `/dev/cu.usbmodem*` on macOS); the board has no USB-UART chip. UART0 is still on TP10 (TX) / TP11 (RX).
+- Panel power: **GPIO40** low turns on EPD_3V3 (Q12). microSD power: **GPIO39** low turns on SD_3V3 (Q11). `power_init()` turns both on at boot; deep sleep turns SD off and keeps the panel powered (`menuconfig → eReader power → Keep EPD powered during deep sleep`).
+- microSD runs 4-bit (D1/D2/D3 = GPIO17/18/21), falling back to 1-bit.
+- Bring-up without the panel: see [`../firmware-selftest/`](../firmware-selftest/).
+
 ## Build & flash (Ubuntu)
 
 ```bash

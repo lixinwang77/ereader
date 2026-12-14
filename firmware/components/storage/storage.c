@@ -164,14 +164,33 @@ static esp_err_t mount_sd(void)
     sdmmc_host_t host = SDMMC_HOST_DEFAULT();
     host.max_freq_khz = SDMMC_FREQ_DEFAULT;
 
-    sdmmc_slot_config_t slot = SDMMC_SLOT_CONFIG_DEFAULT();
-    slot.width = 1;
-    slot.clk = CONFIG_EREADER_SD_CLK_GPIO;
-    slot.cmd = CONFIG_EREADER_SD_CMD_GPIO;
-    slot.d0 = CONFIG_EREADER_SD_D0_GPIO;
-    slot.flags |= SDMMC_SLOT_FLAG_INTERNAL_PULLUP;
-
-    esp_err_t err = esp_vfs_fat_sdmmc_mount(SD_BASE, &host, &slot, &mount_config, &s_sd_card);
+    esp_err_t err = ESP_FAIL;
+#if CONFIG_EREADER_SD_4BIT
+    const int widths[] = {4, 1};
+#else
+    const int widths[] = {1};
+#endif
+    for (size_t i = 0; i < sizeof(widths) / sizeof(widths[0]); i++) {
+        sdmmc_slot_config_t slot = SDMMC_SLOT_CONFIG_DEFAULT();
+        slot.width = widths[i];
+        slot.clk = CONFIG_EREADER_SD_CLK_GPIO;
+        slot.cmd = CONFIG_EREADER_SD_CMD_GPIO;
+        slot.d0 = CONFIG_EREADER_SD_D0_GPIO;
+#if CONFIG_EREADER_SD_4BIT
+        if (widths[i] == 4) {
+            slot.d1 = CONFIG_EREADER_SD_D1_GPIO;
+            slot.d2 = CONFIG_EREADER_SD_D2_GPIO;
+            slot.d3 = CONFIG_EREADER_SD_D3_GPIO;
+        }
+#endif
+        slot.flags |= SDMMC_SLOT_FLAG_INTERNAL_PULLUP;
+        err = esp_vfs_fat_sdmmc_mount(SD_BASE, &host, &slot, &mount_config, &s_sd_card);
+        if (err == ESP_OK) {
+            ESP_LOGI(TAG, "SD %d-bit", widths[i]);
+            break;
+        }
+        ESP_LOGW(TAG, "SD %d-bit mount: %s", widths[i], esp_err_to_name(err));
+    }
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "SD mount failed (%s) — will use LittleFS books fallback",
                  esp_err_to_name(err));

@@ -37,6 +37,13 @@ void power_init(void);
 
 power_wake_t power_wake_cause(void);
 
+/**
+ * Board power rails (main board v0.2): EPD_3V3 via Q12 and SD_3V3 via Q11,
+ * both P-MOS switched by an active-low GPIO. power_init() turns both on;
+ * power_deep_sleep() turns SD off (and EPD unless EREADER_EPD_POWER_IN_SLEEP).
+ */
+void power_rails_set(bool epd_on, bool sd_on);
+
 /** GPIO bit mask that triggered ext1 (0 if not an ext1 wake). */
 uint64_t power_wake_gpio_mask(void);
 
