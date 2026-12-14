@@ -2,7 +2,7 @@
 
 第一版（`../main-board/`）已经在生产，这一版是在它的基础上改的，第一版的文件和 Gerber 没有动。
 
-嘉立创EDA 工程里对应 `Board_v0.2`（原理图 `Schematic_v0.2`，PCB `PCB_v0.2`），原理图和第一版一模一样，只改了 PCB。
+嘉立创EDA 工程里对应 `Board_v0.2`（原理图 `Schematic_v0.2`，PCB `PCB_v0.2`），原理图连接和第一版一样（只删了 SW14–16，补了 EN / BOOT 焊盘的符号），主要改的是 PCB。原理图 PDF：`ereader-main-v0.2-sch.pdf`。
 
 ## 和第一版的区别
 
@@ -20,6 +20,7 @@
   - **SW14（电源键）** 删了。电源键用线直接接到 J13 第 4 脚（KEY_POWER_RAW，正面丝印 PWR）和第 5 脚（GND）。
   - **SW15（EN / 复位）和 SW16（IO0 / 下载）** 删了，原位置各留两个背面焊盘（信号 + GND，中心距 2.15mm），背面丝印 EN、BOOT。用镊子短接一下就等于按一下按键：短接 BOOT 再上电或复位进下载模式，短接 EN 复位。
   - BOM 和坐标文件里已经没有这三个按键了。
+  - 原理图里这两对焊盘画成 **JP1（EN–GND）** 和 **JP2（IO0–GND）**（系统库 Jumper2 符号，不进 BOM、不进 PCB 同步，PCB 上仍是那四个独立焊盘），旁边有文字说明；KEY_POWER_RAW 旁边注明“电源键经 J13.4/5 外接”。删 SW14 留下的线头和地符号已清掉。改前改后对比：`images/sch-stubs-before-*.png` / `images/sch-stubs-after-*.png`。
 - 安装孔 MH1 (2.4, 9.2)、MH2 (64.8, 9.0)、MH3 (23.6, 2.4) 不变。
 - 元件间距：背面阻容先用 `relax.py` 拉开到 ≥ 0.8mm，之后又在 EDA 里手工调了一轮（USB-C J10 往板外挪了 0.66mm，中心 (33.5, 4.4)；电源、充电、Type-C 周围一圈阻容重新排过）。手工调完后用 `step4_fix.py` 删掉和新位置冲突的线和过孔，再用 `router.py` 补齐。
 
@@ -35,6 +36,8 @@
 - `fab/ereader-main-v0.2-gerber.zip`、`fab/ereader-main-v0.2-BOM.csv`、`fab/ereader-main-v0.2-CPL.csv`：嘉立创EDA 导出的生产文件。
 - `images/pcb-top.png`、`images/pcb-bottom.png`：两面的渲染图（背面图是从背面看的镜像）。
 - `p1-pin1-orientation.png`：P1 排线 1 脚方向。
+- `ereader-main-v0.2-sch.pdf`：原理图（嘉立创EDA 导出）。
+- `lceda/backup/ereader-main-before-sch-tidy-20261214.epro`：整理原理图前的整个工程备份，需要回退时在嘉立创EDA 里导入。
 - `lceda/`：改板用的脚本（通过 easyeda 桥接在打开的 PCB_v0.2 里执行）。
   - `step1_move.py`：删旧铺铜/板框，挪元件（上半部分 +8mm，下巴阻容挪到背面，P1 翻到背面）。
   - `step2_tracks.py`：把第一版的走线按同样的拉伸映射搬过来，删掉和新位置冲突的线，加 USB-C 那块的手工走线。输入是第一版 PCB 的导出（`dump.js` 在 PCB1 上跑一次）。
@@ -49,5 +52,4 @@
 ## 还没做
 
 - 丝印只是跟着元件走了，背面几处电容位号挤在一起（C2/C13/C5…、C29/R24/R30 一带），不影响生产，后面可以再整理。
-- 原理图 `Schematic_v0.2` 里删 SW14 / SW15 / SW16 后留下了悬空的线头和孤立的地符号（EN、IO0、KEY_POWER_RAW 旁边），看起来像 GND 没接，其实不是：PCB 上对应位置是背面的 EN / BOOT 镊子焊盘（信号 + GND），GND 焊盘已接地过孔。下次改原理图时应把这几处换成测试焊盘符号（TP_EN、TP_BOOT 各两脚），让原理图和 PCB 一一对应。
 - 外壳要按新板框、槽的位置和屏幕下沿重新出一版。按键帽不要超过 y ≈ 8.6mm，给排线折弯和槽留位置。
