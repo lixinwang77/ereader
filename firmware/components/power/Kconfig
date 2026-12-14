@@ -17,4 +17,28 @@ config EREADER_DEEP_SLEEP_IDLE_MS
     help
         Idle time with no key press before 息屏 + deep sleep (default 1 min).
 
+config EREADER_EPD_PWR_EN_GPIO
+    int "EPD power switch GPIO (low = on, -1 = none)"
+    default 40
+    range -1 48
+    help
+        Main board v0.2: GPIO40 drives Q12 (AO3401) that feeds EPD_3V3.
+        R38 pulls it high, so the panel is unpowered until firmware drives it low.
+
+config EREADER_SD_PWR_EN_GPIO
+    int "microSD power switch GPIO (low = on, -1 = none)"
+    default 39
+    range -1 48
+    help
+        Main board v0.2: GPIO39 drives Q11 (AO3401) that feeds SD_3V3 (R31 pull-up).
+
+config EREADER_EPD_POWER_IN_SLEEP
+    bool "Keep EPD powered during deep sleep"
+    default y
+    help
+        Keeps EPD_3V3 on (GPIO held low) in deep sleep, as on the validation board,
+        so the controller keeps its frame RAM for the fast-LUT diff after wake.
+        Turn off to save the panel's standby current; the first refresh after
+        wake should then be a full one.
+
 endmenu

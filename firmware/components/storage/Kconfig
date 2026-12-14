@@ -25,4 +25,29 @@ menu "eReader storage"
         default 16
         range 0 48
 
+    config EREADER_SD_4BIT
+        bool "Use 4-bit SDMMC bus (falls back to 1-bit)"
+        depends on EREADER_SD_ENABLE
+        default y
+        help
+            Main board v0.2 wires D1/D2/D3 to GPIO17/18/21.
+
+    config EREADER_SD_D1_GPIO
+        int "SDMMC D1 GPIO"
+        depends on EREADER_SD_4BIT
+        default 17
+        range 0 48
+
+    config EREADER_SD_D2_GPIO
+        int "SDMMC D2 GPIO"
+        depends on EREADER_SD_4BIT
+        default 18
+        range 0 48
+
+    config EREADER_SD_D3_GPIO
+        int "SDMMC D3 GPIO"
+        depends on EREADER_SD_4BIT
+        default 21
+        range 0 48
+
 endmenu

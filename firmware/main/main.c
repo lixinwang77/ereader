@@ -13,6 +13,8 @@
 
 #include "esp_log.h"
 #include "driver/uart.h"
+#include "driver/usb_serial_jtag.h"
+#include "sdkconfig.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -128,13 +130,22 @@ static bool bench_poll(ui_state_t *ui)
     static int len;
     if (!inited) {
         inited = true;
+#if CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG
+        usb_serial_jtag_driver_config_t cfg = USB_SERIAL_JTAG_DRIVER_CONFIG_DEFAULT();
+        if (usb_serial_jtag_driver_install(&cfg) != ESP_OK) {
+#else
         if (uart_driver_install(UART_NUM_0, 512, 0, 0, NULL, 0) != ESP_OK) {
+#endif
             ESP_LOGW(TAG, "bench console unavailable");
         }
     }
     bool acted = false;
     uint8_t ch;
+#if CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG
+    while (usb_serial_jtag_read_bytes(&ch, 1, 0) == 1) {
+#else
     while (uart_read_bytes(UART_NUM_0, &ch, 1, 0) == 1) {
+#endif
         if (ch != '\n' && ch != '\r') {
             if (len < (int)sizeof(line) - 1) {
                 line[len++] = (char)ch;

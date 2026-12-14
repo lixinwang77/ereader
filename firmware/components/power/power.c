@@ -2,7 +2,10 @@
 
 #include <string.h>
 
+#include "driver/gpio.h"
 #include "driver/rtc_io.h"
+#include "esp_rom_sys.h"
+#include "esp_idf_version.h"
 #include "esp_attr.h"
 #include "esp_log.h"
 #include "esp_bit_defs.h"
@@ -33,8 +36,52 @@ static uint32_t blob_crc(const power_rtc_blob_t *b)
     return esp_rom_crc32_le(POWER_RTC_MAGIC, b->data, b->size);
 }
 
+static void rail_set(int gpio, bool on)
+{
+    if (gpio < 0) {
+        return;
+    }
+    gpio_hold_dis((gpio_num_t)gpio); /* may still be latched from deep sleep */
+    gpio_set_level((gpio_num_t)gpio, on ? 0 : 1);
+    gpio_config_t cfg = {
+        .pin_bit_mask = 1ULL << gpio,
+        .mode = GPIO_MODE_OUTPUT,
+    };
+    gpio_config(&cfg);
+    gpio_set_level((gpio_num_t)gpio, on ? 0 : 1);
+}
+
+void power_rails_set(bool epd_on, bool sd_on)
+{
+    rail_set(CONFIG_EREADER_EPD_PWR_EN_GPIO, epd_on);
+    rail_set(CONFIG_EREADER_SD_PWR_EN_GPIO, sd_on);
+}
+
+static void rails_hold_for_sleep(void)
+{
+    bool epd_on = false;
+#if CONFIG_EREADER_EPD_POWER_IN_SLEEP
+    epd_on = true;
+#endif
+    power_rails_set(epd_on, false);
+    if (CONFIG_EREADER_EPD_PWR_EN_GPIO >= 0) {
+        gpio_hold_en((gpio_num_t)CONFIG_EREADER_EPD_PWR_EN_GPIO);
+    }
+    if (CONFIG_EREADER_SD_PWR_EN_GPIO >= 0) {
+        gpio_hold_en((gpio_num_t)CONFIG_EREADER_SD_PWR_EN_GPIO);
+    }
+#if ESP_IDF_VERSION < ESP_IDF_VERSION_VAL(6, 0, 0)
+    gpio_deep_sleep_hold_en(); /* IDF 6: gpio_hold_en() alone holds in deep sleep */
+#endif
+}
+
 void power_init(void)
 {
+    /* Panel and card are unpowered until we pull the P-MOS gates low. Do it
+     * first so storage_init() / epd_init() see stable rails. */
+    power_rails_set(true, true);
+    esp_rom_delay_us(20 * 1000);
+
     if (esp_reset_reason() == ESP_RST_DEEPSLEEP) {
         uint32_t causes = esp_sleep_get_wakeup_causes();
         if (causes & BIT(ESP_SLEEP_WAKEUP_EXT1)) {
@@ -154,6 +201,8 @@ esp_err_t power_deep_sleep(uint64_t wake_gpio_mask, bool active_low)
         ESP_LOGE(TAG, "ext1 wakeup: %s", esp_err_to_name(err));
         return err;
     }
+
+    rails_hold_for_sleep();
 
     ESP_LOGI(TAG, "deep sleep, ext1 mask=0x%llx (%s)", (unsigned long long)wake_gpio_mask,
              active_low ? "any-low" : "any-high");
