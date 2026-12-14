@@ -1,4 +1,4 @@
-// 墨水屏阅读器外壳 v0.2.1（配主板 v0.2：67×47.5，排线穿槽折到背面；拓竹 A1 mini，PLA/PETG）
+// 墨水屏阅读器外壳 v0.2.1d（配主板 v0.2：67×47.5，排线穿槽折到背面；拓竹 A1 mini，PLA/PETG）
 // 用法：openscad -D 'part="front"' -o front.stl ereader-case-v0.2.scad
 // part: front | back | keys | plate | assembly | check
 //
@@ -44,13 +44,14 @@ function dev(p) = [BX + p[0], BY + p[1]];
 SCR_W = 63;  SCR_H = 90;  SCR_T = 1.0;
 SCR_X = (W - SCR_W) / 2;  SCR_Y = BY + 11;  // 屏幕下沿 = 板 y 11（机身 12.5）
 SLOT = [[22.4, 9.1], [44.4, 10.3]];         // 主板排线槽（板坐标，两端圆头）
-P1_C = [33.5, 14.9];                      // 背面排线焊盘中心（板坐标）
+P1_C = [33.5, 17.9];                      // 背面排线焊盘中心（板坐标；2026-12-14 主板 P1 上移 3mm，原 14.9）
 FPC_W = 19;  FPC_L = 11;                   // 排线从底边中部伸出，末端 24P 金手指
 AA_W = 59.0;  AA_H = 82.1;                 // 552×768 @ 0.1069mm 推算
 AA_L = 2.0;   AA_TOP = 2.1;                // 照片实测（±0.3）：左右边框各 ~2.2，无排线一边 ~2.2，排线一边 ~6.2
 AA_R = 5.0;   SCR_R = 2.0;                // 可视区圆角 R≈5、玻璃外角 R≈2（照片实测）
 WIN_M = 0.5;                               // 视窗比可视区每边大
 SCR_GAP = 0.2;                             // 屏幕定位筋间隙
+SCR_EXTRA_L = 0.5;                         // v0.2.1d：实物装屏幕长度方向短 0.5，定位框顶边往上让 0.5（底边/排线一侧不动）
 SCR_BK = T - SKIN - SCR_T;                 // 屏幕背面 z = 7.5
 
 // ---------- 正面三键（TS-1187A 5.1×5.1×1.5） ----------
@@ -107,7 +108,8 @@ SNAPS = [[WALL, 60, -1, 0], [WALL, 88, -1, 0], [W - WALL, 60, 1, 0], [W - WALL, 
 // v0.2.1：底边不再用唇边 + 后盖下沿台阶（打印悬空、拉丝），顶边也不再开撬口台阶。
 // 底边改成两颗 M1.6×8 沉头自攻：从后盖穿过压柱、主板 MH1/MH2，拧进前壳安装柱。
 BOT_SCREW = [0, 1];  // 用螺丝的安装孔（MH 序号），其余的仍用定位销
-PIN_D = 1.4;       // 前壳安装柱上的定位销，穿过主板 1.7 孔，插进后盖压柱
+PIN_D = 1.4;       // v0.2.1d：定位销改在后盖压柱上，往上穿过主板 1.7 孔，插进前壳安装柱（先把主板套在后盖上，好装）
+PIN_TOP = PCB_F + 1.4;   // 销顶 z 7.4
 PIN_HOLE = 1.9;
 SEAM = 0.4;        // 前壳背面外沿倒角，和后盖之间留一道小 V 缝，指甲能撬开卡扣
 
@@ -157,14 +159,15 @@ module front_shell() {
       // 顶部两颗后盖螺丝柱
       for (p = TOP_SCREW) translate([each p, BACK]) cylinder(d = 4.2, h = T - SKIN - BACK + 0.01);
       // 定位销（用螺丝的孔不要销）
-      for (i = [0 : len(MH) - 1]) if (len(search(i, BOT_SCREW)) == 0)
-        translate([each dev(MH[i]), PCB_B - 1.6]) cylinder(d = PIN_D, h = PCB_F - PCB_B + 1.6 + 0.01);
       // 主板压块：贴着侧壁，从面板一直到主板正面，压住板边
       for (c = CLAMP) translate([c[0] < 0 ? WALL - 0.01 : W - WALL - CLAMP_IN, BY + c[1] - CLAMP_L / 2, PCB_F])
         cube([CLAMP_IN + 0.01, CLAMP_L, T - SKIN - PCB_F + 0.01]);
     }
     // 底边螺丝的底孔（M1.6 自攻，深到 z 8.3，离正面还有 1.7）
     for (i = BOT_SCREW) translate([each dev(MH[i]), PCB_F - 0.01]) cylinder(d = M16_PILOT, h = 8.3 - PCB_F);
+    // 安装柱上的销孔（后盖的定位销插进来）
+    for (i = [0 : len(MH) - 1]) if (len(search(i, BOT_SCREW)) == 0)
+      translate([each dev(MH[i]), PCB_F - 0.01]) cylinder(d = PIN_HOLE, h = PIN_TOP + 0.2 - PCB_F + 0.01);
     // 背面外沿小倒角（和后盖之间形成撬缝）
     difference() {
       translate([-1, -1, BACK - 0.01]) cube([W + 2, H + 2, SEAM + 0.01]);
@@ -207,7 +210,7 @@ module front_shell() {
 module screen_ribs() {
   z0 = SCR_BK;  h = T - SKIN - z0 + 0.01;
   x0 = SCR_X - SCR_GAP;  y0 = SCR_Y - SCR_GAP;
-  w = SCR_W + 2 * SCR_GAP;  hh = SCR_H + 2 * SCR_GAP;
+  w = SCR_W + 2 * SCR_GAP;  hh = SCR_H + 2 * SCR_GAP + SCR_EXTRA_L;
   translate([0, 0, z0]) linear_extrude(h) difference() {
     translate([x0 - 0.8, y0 - 0.8]) square([w + 1.6, hh + 1.6]);
     translate([x0, y0]) square([w, hh]);
@@ -260,6 +263,11 @@ module back_cover() {
       power_cradle();
       // 主板压柱
       for (p = MH) translate([each dev(p), BACK - 0.01]) cylinder(d = 3.2, h = standoff_h + 0.01);
+      // 定位销（用螺丝的孔不要销）：从压柱顶往上穿过主板，顶部 0.3 倒角好对孔
+      for (i = [0 : len(MH) - 1]) if (len(search(i, BOT_SCREW)) == 0) translate([each dev(MH[i]), PCB_B - 0.01]) {
+        cylinder(d = PIN_D, h = PIN_TOP - 0.3 - PCB_B + 0.01);
+        translate([0, 0, PIN_TOP - 0.3 - PCB_B]) cylinder(d1 = PIN_D, d2 = PIN_D - 0.6, h = 0.3);
+      }
       // 主板顶柱（上半块板）
       for (p = SUP) translate([each dev([p[0], p[1]]), BACK - 0.01]) cylinder(d = p[2], h = standoff_h + 0.01);
       // 电池围边（高 1.2）
@@ -276,7 +284,7 @@ module back_cover() {
     }
     // 压柱顶上的销孔 / 底边螺丝过孔 + 沉头
     for (i = [0 : len(MH) - 1])
-      if (len(search(i, BOT_SCREW)) == 0) translate([each dev(MH[i]), PCB_B - 1.9]) cylinder(d = PIN_HOLE, h = 2);
+      if (len(search(i, BOT_SCREW)) == 0) { }
       else translate(dev(MH[i])) csk(M16_CLR, M16_CSK, PCB_B);
   }
 }
