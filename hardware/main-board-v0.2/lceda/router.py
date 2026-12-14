@@ -94,7 +94,7 @@ class State:
             for k, shapes in by.items():
                 r = raster(shapes, value=1)
                 arr[r > 0] = k
-        pegs = [Point(*p).buffer(0.55, 16) for p in PEGS]     # J10 NPTH pegs (~0.7 mm) + clearance
+        pegs = [Point(*p).buffer(0.67, 16) for p in PEGS]     # J10 NPTH pegs (hole r ~0.35 mm) + 0.3 mm slot clearance + margin
         self.hard = raster([self.forbid.buffer(0.3), self.slot.buffer(0.4), self.ant] + pegs) > 0
         hs = [Point(v['x'], v['y']).buffer(v['h'] / 2 + 0.3 + VIA_H / 2, 12) for v in self.vias]
         for p in self.pads:
