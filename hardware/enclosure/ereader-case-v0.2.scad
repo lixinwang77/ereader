@@ -1,4 +1,4 @@
-// 墨水屏阅读器外壳 v0.2.1e（配主板 v0.2：67×47.5，排线穿槽折到背面；拓竹 A1 mini，PLA/PETG）
+// 墨水屏阅读器外壳 v0.2.1f（配主板 v0.2：67×47.5，排线穿槽折到背面；拓竹 A1 mini，PLA/PETG）
 // 用法：openscad -D 'part="front"' -o front.stl ereader-case-v0.2.scad
 // part: front | back | keys | plate | assembly | check
 //
@@ -79,7 +79,10 @@ PWR_SW_TOP = W - WALL - PWR_FL - PWR_NUB;   // 开关按钮顶 x
 PWR_SW_BACK = PWR_SW_TOP - SW_H;            // 开关焊盘面 x
 
 // ---------- 接口 ----------
-USB_X = BX + 33.5;  USB_W = 9.4;  USB_H = 3.6;  USB_Z = PCB_B - 1.6;
+// v0.2.1f：实物主板上 USB-C 比模型更靠后盖，开口整体往后盖方向挪 1mm（USB_DZ）。开口下沿落到接缝以下，
+// 前壳开口下面那条横边没有了，后盖边上开同样的半圆缺口，和前壳拼成完整的开口。
+USB_DZ = 1.0;
+USB_X = BX + 33.5;  USB_W = 9.4;  USB_H = 3.6;  USB_Z = PCB_B - 1.6 - USB_DZ;
 // v0.2.1：TF-01A 卡座 36.5 是座子中心，卡片本身偏向板 y 小的一侧（8 个触点中心约 34.5，
 // 座子丝印 28.8..43.5，推弹机构在 y 大的一侧），卡片约在板 y 29.3..40.6。
 // 开口改成对着卡片：中心板 y 35.0、宽 13.6；上沿一直开到主板背面，卡片离主板很近。
@@ -284,6 +287,12 @@ module back_cover() {
       // 屏幕上部支撑柱（电池上方），顶到屏幕背面下 0.2，贴泡棉胶
       for (x = [12, 30, 48]) translate([x, BAT_Y + BAT[1] + 5, BACK - 0.01])
         cylinder(d = 4, h = SCR_BK - 0.2 - BACK + 0.01);
+    }
+    // USB-C 开口在后盖边上的那一半（含外口倒角）
+    translate([USB_X, -1, USB_Z]) rotate([-90, 0, 0]) linear_extrude(WALL_B + 1) stadium(USB_W, USB_H);
+    translate([USB_X, 0, USB_Z]) rotate([90, 0, 0]) hull() {
+      translate([0, 0, -0.5]) linear_extrude(0.01) stadium(USB_W, USB_H);
+      translate([0, 0, 0.01]) linear_extrude(0.01) stadium(USB_W + 1, USB_H + 1);
     }
     // 压柱顶上的销孔 / 底边螺丝过孔 + 沉头
     for (i = [0 : len(MH) - 1])
