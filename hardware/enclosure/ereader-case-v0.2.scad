@@ -1,4 +1,4 @@
-// 墨水屏阅读器外壳 v0.2.1d（配主板 v0.2：67×47.5，排线穿槽折到背面；拓竹 A1 mini，PLA/PETG）
+// 墨水屏阅读器外壳 v0.2.1e（配主板 v0.2：67×47.5，排线穿槽折到背面；拓竹 A1 mini，PLA/PETG）
 // 用法：openscad -D 'part="front"' -o front.stl ereader-case-v0.2.scad
 // part: front | back | keys | plate | assembly | check
 //
@@ -107,7 +107,10 @@ SNAPS = [[WALL, 60, -1, 0], [WALL, 88, -1, 0], [W - WALL, 60, 1, 0], [W - WALL, 
          [22, H - WALL, 0, 1], [W - 22, H - WALL, 0, 1]];
 // v0.2.1：底边不再用唇边 + 后盖下沿台阶（打印悬空、拉丝），顶边也不再开撬口台阶。
 // 底边改成两颗 M1.6×8 沉头自攻：从后盖穿过压柱、主板 MH1/MH2，拧进前壳安装柱。
-BOT_SCREW = [0, 1];  // 用螺丝的安装孔（MH 序号），其余的仍用定位销
+BOT_SCREW = [0, 1, 2];  // 用螺丝的安装孔（MH 序号），其余的仍用定位销（v0.2.1e：MH3 也改螺丝，三颗 M1.6×8）
+// v0.2.1e：实物装配后盖上的柱子先顶到主板，差 1mm 盖不上（硬压会把正面按键压死）。
+// 后盖上顶主板的柱子（3 根压柱 + 4 根顶柱）都缩短 1mm，其它不动。
+POST_TRIM = 1.0;
 PIN_D = 1.4;       // v0.2.1d：定位销改在后盖压柱上，往上穿过主板 1.7 孔，插进前壳安装柱（先把主板套在后盖上，好装）
 PIN_TOP = PCB_F + 1.4;   // 销顶 z 7.4
 PIN_HOLE = 1.9;
@@ -247,7 +250,7 @@ module power_cradle() {
 // ======================================================================
 // 后盖：平板 + 定位裙边 + 主板压柱 + 电池围边 + 屏幕支撑柱
 module back_cover() {
-  standoff_h = PCB_B - BACK;   // 3.8
+  standoff_h = PCB_B - BACK - POST_TRIM;   // 2.8（模型里柱顶离主板背面 1mm，实物正好贴上）
   difference() {
     union() {
       body(0, BACK);
