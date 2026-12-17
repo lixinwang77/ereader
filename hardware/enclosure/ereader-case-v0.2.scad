@@ -50,6 +50,8 @@ AA_W = 59.0;  AA_H = 82.1;                 // 552×768 @ 0.1069mm 推算
 AA_L = 2.0;   AA_TOP = 2.1;                // 照片实测（±0.3）：左右边框各 ~2.2，无排线一边 ~2.2，排线一边 ~6.2
 AA_R = 5.0;   SCR_R = 2.0;                // 可视区圆角 R≈5、玻璃外角 R≈2（照片实测）
 WIN_M = 0.5;                               // 视窗比可视区每边大
+WIN_BOT_CUT = 1.0;   // v0.3b：实物装上后视窗底边（按键一侧）露出屏幕排线那边的边框，底边往上收 1mm
+WIN_R_ADD = 1.5;     // v0.3b：视窗圆角 R5.5 → R7，盖住可视区四角外面的部分
 SCR_GAP = 0.2;                             // 屏幕定位筋间隙
 SCR_EXTRA_L = 0.5;                         // v0.2.1d：实物装屏幕长度方向短 0.5，定位框顶边往上让 0.5（底边/排线一侧不动）
 SCR_BK = T - SKIN - SCR_T;                 // 屏幕背面 z = 7.5
@@ -177,12 +179,12 @@ module front_shell_v021() {   // v0.2.1 的前壳（带四周侧壁），v0.3 �
     // 卡扣凹槽（v0.3：扣臂在前盖上往下伸，凸点卡进下壳侧壁内侧）
     for (s = SNAPS) snap_at(s) translate([-0.01, -SNAP_W / 2 - 0.3, FBUMP_Z[0] - 0.15]) cube([BUMP + 0.1, SNAP_W + 0.6, FBUMP_Z[3] - FBUMP_Z[0] + 0.3]);
     // 视窗（正面向外 45° 倒角 0.6）
-    translate([SCR_X + AA_L - WIN_M, SCR_Y + SCR_H - AA_TOP - AA_H - WIN_M, T - SKIN - 1])
-      linear_extrude(SKIN + 2) rsq([AA_W + 2 * WIN_M, AA_H + 2 * WIN_M], AA_R + WIN_M);
-    translate([SCR_X + AA_L - WIN_M, SCR_Y + SCR_H - AA_TOP - AA_H - WIN_M, T - 0.6])
+    translate([SCR_X + AA_L - WIN_M, SCR_Y + SCR_H - AA_TOP - AA_H - WIN_M + WIN_BOT_CUT, T - SKIN - 1])
+      linear_extrude(SKIN + 2) rsq([AA_W + 2 * WIN_M, AA_H + 2 * WIN_M - WIN_BOT_CUT], AA_R + WIN_M + WIN_R_ADD);
+    translate([SCR_X + AA_L - WIN_M, SCR_Y + SCR_H - AA_TOP - AA_H - WIN_M + WIN_BOT_CUT, T - 0.6])
       hull() {
-        linear_extrude(0.01) rsq([AA_W + 2 * WIN_M, AA_H + 2 * WIN_M], AA_R + WIN_M);
-        translate([-0.6, -0.6, 0.6]) linear_extrude(0.01) rsq([AA_W + 2 * WIN_M + 1.2, AA_H + 2 * WIN_M + 1.2], AA_R + WIN_M + 0.6);
+        linear_extrude(0.01) rsq([AA_W + 2 * WIN_M, AA_H + 2 * WIN_M - WIN_BOT_CUT], AA_R + WIN_M + WIN_R_ADD);
+        translate([-0.6, -0.6, 0.6]) linear_extrude(0.01) rsq([AA_W + 2 * WIN_M + 1.2, AA_H + 2 * WIN_M - WIN_BOT_CUT + 1.2], AA_R + WIN_M + WIN_R_ADD + 0.6);
       }
     chin_deco();
     // 键孔
@@ -335,7 +337,7 @@ module key2d(i, grow = 0) {
   else stadium(KEY_PILL[0] + 2 * grow, KEY_PILL[1] + 2 * grow);
 }
 // 下巴装饰（正面向里压 0.5）
-CHIN_Y0 = KEY_Y + 2.1;  CHIN_Y1 = SCR_Y + SCR_H - AA_TOP - AA_H - WIN_M;
+CHIN_Y0 = KEY_Y + 2.1;  CHIN_Y1 = SCR_Y + SCR_H - AA_TOP - AA_H - WIN_M + WIN_BOT_CUT;
 module chin_deco() {
   d = 0.5;
   if (CHIN == "text")
