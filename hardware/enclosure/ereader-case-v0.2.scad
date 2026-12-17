@@ -1,4 +1,4 @@
-// 墨水屏阅读器外壳 v0.2.1f（配主板 v0.2：67×47.5，排线穿槽折到背面；拓竹 A1 mini，PLA/PETG）
+// 墨水屏阅读器外壳 v0.2.1g（配主板 v0.2：67×47.5，排线穿槽折到背面；拓竹 A1 mini，PLA/PETG）
 // 用法：openscad -D 'part="front"' -o front.stl ereader-case-v0.2.scad
 // part: front | back | keys | plate | assembly | check
 //
@@ -244,8 +244,21 @@ module power_cradle() {
   // 1.2 厚的薄片用力按电源键时会弯，层间也容易断。前壳这里正好在屏幕边缘下面，挂不了支撑。
   translate([PWR_RIB - PWR_RIB_T, PWR_Y - 2, BACK - 0.01]) cube([PWR_RIB_T, 4, zt - BACK + 0.01]);
   // 左右导向片：间隙每边 0.05，夹住开关靠前的那一段
-  for (s = [-1, 1]) translate([gb, PWR_Y + s * (SWB / 2 + 0.05) - (s < 0 ? 1.0 : 0), BACK - 0.01])
-    cube([g1 - gb, 1.0, zt - BACK + 0.01]);
+  // v0.2.1g：原来导向片只有 0.7 × 1.0、高 4.75，像两根细柱子，很容易断。
+  // 现在往外加厚到 2.3，外侧再加一道筋一直连到背筋后面（焊脚、焊点在 y ±3.95 以内，筋在它外面），
+  // 根部加 45° 斜撑。夹开关的那两个面位置不变。
+  gy0 = SWB / 2 + 0.05;        // 夹面 y 2.6
+  gw = 2.3;                    // 导向片厚（往外）
+  for (s = [-1, 1]) mirror([0, s < 0 ? 1 : 0, 0]) translate([0, PWR_Y * (s < 0 ? -1 : 1), 0]) {
+    translate([gb, gy0, BACK - 0.01]) cube([g1 - gb, gw, zt - BACK + 0.01]);
+    // 外侧连筋：从背筋后面到导向片前端
+    translate([PWR_RIB - PWR_RIB_T, 4.0, BACK - 0.01]) cube([g1 - (PWR_RIB - PWR_RIB_T), gy0 + gw - 4.0, zt - BACK + 0.01]);
+    // 根部 45° 斜撑（朝外）
+    hull() {
+      translate([PWR_RIB - PWR_RIB_T, gy0 + gw - 0.01, BACK - 0.01]) cube([g1 - (PWR_RIB - PWR_RIB_T), 0.01, 1.5]);
+      translate([PWR_RIB - PWR_RIB_T, gy0 + gw - 0.01, BACK - 0.01]) cube([g1 - (PWR_RIB - PWR_RIB_T), 1.5, 0.01]);
+    }
+  }
   // 托底：开关下沿落在 z 1.55，宽 4.4，不碰下面那排脚
   translate([PWR_RIB + 0.4, PWR_Y - 2.2, BACK - 0.01]) cube([g1 - PWR_RIB - 0.4, 4.4, PWR_Z - SWB / 2 - BACK + 0.01]);
 }
