@@ -245,18 +245,15 @@ module power_cradle() {
   translate([PWR_RIB - PWR_RIB_T, PWR_Y - 2, BACK - 0.01]) cube([PWR_RIB_T, 4, zt - BACK + 0.01]);
   // 左右导向片：间隙每边 0.05，夹住开关靠前的那一段
   // v0.2.1g：原来导向片只有 0.7 × 1.0、高 4.75，像两根细柱子，很容易断。
-  // 现在往外加厚到 2.3，外侧再加一道筋一直连到背筋后面（焊脚、焊点在 y ±3.95 以内，筋在它外面），
-  // 根部加 45° 斜撑。夹开关的那两个面位置不变。
+  // 现在只往外加厚到 2.3，根部外侧加 45° 斜撑；导向片后面（焊脚、焊点、焊线那一侧）和两侧外面全部空着，
+  // 不加连到背筋的筋（v0.2.1g 初版加了，挡住焊线，开关放不进去）。夹开关的两个面位置不变。
   gy0 = SWB / 2 + 0.05;        // 夹面 y 2.6
   gw = 2.3;                    // 导向片厚（往外）
   for (s = [-1, 1]) mirror([0, s < 0 ? 1 : 0, 0]) translate([0, PWR_Y * (s < 0 ? -1 : 1), 0]) {
     translate([gb, gy0, BACK - 0.01]) cube([g1 - gb, gw, zt - BACK + 0.01]);
-    // 外侧连筋：从背筋后面到导向片前端
-    translate([PWR_RIB - PWR_RIB_T, 4.0, BACK - 0.01]) cube([g1 - (PWR_RIB - PWR_RIB_T), gy0 + gw - 4.0, zt - BACK + 0.01]);
-    // 根部 45° 斜撑（朝外）
-    hull() {
-      translate([PWR_RIB - PWR_RIB_T, gy0 + gw - 0.01, BACK - 0.01]) cube([g1 - (PWR_RIB - PWR_RIB_T), 0.01, 1.5]);
-      translate([PWR_RIB - PWR_RIB_T, gy0 + gw - 0.01, BACK - 0.01]) cube([g1 - (PWR_RIB - PWR_RIB_T), 1.5, 0.01]);
+    hull() {   // 根部 45° 斜撑（朝外，只在导向片下面）
+      translate([gb, gy0 + gw - 0.01, BACK - 0.01]) cube([g1 - gb, 0.01, 1.5]);
+      translate([gb, gy0 + gw - 0.01, BACK - 0.01]) cube([g1 - gb, 1.5, 0.01]);
     }
   }
   // 托底：开关下沿落在 z 1.55，宽 4.4，不碰下面那排脚
