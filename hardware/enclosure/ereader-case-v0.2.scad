@@ -225,6 +225,7 @@ module screen_ribs() {
 PWR_RIB = PWR_SW_BACK - 0.1;   // 背筋前面 x（开关背面贴着它）
 PWR_RIB_T = 2.8;               // 背筋厚
 module power_cradle() {
+  // 注意：键帽法兰 y ±5.7，连壁块从 y 5.9 起
   zt = PWR_Z + SWB / 2 - 0.7;  // 背筋、导向片顶 z 5.95
   // v0.2.1b：TS-1187A 的 4 只脚在开关两侧（跨距 6.5、脚距 3.7，主板封装），焊锡和线头鼓在脚上。
   // 原来左右两片导向片从开关背面 0.4 处开始，正好挡着脚上的焊点：焊了线以后开关往下压，
@@ -241,8 +242,13 @@ module power_cradle() {
   // 不加连到背筋的筋（v0.2.1g 初版加了，挡住焊线，开关放不进去）。夹开关的两个面位置不变。
   gy0 = SWB / 2 + 0.05;        // 夹面 y 2.6
   gw = 2.3;                    // 导向片厚（往外）
+  PWR_FOOT_Y = 7.4;            // 连到侧壁的那块到 y ±7.4
   for (s = [-1, 1]) mirror([0, s < 0 ? 1 : 0, 0]) translate([0, PWR_Y * (s < 0 ? -1 : 1), 0]) {
     translate([gb, gy0, BACK - 0.01]) cube([g1 - gb, gw, zt - BACK + 0.01]);
+    // v0.3a：导向片外侧再接一块"脚"，一直连到右侧壁（v0.3 侧壁和托座在同一个零件上）。
+    // 只在键帽法兰外面（y > 5.9），不挡键帽从上面放下去；导向片后面（焊脚、焊线一侧）仍然空着。
+    translate([gb, gy0 + gw - 0.01, BACK - 0.01]) cube([g1 - gb, PWR_FOOT_Y - gy0 - gw + 0.01, zt - BACK + 0.01]);
+    translate([gb, 5.9, BACK - 0.01]) cube([W - WALL - gb + 0.01, PWR_FOOT_Y - 5.9, zt - BACK + 0.01]);
     hull() {   // 根部 45° 斜撑（朝外，只在导向片下面）
       translate([gb, gy0 + gw - 0.01, BACK - 0.01]) cube([g1 - gb, 0.01, 1.5]);
       translate([gb, gy0 + gw - 0.01, BACK - 0.01]) cube([g1 - gb, 1.5, 0.01]);
