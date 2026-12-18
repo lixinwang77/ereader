@@ -2,7 +2,7 @@
 """Check that the web page's BWRY quantizer (web/index.html, BWRY-BEGIN..END) matches
 tools/quantize_bwry.py byte for byte. Needs node and Pillow.
 
-  python3 tools/check_web_quantize.py IMAGE [IMAGE ...] [--no-dither]
+  python3 tools/check_web_quantize.py IMAGE [IMAGE ...] [--no-dither] [--boost]
 
 Each image is resized to 552×768 with Pillow first, so both sides see identical pixels
 (the page's canvas crop/scale is not under test here).
@@ -43,7 +43,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("images", nargs="+", type=Path)
     ap.add_argument("--no-dither", action="store_true")
-    ap.add_argument("--no-boost", action="store_true")
+    ap.add_argument("--boost", action="store_true")
     args = ap.parse_args()
 
     html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
@@ -55,7 +55,7 @@ def main() -> int:
     js = f"const W = {W}, H = {H}, LOCK_W = W, LOCK_H = H;\n" + js + NODE_MAIN
 
     dither = not args.no_dither
-    boost = not args.no_boost
+    boost = args.boost
     failed = 0
     with tempfile.TemporaryDirectory() as td:
         script = Path(td) / "q.js"

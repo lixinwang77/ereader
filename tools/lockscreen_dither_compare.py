@@ -109,7 +109,7 @@ def main() -> int:
         im = cover_fit_portrait(Image.open(src).convert("RGB"))
         stem = src.stem
         old_codes = quantize_old(im)
-        new_codes, _ = newq.quantize(im, dither=True, boost=True)
+        new_codes, _ = newq.quantize(im, dither=True, boost=False)
         before = paint_codes(old_codes, LOCK_W, LOCK_H, INK)
         after = paint_codes(new_codes, LOCK_W, LOCK_H, INK)
         before.save(args.out_dir / f"{stem}-before.png")

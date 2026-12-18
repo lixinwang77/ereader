@@ -1507,39 +1507,17 @@
       renderTransfer();
     });
 
-    /* BWRY-BEGIN: port of tools/quantize_bwry.py (linear-light serpentine Stucki).
+    /* BWRY-BEGIN: port of tools/quantize_bwry.py (FS in sRGB, classify + ink targets).
        Keep in sync; tools/check_web_quantize.py compares both byte for byte. */
 
     const LOCK_W = 552;
     const LOCK_H = 768;
     const BWRY_INK = [[28, 28, 32], [222, 222, 212], [224, 186, 30], [168, 32, 36]];
     const BWRY_PREVIEW = BWRY_INK;
-    const BWRY_CONTRAST = 1.08;
-    const BWRY_SAT = 1.25;
-    const BWRY_DIST_W = [2, 4, 3];
-    const BWRY_STUCKI = [[1, 0, 8], [2, 0, 4], [-2, 1, 2], [-1, 1, 4], [0, 1, 8], [1, 1, 4], [2, 1, 2],
-      [-2, 2, 4], [-1, 2, 8], [0, 2, 4], [1, 2, 2]];
-    const BWRY_STUCKI_DIV = 50;
-    let bwryInkLin = null;
-    let bwryInkSqrt = null;
-
-    function bwrySrgbToLinear(c) {
-      const x = c / 255;
-      return x <= 0.04045 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4);
-    }
-
-    function bwryInitInk() {
-      if (bwryInkLin) return;
-      bwryInkLin = [];
-      bwryInkSqrt = [];
-      for (let i = 0; i < 4; i++) {
-        const lr = bwrySrgbToLinear(BWRY_INK[i][0]);
-        const lg = bwrySrgbToLinear(BWRY_INK[i][1]);
-        const lb = bwrySrgbToLinear(BWRY_INK[i][2]);
-        bwryInkLin.push([lr, lg, lb]);
-        bwryInkSqrt.push([Math.sqrt(lr), Math.sqrt(lg), Math.sqrt(lb)]);
-      }
-    }
+    const BWRY_CONTRAST = 1.02;
+    const BWRY_SAT = 1.08;
+    const BWRY_CLASSIFY_ANCHOR = [[8, 9, 14], [240, 236, 226], [222, 182, 96], [176, 40, 36]];
+    const BWRY_KERNEL_DIV = 16;
 
     function bwryClampByte(v) {
       return v < 0 ? 0 : v > 255 ? 255 : v;
@@ -1556,56 +1534,55 @@
       return [bwryClampByte(r), bwryClampByte(g), bwryClampByte(b)];
     }
 
-    function bwryNearestInk(lr, lg, lb) {
-      bwryInitInk();
-      const sr = Math.sqrt(Math.max(0, lr));
-      const sg = Math.sqrt(Math.max(0, lg));
-      const sb = Math.sqrt(Math.max(0, lb));
+    function bwryClassifyInk(r, g, b) {
+      if (r + g + b < 90) return 0;
+      if (r > 120 && r > g + 50 && r > b + 50 && g < 110) return 3;
+      if (r > 90 && g > 70 && (g + 30) > b && r + g > 2.2 * b) return 2;
+      if (r > 160 && g > 160) return 1;
+      if (Math.max(r, g, b) < 140) return 0;
       let best = 0;
-      let bestD = 1e30;
+      let bestD = 1e18;
       for (let i = 0; i < 4; i++) {
-        const ir = bwryInkSqrt[i][0], ig = bwryInkSqrt[i][1], ib = bwryInkSqrt[i][2];
-        const dr = sr - ir, dg = sg - ig, db = sb - ib;
-        const d = BWRY_DIST_W[0] * dr * dr + BWRY_DIST_W[1] * dg * dg + BWRY_DIST_W[2] * db * db;
+        const p = BWRY_CLASSIFY_ANCHOR[i];
+        const dr = r - p[0], dg = g - p[1], db = b - p[2];
+        const d = dr * dr + dg * dg + db * db;
         if (d < bestD) { bestD = d; best = i; }
       }
       return best;
     }
 
     function bwryQuantize(rgba, w, h, dither, boost) {
-      bwryInitInk();
       const codes = new Uint8Array(w * h);
-      const err = new Float32Array(w * h * 3);
+      const err = new Float64Array(w * h * 3);
+      const spread = (nx, ny, er, eg, eb, fr) => {
+        if (nx >= 0 && nx < w && ny >= 0 && ny < h) {
+          const j = (ny * w + nx) * 3;
+          err[j] += er * fr;
+          err[j + 1] += eg * fr;
+          err[j + 2] += eb * fr;
+        }
+      };
       for (let y = 0; y < h; y++) {
-        const rtl = (y & 1) === 1;
-        for (let xi = 0; xi < w; xi++) {
-          const x = rtl ? w - 1 - xi : xi;
+        for (let x = 0; x < w; x++) {
           const i = y * w + x;
           let r0 = rgba[i * 4], g0 = rgba[i * 4 + 1], b0 = rgba[i * 4 + 2];
           if (boost) {
             const bst = bwryApplyBoost(r0, g0, b0);
             r0 = bst[0]; g0 = bst[1]; b0 = bst[2];
           }
-          const lr = Math.fround(bwrySrgbToLinear(r0) + err[i * 3]);
-          const lg = Math.fround(bwrySrgbToLinear(g0) + err[i * 3 + 1]);
-          const lb = Math.fround(bwrySrgbToLinear(b0) + err[i * 3 + 2]);
-          const code = bwryNearestInk(lr, lg, lb);
+          const r = r0 + err[i * 3];
+          const g = g0 + err[i * 3 + 1];
+          const b = b0 + err[i * 3 + 2];
+          const code = bwryClassifyInk(r, g, b);
           codes[i] = code;
           if (!dither) continue;
-          const ink = bwryInkLin[code];
-          const er = lr - ink[0], eg = lg - ink[1], eb = lb - ink[2];
-          for (let k = 0; k < BWRY_STUCKI.length; k++) {
-            const dx0 = BWRY_STUCKI[k][0], dy = BWRY_STUCKI[k][1], num = BWRY_STUCKI[k][2];
-            const dx = rtl ? -dx0 : dx0;
-            const nx = x + dx, ny = y + dy;
-            if (nx >= 0 && nx < w && ny >= 0 && ny < h) {
-              const j = (ny * w + nx) * 3;
-              const f = num / BWRY_STUCKI_DIV;
-              err[j] = Math.fround(err[j] + Math.fround(er * f));
-              err[j + 1] = Math.fround(err[j + 1] + Math.fround(eg * f));
-              err[j + 2] = Math.fround(err[j + 2] + Math.fround(eb * f));
-            }
-          }
+          const ink = BWRY_INK[code];
+          const er = r - ink[0], eg = g - ink[1], eb = b - ink[2];
+          const div = BWRY_KERNEL_DIV;
+          spread(x + 1, y, er, eg, eb, 7 / div);
+          spread(x - 1, y + 1, er, eg, eb, 3 / div);
+          spread(x, y + 1, er, eg, eb, 5 / div);
+          spread(x + 1, y + 1, er, eg, eb, 1 / div);
         }
       }
       return codes;
@@ -1620,7 +1597,8 @@
           ((codes[i + 2] & 3) << 2) | (codes[i + 3] & 3);
       }
       return out;
-    }    /* BWRY-END */
+    }
+    /* BWRY-END */
 
     const lockCanvas = document.getElementById("lockCanvas");
     const lockFile = document.getElementById("lockFile");
@@ -1749,7 +1727,7 @@
     }
 
     function renderLockPreview() {
-      lockPreviewCodes = bwryQuantize(lockRgba, LOCK_W, LOCK_H, lockDither.checked, true);
+      lockPreviewCodes = bwryQuantize(lockRgba, LOCK_W, LOCK_H, lockDither.checked, false);
       lockPacked = bwryPack(lockPreviewCodes, LOCK_W, LOCK_H);
       lockCanvas.hidden = false;
       document.getElementById("lockDitherRow").hidden = false;
