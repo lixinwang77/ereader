@@ -45,8 +45,15 @@ typedef struct {
     /* Reading */
     char reading_id[STORAGE_BOOK_ID_MAX];
     char reading_title[STORAGE_TITLE_MAX];
-    uint8_t *text; /* UTF-8 body in PSRAM */
+    uint8_t *text; /* full UTF-8 body in PSRAM when text_len <= UI_TEXT_RAM_MAX */
     size_t text_len;
+    /* File-backed body for larger books: sliding window in text_win for layout/reader. */
+    bool text_streaming;
+    char text_path[160];
+    uint32_t text_file_off; /* .ebk file offset of first text byte */
+    uint8_t *text_win;
+    uint32_t text_win_base;
+    size_t text_win_len;
     size_t text_offset; /* byte offset of current page start */
     /* Byte offset of each page start. Grown on demand (PSRAM preferred) so
      * long books are fully paginated; freed when leaving / switching books. */
