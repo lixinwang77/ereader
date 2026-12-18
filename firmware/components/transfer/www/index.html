@@ -1518,6 +1518,7 @@
     const BWRY_SAT = 1.08;
     const BWRY_CLASSIFY_ANCHOR = [[8, 9, 14], [240, 236, 226], [222, 182, 96], [176, 40, 36]];
     const BWRY_KERNEL_DIV = 16;
+    const BWRY_ERROR_STRENGTH = 0.62;
 
     function bwryClampByte(v) {
       return v < 0 ? 0 : v > 255 ? 255 : v;
@@ -1577,7 +1578,9 @@
           codes[i] = code;
           if (!dither) continue;
           const ink = BWRY_INK[code];
-          const er = r - ink[0], eg = g - ink[1], eb = b - ink[2];
+          const er = (r - ink[0]) * BWRY_ERROR_STRENGTH;
+          const eg = (g - ink[1]) * BWRY_ERROR_STRENGTH;
+          const eb = (b - ink[2]) * BWRY_ERROR_STRENGTH;
           const div = BWRY_KERNEL_DIV;
           spread(x + 1, y, er, eg, eb, 7 / div);
           spread(x - 1, y + 1, er, eg, eb, 3 / div);
