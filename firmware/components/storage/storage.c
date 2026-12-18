@@ -898,3 +898,75 @@ esp_err_t storage_upload_commit(const char *id)
     ESP_LOGI(TAG, "committed %s (%u bytes)", ebk, (unsigned)len);
     return ESP_OK;
 }
+
+#define LOCKSCREEN_TMP LFS_BOOKS_BASE "/lockscreen.tmp"
+
+esp_err_t storage_lockscreen_save(const uint8_t *data, size_t len)
+{
+    if (!data || len != STORAGE_LOCKSCREEN_BYTES) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+    if (!s_lfs_storage_ok) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    FILE *f = fopen(LOCKSCREEN_TMP, "wb");
+    if (!f) {
+        return ESP_FAIL;
+    }
+    size_t n = fwrite(data, 1, len, f);
+    bool ok = (n == len) && fflush(f) == 0;
+    ok = (fclose(f) == 0) && ok;
+    if (!ok) {
+        ESP_LOGE(TAG, "lockscreen write short %u/%u", (unsigned)n, (unsigned)len);
+        unlink(LOCKSCREEN_TMP);
+        return ESP_ERR_NO_MEM;
+    }
+    /* LittleFS rename replaces the destination atomically. */
+    if (rename(LOCKSCREEN_TMP, STORAGE_LOCKSCREEN_PATH) != 0) {
+        ESP_LOGE(TAG, "lockscreen rename failed");
+        unlink(LOCKSCREEN_TMP);
+        return ESP_FAIL;
+    }
+    ESP_LOGI(TAG, "lockscreen saved %s (%u bytes)", STORAGE_LOCKSCREEN_PATH, (unsigned)len);
+    return ESP_OK;
+}
+
+esp_err_t storage_lockscreen_load(uint8_t *dst, size_t len)
+{
+    if (!dst || len != STORAGE_LOCKSCREEN_BYTES) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    struct stat st;
+    if (!s_lfs_storage_ok || stat(STORAGE_LOCKSCREEN_PATH, &st) != 0) {
+        return ESP_ERR_NOT_FOUND;
+    }
+    if ((size_t)st.st_size != len) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+    FILE *f = fopen(STORAGE_LOCKSCREEN_PATH, "rb");
+    if (!f) {
+        return ESP_ERR_NOT_FOUND;
+    }
+    size_t n = fread(dst, 1, len, f);
+    fclose(f);
+    return n == len ? ESP_OK : ESP_FAIL;
+}
+
+esp_err_t storage_lockscreen_delete(void)
+{
+    if (!s_lfs_storage_ok) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    unlink(LOCKSCREEN_TMP);
+    if (unlink(STORAGE_LOCKSCREEN_PATH) == 0) {
+        ESP_LOGI(TAG, "lockscreen removed — default poster");
+    }
+    return ESP_OK;
+}
+
+bool storage_lockscreen_exists(void)
+{
+    struct stat st;
+    return s_lfs_storage_ok && stat(STORAGE_LOCKSCREEN_PATH, &st) == 0 &&
+           (size_t)st.st_size == STORAGE_LOCKSCREEN_BYTES;
+}

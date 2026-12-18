@@ -2539,9 +2539,24 @@ static void render_transfer(ui_state_t *ui)
 extern const uint8_t lockscreen_dbg_bin_start[] asm("_binary_lockscreen_dbg_bin_start");
 extern const uint8_t lockscreen_dbg_bin_end[] asm("_binary_lockscreen_dbg_bin_end");
 
+_Static_assert(STORAGE_LOCKSCREEN_BYTES == GFX_FRAME_BYTES, "lockscreen.bin is one gfx frame");
+
 static void render_blank(ui_state_t *ui)
 {
     gfx_t *g = &ui->gfx;
+    int64_t t0 = now_ms();
+    esp_err_t err = storage_lockscreen_load(g->buf, GFX_FRAME_BYTES);
+    if (err == ESP_OK) {
+        ESP_LOGI(TAG, "lockscreen: custom %s (%lld ms)", STORAGE_LOCKSCREEN_PATH,
+                 (long long)(now_ms() - t0));
+        return;
+    }
+    if (err != ESP_ERR_NOT_FOUND) {
+        ESP_LOGW(TAG, "lockscreen: custom image unusable (%s) — default poster",
+                 esp_err_to_name(err));
+    } else {
+        ESP_LOGI(TAG, "lockscreen: default poster");
+    }
     size_t len = (size_t)(lockscreen_dbg_bin_end - lockscreen_dbg_bin_start);
     if (gfx_blit_frame(g, lockscreen_dbg_bin_start, len) != ESP_OK) {
         ESP_LOGW(TAG, "lockscreen blit failed (len=%u expect=%u)", (unsigned)len,

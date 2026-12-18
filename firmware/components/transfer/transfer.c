@@ -417,6 +417,12 @@ static esp_err_t seed_index_html(void)
     snprintf(path, sizeof(path), "%s/index.html", storage_web_dir());
     const size_t len = embed_index_len();
     struct stat st;
+    char gzpath[72];
+    snprintf(gzpath, sizeof(gzpath), "%s.gz", path);
+    if (stat(gzpath, &st) == 0) {
+        ESP_LOGW(TAG, "removing stale %s (%ld bytes)", gzpath, (long)st.st_size);
+        unlink(gzpath);
+    }
     if (index_file_matches_embed(path, len)) {
         ESP_LOGI(TAG, "index.html already present at %s (%u bytes, content match)", path,
                  (unsigned)len);
@@ -448,7 +454,7 @@ static esp_err_t send_embedded_index(httpd_req_t *req)
     const size_t len = embed_index_len();
     ESP_LOGI(TAG, "GET %s -> embed index.html (%u bytes)", req->uri, (unsigned)len);
     httpd_resp_set_type(req, "text/html; charset=utf-8");
-    httpd_resp_set_hdr(req, "Cache-Control", "no-cache");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store, no-cache, must-revalidate");
     return httpd_resp_send(req, index_html_start, len);
 }
 
@@ -500,6 +506,13 @@ static esp_err_t handle_static(httpd_req_t *req)
     /* no path escape */
     if (strstr(rel, "..")) {
         return send_err(req, 400, "bad_path", NULL);
+    }
+
+    /* Always serve the firmware embed for the 传书 SPA. LittleFS /www can lag an
+     * app-only flash (seed runs only on transfer_start; a leftover index.html.gz
+     * would also beat a reseeded index.html). */
+    if (want_index) {
+        return send_embedded_index(req);
     }
 
     char path[128];
@@ -1013,6 +1026,77 @@ static esp_err_t handle_books_dispatch(httpd_req_t *req)
     return send_err(req, 404, "not_found", req->uri);
 }
 
+/* ---- Lock-screen image: GET status / PUT raw packed frame / DELETE → default poster ---- */
+
+static esp_err_t send_lockscreen_state(httpd_req_t *req)
+{
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "ok", true);
+    cJSON_AddBoolToObject(o, "custom", storage_lockscreen_exists());
+    cJSON_AddNumberToObject(o, "bytes", STORAGE_LOCKSCREEN_BYTES);
+    cJSON_AddNumberToObject(o, "width", 552);
+    cJSON_AddNumberToObject(o, "height", 768);
+    return send_json(req, 200, o);
+}
+
+static esp_err_t handle_lockscreen(httpd_req_t *req)
+{
+    transfer_touch_activity();
+    ESP_LOGI(TAG, "HTTP method=%d %s len=%d", (int)req->method, req->uri,
+             (int)req->content_len);
+    if (req->method == HTTP_GET) {
+        return send_lockscreen_state(req);
+    }
+    if (req->method == HTTP_DELETE) {
+        if (xSemaphoreTake(s_lock, pdMS_TO_TICKS(5000)) != pdTRUE) {
+            return send_err(req, 503, "busy", NULL);
+        }
+        esp_err_t err = storage_lockscreen_delete();
+        xSemaphoreGive(s_lock);
+        if (err != ESP_OK) {
+            return send_err(req, 500, "delete_failed", esp_err_to_name(err));
+        }
+        return send_lockscreen_state(req);
+    }
+
+    if (req->content_len != STORAGE_LOCKSCREEN_BYTES) {
+        return send_err(req, 400, "size_mismatch", "expect 552x768 packed 2bpp (105984 bytes)");
+    }
+    uint8_t *buf = malloc(STORAGE_LOCKSCREEN_BYTES); /* > SPIRAM_MALLOC_ALWAYSINTERNAL → PSRAM */
+    if (!buf) {
+        return send_err(req, 500, "no_mem", NULL);
+    }
+    size_t got = 0;
+    int timeouts = 0;
+    while (got < STORAGE_LOCKSCREEN_BYTES) {
+        int r = httpd_req_recv(req, (char *)buf + got, STORAGE_LOCKSCREEN_BYTES - got);
+        if (r == HTTPD_SOCK_ERR_TIMEOUT && ++timeouts <= TRANSFER_RECV_TIMEOUT_MAX) {
+            continue;
+        }
+        if (r <= 0) {
+            ESP_LOGW(TAG, "lockscreen recv failed got=%u", (unsigned)got);
+            free(buf);
+            return send_err(req, 400, "recv_failed", NULL);
+        }
+        timeouts = 0;
+        got += (size_t)r;
+    }
+    if (xSemaphoreTake(s_lock, pdMS_TO_TICKS(15000)) != pdTRUE) {
+        free(buf);
+        return send_err(req, 503, "busy", NULL);
+    }
+    esp_err_t err = storage_lockscreen_save(buf, got);
+    xSemaphoreGive(s_lock);
+    free(buf);
+    if (err == ESP_ERR_NO_MEM) {
+        return send_err(req, 507, "insufficient_space", NULL);
+    }
+    if (err != ESP_OK) {
+        return send_err(req, 500, "save_failed", esp_err_to_name(err));
+    }
+    return send_lockscreen_state(req);
+}
+
 static httpd_handle_t start_httpd(void)
 {
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
@@ -1042,6 +1126,12 @@ static httpd_handle_t start_httpd(void)
         .uri = "/api/books/*", .method = HTTP_PUT, .handler = handle_books_dispatch};
     const httpd_uri_t book_wild_del = {
         .uri = "/api/books/*", .method = HTTP_DELETE, .handler = handle_books_dispatch};
+    const httpd_uri_t lock_get = {
+        .uri = "/api/lockscreen", .method = HTTP_GET, .handler = handle_lockscreen};
+    const httpd_uri_t lock_put = {
+        .uri = "/api/lockscreen", .method = HTTP_PUT, .handler = handle_lockscreen};
+    const httpd_uri_t lock_del = {
+        .uri = "/api/lockscreen", .method = HTTP_DELETE, .handler = handle_lockscreen};
     const httpd_uri_t root = {.uri = "/", .method = HTTP_GET, .handler = handle_static};
     const httpd_uri_t static_wild = {.uri = "/*", .method = HTTP_GET, .handler = handle_static};
 
@@ -1051,11 +1141,15 @@ static httpd_handle_t start_httpd(void)
     httpd_register_uri_handler(s_httpd, &book_wild_post);
     httpd_register_uri_handler(s_httpd, &book_wild_put);
     httpd_register_uri_handler(s_httpd, &book_wild_del);
+    httpd_register_uri_handler(s_httpd, &lock_get);
+    httpd_register_uri_handler(s_httpd, &lock_put);
+    httpd_register_uri_handler(s_httpd, &lock_del);
     httpd_register_uri_handler(s_httpd, &root);
     httpd_register_uri_handler(s_httpd, &static_wild);
 
     ESP_LOGI(TAG, "HTTP :80 — GET /  GET /api/info|/api/books  "
-                  "POST/PUT begin|chunk|commit|status  DELETE /api/books/{id}");
+                  "POST/PUT begin|chunk|commit|status  DELETE /api/books/{id}  "
+                  "GET/PUT/DELETE /api/lockscreen");
     return s_httpd;
 }
 

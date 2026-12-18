@@ -91,6 +91,21 @@ esp_err_t storage_cleanup_uploads(void);
 
 bool storage_valid_id(const char *id);
 
+/**
+ * User lock-screen image on the onboard LittleFS (never SD): packed 2bpp BWRY portrait
+ * 552×768, same layout as the gfx frame buffer (tools/quantize_bwry.py).
+ */
+#define STORAGE_LOCKSCREEN_PATH  "/storage/lockscreen.bin"
+#define STORAGE_LOCKSCREEN_BYTES ((552 / 4) * 768)
+
+/** Write via a temp file + rename, so a failed write keeps the previous image. */
+esp_err_t storage_lockscreen_save(const uint8_t *data, size_t len);
+/** ESP_ERR_NOT_FOUND when absent; ESP_ERR_INVALID_SIZE when the file has the wrong size. */
+esp_err_t storage_lockscreen_load(uint8_t *dst, size_t len);
+/** Missing file is not an error. */
+esp_err_t storage_lockscreen_delete(void);
+bool storage_lockscreen_exists(void);
+
 #ifdef __cplusplus
 }
 #endif

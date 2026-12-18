@@ -1,16 +1,11 @@
 #!/usr/bin/env python3
 """Quantize a portrait PNG to packed 2bpp BWRY matching firmware gfx buffer.
 
-Palette (epd_driver.h):
-  0 black, 1 white, 2 yellow, 3 red
-
+Palette (epd_driver.h): 0 black, 1 white, 2 yellow, 3 red
 Packing: 4 pixels/byte, MSB-first (same as gfx_set_pixel).
 Default size: 552×768 (GFX_W × GFX_H).
 
-Example:
-  python3 tools/quantize_bwry.py tools/lockscreen-dbg.png \\
-      firmware/components/ui/assets/lockscreen_dbg.bin \\
-      --preview /tmp/lockscreen-bwry.png
+Dither: Floyd–Steinberg in sRGB with classify-style ink pick; errors target INK_SRGB at ERROR_STRENGTH.
 """
 
 from __future__ import annotations
@@ -21,62 +16,92 @@ from pathlib import Path
 
 from PIL import Image
 
-# Target RGB for preview + distance (sampled from lockscreen-dbg.png).
-# Codes match epd_driver.h: black=0 white=1 yellow=2 red=3.
-PALETTE = [
-    (8, 9, 14),  # black (navy poster bg)
-    (240, 236, 226),  # white / cream
-    (222, 182, 96),  # yellow / gold
-    (176, 40, 36),  # red
+LOCK_W, LOCK_H = 552, 768
+
+INK_SRGB = [
+    (28, 28, 32),
+    (222, 222, 212),
+    (224, 186, 30),
+    (168, 32, 36),
 ]
-CODE = [0, 1, 2, 3]
-PREVIEW_RGB = [
-    (0, 0, 0),
-    (255, 255, 255),
-    (220, 175, 40),
-    (200, 45, 45),
-]
+PREVIEW_RGB = list(INK_SRGB)
+
+CONTRAST = 1.02
+SAT = 1.08
+DIST_W = (1.0, 1.0, 1.0)
+# Legacy classify anchors (match first shipped web quantizer); diffusion targets are INK_SRGB.
+_CLASSIFY_ANCHOR = [(8, 9, 14), (240, 236, 226), (222, 182, 96), (176, 40, 36)]
+
+_FS = ((1, 0, 7), (-1, 1, 3), (0, 1, 5), (1, 1, 1))
+_KERNEL_DIV = 16.0
+# Diffuse only part of each step's error — less speckle, keeps mixed 4-ink tones.
+ERROR_STRENGTH = 0.62
+# Anchor shadows to panel black; avoid FS lifting true blacks into gray/yellow speckle.
+BLACK_ANCHOR_MAX = 50.0
+BLACK_SUM_MAX = 72.0
+BLACK_DIFFUSE_MAX = 55.0
 
 
-def classify(r: float, g: float, b: float) -> int:
-    """Map RGB → BWRY with rules that keep gold as yellow (not red)."""
-    # Dark poster background → black
+def _clamp_byte(v: float) -> float:
+    return 0.0 if v < 0.0 else 255.0 if v > 255.0 else v
+
+
+def apply_boost(r: float, g: float, b: float) -> tuple[float, float, float]:
+    r = (r - 128.0) * CONTRAST + 128.0
+    g = (g - 128.0) * CONTRAST + 128.0
+    b = (b - 128.0) * CONTRAST + 128.0
+    lum = (r + g + b) / 3.0
+    r = lum + (r - lum) * SAT
+    g = lum + (g - lum) * SAT
+    b = lum + (b - lum) * SAT
+    return _clamp_byte(r), _clamp_byte(g), _clamp_byte(b)
+
+
+def nearest_ink_srgb(r: float, g: float, b: float) -> int:
+    best_i = 0
+    best_d = 1e30
+    wr, wg, wb = DIST_W
+    for i, (ir, ig, ib) in enumerate(INK_SRGB):
+        dr, dg, db = r - ir, g - ig, b - ib
+        d = wr * dr * dr + wg * dg * dg + wb * db * db
+        if d < best_d:
+            best_d = d
+            best_i = i
+    return best_i
+
+
+def classify_ink(r: float, g: float, b: float) -> int:
     if r + g + b < 90:
         return 0
-    # Red accent (high R, low G/B)
     if r > 120 and r > g + 50 and r > b + 50 and g < 110:
         return 3
-    # Gold / yellow (warm, G stays up with R, B lower)
     if r > 90 and g > 70 and (g + 30) > b and r + g > 2.2 * b:
         return 2
-    # Light text → white
     if r > 160 and g > 160:
         return 1
-    # Mid greys on dark poster → black (cleaner than speckled white)
     if max(r, g, b) < 140:
         return 0
-    # Fallback: nearest palette entry
     best_i = 0
     best_d = 1e18
-    for i, (pr, pg, pb) in enumerate(PALETTE):
+    for i, (pr, pg, pb) in enumerate(_CLASSIFY_ANCHOR):
         dr, dg, db = r - pr, g - pg, b - pb
         d = dr * dr + dg * dg + db * db
         if d < best_d:
             best_d = d
             best_i = i
-    return CODE[best_i]
+    return best_i
 
 
-def nearest(r: float, g: float, b: float) -> tuple[int, tuple[int, int, int]]:
-    code = classify(r, g, b)
-    return code, PREVIEW_RGB[code]
+def pick_ink(r: float, g: float, b: float) -> int:
+    if max(r, g, b) <= BLACK_ANCHOR_MAX or (r + g + b) <= BLACK_SUM_MAX:
+        return 0
+    return classify_ink(r, g, b)
 
 
-def quantize(im: Image.Image, dither: bool) -> tuple[list[int], Image.Image]:
+def quantize(im: Image.Image, dither: bool = True, boost: bool = False) -> tuple[list[int], Image.Image]:
     w, h = im.size
     src = im.convert("RGB")
     px = src.load()
-    # error buffers (float RGB)
     err = [[0.0, 0.0, 0.0] for _ in range(w * h)]
     codes: list[int] = [0] * (w * h)
     out = Image.new("RGB", (w, h))
@@ -86,15 +111,22 @@ def quantize(im: Image.Image, dither: bool) -> tuple[list[int], Image.Image]:
         for x in range(w):
             i = y * w + x
             r0, g0, b0 = px[x, y]
+            if boost:
+                r0, g0, b0 = apply_boost(r0, g0, b0)
             r = r0 + err[i][0]
             g = g0 + err[i][1]
             b = b0 + err[i][2]
-            code, (pr, pg, pb) = nearest(r, g, b)
+            code = pick_ink(r, g, b)
             codes[i] = code
-            out_px[x, y] = (pr, pg, pb)
+            ir, ig, ib = INK_SRGB[code]
+            out_px[x, y] = (ir, ig, ib)
             if not dither:
                 continue
-            er, eg, eb = r - pr, g - pg, b - pb
+            if code == 0 and max(r, g, b) <= BLACK_DIFFUSE_MAX:
+                continue
+            er = (r - ir) * ERROR_STRENGTH
+            eg = (g - ig) * ERROR_STRENGTH
+            eb = (b - ib) * ERROR_STRENGTH
 
             def add(nx: int, ny: int, fr: float) -> None:
                 if 0 <= nx < w and 0 <= ny < h:
@@ -103,11 +135,10 @@ def quantize(im: Image.Image, dither: bool) -> tuple[list[int], Image.Image]:
                     err[j][1] += eg * fr
                     err[j][2] += eb * fr
 
-            # Floyd–Steinberg
-            add(x + 1, y, 7 / 16)
-            add(x - 1, y + 1, 3 / 16)
-            add(x, y + 1, 5 / 16)
-            add(x + 1, y + 1, 1 / 16)
+            add(x + 1, y, 7 / _KERNEL_DIV)
+            add(x - 1, y + 1, 3 / _KERNEL_DIV)
+            add(x, y + 1, 5 / _KERNEL_DIV)
+            add(x + 1, y + 1, 1 / _KERNEL_DIV)
     return codes, out
 
 
@@ -133,9 +164,10 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("src", type=Path, help="source PNG/JPEG")
     ap.add_argument("dst", type=Path, help="output .bin (packed 2bpp)")
-    ap.add_argument("--width", type=int, default=552)
-    ap.add_argument("--height", type=int, default=768)
+    ap.add_argument("--width", type=int, default=LOCK_W)
+    ap.add_argument("--height", type=int, default=LOCK_H)
     ap.add_argument("--no-dither", action="store_true")
+    ap.add_argument("--boost", action="store_true", help="mild contrast/saturation before quantize")
     ap.add_argument("--preview", type=Path, default=None, help="write RGB preview PNG")
     args = ap.parse_args()
 
@@ -144,7 +176,7 @@ def main() -> int:
         im = im.resize((args.width, args.height), Image.Resampling.LANCZOS)
         print(f"resized → {args.width}x{args.height}", file=sys.stderr)
 
-    codes, preview = quantize(im, dither=not args.no_dither)
+    codes, preview = quantize(im, dither=not args.no_dither, boost=args.boost)
     blob = pack_2bpp(codes, args.width, args.height)
     args.dst.parent.mkdir(parents=True, exist_ok=True)
     args.dst.write_bytes(blob)
@@ -155,12 +187,10 @@ def main() -> int:
         preview.save(args.preview)
         print(f"preview {args.preview}")
 
-    # sanity: header magic optional — just size check
     expected = (args.width // 4) * args.height
     if len(blob) != expected:
         print(f"ERROR size {len(blob)} != {expected}", file=sys.stderr)
         return 1
-    # colour histogram
     hist = [0, 0, 0, 0]
     for c in codes:
         hist[c] += 1
