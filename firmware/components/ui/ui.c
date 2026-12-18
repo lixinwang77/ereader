@@ -9,7 +9,10 @@
 #include "esp_check.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_task_wdt.h"
 #include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "font.h"
 #include "font_data.h"
 #include "transfer.h"
@@ -67,6 +70,22 @@ static const char *TAG = "ui";
 
 static char s_shelf_open_err[72];
 static int64_t s_shelf_open_err_until_ms;
+static char s_shelf_loading_hint[72];
+static int64_t s_last_scan_yield_us;
+
+/** Yield during multi-second full-book scans so IDLE / TWDT can run (large EBK1). */
+static void long_scan_yield(uint32_t step)
+{
+    bool every_32 = ((step & 31u) == 0);
+    int64_t now = esp_timer_get_time();
+    bool every_400ms = (now - s_last_scan_yield_us) >= 400000;
+    if (!every_32 && !every_400ms) {
+        return;
+    }
+    s_last_scan_yield_us = now;
+    vTaskDelay(1);
+    (void)esp_task_wdt_reset();
+}
 
 #define UI_MENU_ROWS  6
 #define UI_LIST_ROWS  10
@@ -852,7 +871,9 @@ static void build_toc_heuristic(ui_state_t *ui)
     uint32_t p = 0;
     size_t count = 0;
     bool at_line = true;
+    uint32_t scan_step = 0;
     while (p < len && count < UI_CHAPTERS_MAX) {
+        long_scan_yield(++scan_step);
         (void)text_win_ensure(ui, p, p + 256u);
         if (at_line) {
             uint32_t q = p;
@@ -891,7 +912,9 @@ static void build_toc_heuristic(ui_state_t *ui)
     p = 0;
     at_line = true;
     size_t idx = 0;
+    scan_step = 0;
     while (p < len && idx < ui->chapter_count) {
+        long_scan_yield(++scan_step);
         (void)text_win_ensure(ui, p, p + 512u);
         if (at_line) {
             uint32_t q = p;
@@ -1158,6 +1181,7 @@ static void build_page_index(ui_state_t *ui)
     (void)page_index_reserve(ui, ui->text_len / 512 + 16);
 
     while (p < len) {
+        long_scan_yield((uint32_t)ui->page_count);
         (void)text_win_ensure(ui, p, p + 65536u);
         if (!page_index_reserve(ui, ui->page_count + 1)) {
             break;
@@ -1196,6 +1220,9 @@ static void build_page_index(ui_state_t *ui)
         }
         if (ui->page_count > 1 && ui->page_starts[ui->page_count - 1] == p) {
             p++;
+        }
+        if ((ui->page_count & 1023u) == 0 && ui->page_count > 0) {
+            ESP_LOGI(TAG, "page index: … %u pages so far", (unsigned)ui->page_count);
         }
     }
     ESP_LOGI(TAG, "page index: %u pages, %u bytes, %s, %lld ms", (unsigned)ui->page_count,
@@ -1375,13 +1402,17 @@ static void render_bookshelf(ui_state_t *ui)
                    GFX_H - UI_FOOTER_H + (UI_FOOTER_H - font_cell_px(foot_st.scale)) / 2, foot,
                    &foot_st, 0);
 
+    font_style_t hint_st;
+    font_style_default(&hint_st);
+    hint_st.scale = ui_font(UI_PX_SMALL, 1);
+    hint_st.fg = EPD_COLOR_BLACK;
+    int hy = GFX_H - UI_FOOTER_H - font_cell_px(hint_st.scale) - 4;
+    if (s_shelf_loading_hint[0]) {
+        font_draw_text(g, UI_MARGIN_X, hy, s_shelf_loading_hint, &hint_st, GFX_W - 2 * UI_MARGIN_X);
+        hy -= font_cell_px(hint_st.scale) + 4;
+    }
     if (s_shelf_open_err[0] && now_ms() < s_shelf_open_err_until_ms) {
-        font_style_t err_st;
-        font_style_default(&err_st);
-        err_st.scale = ui_font(UI_PX_SMALL, 1);
-        err_st.fg = EPD_COLOR_BLACK;
-        int ey = GFX_H - UI_FOOTER_H - font_cell_px(err_st.scale) - 4;
-        font_draw_text(g, UI_MARGIN_X, ey, s_shelf_open_err, &err_st, GFX_W - 2 * UI_MARGIN_X);
+        font_draw_text(g, UI_MARGIN_X, hy, s_shelf_open_err, &hint_st, GFX_W - 2 * UI_MARGIN_X);
     } else if (s_shelf_open_err[0]) {
         shelf_open_err_clear();
     }
@@ -2148,7 +2179,13 @@ static esp_err_t load_book(ui_state_t *ui, const storage_book_info_t *book, cons
     }
 
     if (!pages_cached) {
+        if (ui->screen == UI_SCREEN_BOOKSHELF && ui->text_streaming) {
+            snprintf(s_shelf_loading_hint, sizeof(s_shelf_loading_hint), "正在建立目录…");
+            render_bookshelf(ui);
+            (void)flush_screen_mode(ui, FLUSH_FAST);
+        }
         build_page_index(ui);
+        s_shelf_loading_hint[0] = '\0';
     }
     if (!toc_cached || !pages_cached) {
         cache_save(ui);
