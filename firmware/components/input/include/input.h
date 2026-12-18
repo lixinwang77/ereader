@@ -35,7 +35,7 @@ typedef struct {
     int gpio_next;
     int gpio_power;
     int active_level;     /* 0 = active-low (typical) */
-    int long_ms;          /* 500–700 */
+    int long_ms;          /* CONFIG_EREADER_KEY_LONG_MS, default 500 */
     int repeat_ms;        /* repeat interval while held */
     int debounce_ms;
 } input_config_t;

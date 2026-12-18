@@ -3431,7 +3431,10 @@ void ui_handle_event(ui_state_t *ui, const input_event_t *ev)
     }
     s_last_key_ms = now_ms();
 
-    if (ev->key == INPUT_KEY_POWER && ev->type == INPUT_EVT_SHORT) {
+    /* A held POWER (e.g. the wake press still down when polling starts) reports
+     * LONG and no SHORT on release, so it must toggle too or the press is lost. */
+    if (ev->key == INPUT_KEY_POWER &&
+        (ev->type == INPUT_EVT_SHORT || ev->type == INPUT_EVT_LONG)) {
         if (ui->screen == UI_SCREEN_BLANK) {
             (void)restore_from_blank(ui);
         } else {
