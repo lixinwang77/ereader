@@ -29,3 +29,6 @@ CONFIG_HTTPD_MAX_URI_LEN=512
 
 # SD books (falls back to LittleFS if mount fails)
 CONFIG_EREADER_SD_ENABLE=y
+
+# Keep USB serial visible while debugging (no idle 息屏 → deep sleep).
+CONFIG_EREADER_DEEP_SLEEP_ENABLE=n
