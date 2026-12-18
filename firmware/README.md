@@ -64,6 +64,9 @@ curl http://192.168.7.1/api/books
 | POST | `/api/books/{id}/commit` | Verify size+CRC, require `EBK1` magic, rename into place |
 | GET | `/api/books/{id}/status` | Resume helper |
 | DELETE | `/api/books/{id}` | Delete book (+ placeholder cache/progress files) |
+| GET | `/api/lockscreen` | `{custom, bytes, width, height}` — is a user lock image set |
+| PUT | `/api/lockscreen` | Body = packed 2bpp BWRY 552×768 (exactly 105984 bytes) → `/storage/lockscreen.bin` (temp file + rename) |
+| DELETE | `/api/lockscreen` | Remove it → default poster |
 
 `protocol_version` is **1**. M7 will expand `web/` with full TXT→`.ebk` conversion; M6 page already exercises the chunked API and ships a temporary minimal packer for lab tests.
 
@@ -88,7 +91,7 @@ Portrait **552×768** bookshelf matching the uploaded UI design (restacked on fa
 - Header `书架` + `共 N 本`; sticky **传书**; books with `%` / `未读`; inverted selection; footer `p / P`
 - SoftAP starts **only** from 传书 (SSID `EReader-DBG`). Do **not** join that SoftAP from ubuntu-for-ai host Wi-Fi
 - Empty shelf seeds embedded `demo.ebk` once
-- Power blank/lock shows embedded DBG poster (`assets/lockscreen_dbg.bin`, portrait 552×768 BWRY; regen via `tools/quantize_bwry.py`)
+- Power blank/lock shows `/storage/lockscreen.bin` (user image uploaded from the 传书 page, 「锁屏图片」) when present with the right size, else the embedded DBG poster (`assets/lockscreen_dbg.bin`, portrait 552×768 BWRY; regen via `tools/quantize_bwry.py`). The page converts in the browser with a port of the same quantizer; `tools/check_web_quantize.py` checks both match byte for byte
 
 ### Refresh policy
 

@@ -276,6 +276,32 @@
       border-radius: 50%; border: 1.5px solid currentColor; display: grid; place-items: center;
       font-size: 0.7rem; font-weight: 700; font-style: normal;
     }
+
+    .lock-card [hidden] { display: none !important; }
+    .lock-card .storage-head { margin-bottom: 0.35rem; }
+    .lock-card .storage-hint { margin: 0 0 0.8rem; }
+    .lock-preview {
+      display: block; width: 62%; max-width: 13rem; margin: 0 auto 0.8rem;
+      aspect-ratio: 552 / 768; border-radius: 8px; border: 1px solid var(--line);
+      background: #fff; image-rendering: pixelated;
+    }
+    .lock-opt {
+      display: flex; align-items: center; gap: 0.45rem; justify-content: center;
+      font-size: 0.84rem; color: var(--muted); margin-bottom: 0.8rem;
+    }
+    .lock-opt input { width: 1.05rem; height: 1.05rem; margin: 0; accent-color: #1a1a1a; }
+    .lock-actions { display: flex; gap: 0.55rem; }
+    .lock-actions > * { flex: 1; text-align: center; padding: 0.8rem 0.5rem; font-size: 0.95rem; }
+    .lock-actions label.btn-soft { background: #efebe3; color: var(--ink); }
+    .lock-actions.busy { opacity: 0.6; pointer-events: none; }
+    #lockFile { position: absolute; width: 1px; height: 1px; opacity: 0; overflow: hidden; clip: rect(0,0,0,0); }
+    #lockStatus {
+      min-height: 1.1rem; margin: 0.65rem 0 0; font-size: 0.84rem; line-height: 1.4;
+      color: var(--muted); text-align: center; white-space: pre-wrap;
+    }
+    #lockStatus.err { color: var(--warn); }
+    #lockStatus.ok { color: var(--ok); }
+    #lockReset { margin-top: 0.7rem; }
   </style>
 </head>
 <body>
@@ -320,6 +346,26 @@
       <span class="count" id="bookCount">共 0 本</span>
     </div>
     <div class="books" id="books" role="list"></div>
+
+    <section class="card lock-card" id="lockCard" aria-label="锁屏图片">
+      <div class="storage-head">
+        <span class="label">锁屏图片</span>
+        <span class="usage" id="lockState">—</span>
+      </div>
+      <p class="storage-hint">按电源键息屏时显示。图片会居中裁成竖屏 552×768，转成黑、白、红、黄四色。</p>
+      <canvas class="lock-preview" id="lockCanvas" width="552" height="768" hidden></canvas>
+      <label class="lock-opt" id="lockDitherRow" hidden>
+        <input type="checkbox" id="lockDither" checked /> 抖动（照片建议开启）
+      </label>
+      <div class="lock-actions" id="lockActions">
+        <label class="btn-soft" for="lockFile">选择图片</label>
+        <button type="button" class="btn-primary" id="lockUpload" disabled>上传</button>
+      </div>
+      <input id="lockFile" type="file" accept="image/*" />
+      <button type="button" class="link-cancel" id="lockReset">恢复默认海报</button>
+      <p id="lockStatus" aria-live="polite"></p>
+    </section>
+
     <p class="footer-tip">阅读器 5 分钟无操作会自动关闭热点</p>
   </section>
 
@@ -1459,6 +1505,238 @@
         if (j.state === "pending") j.state = "cancelled";
       });
       renderTransfer();
+    });
+
+    /* BWRY-BEGIN: port of tools/quantize_bwry.py (classify + Floyd–Steinberg + 2bpp pack).
+       Keep in sync; tools/check_web_quantize.py compares both byte for byte. */
+    const LOCK_W = 552;
+    const LOCK_H = 768;
+    const BWRY_PALETTE = [[8, 9, 14], [240, 236, 226], [222, 182, 96], [176, 40, 36]];
+    const BWRY_PREVIEW = [[0, 0, 0], [255, 255, 255], [220, 175, 40], [200, 45, 45]];
+
+    function bwryClassify(r, g, b) {
+      if (r + g + b < 90) return 0;
+      if (r > 120 && r > g + 50 && r > b + 50 && g < 110) return 3;
+      if (r > 90 && g > 70 && (g + 30) > b && r + g > 2.2 * b) return 2;
+      if (r > 160 && g > 160) return 1;
+      if (Math.max(r, g, b) < 140) return 0;
+      let best = 0;
+      let bestD = 1e18;
+      for (let i = 0; i < 4; i++) {
+        const p = BWRY_PALETTE[i];
+        const dr = r - p[0], dg = g - p[1], db = b - p[2];
+        const d = dr * dr + dg * dg + db * db;
+        if (d < bestD) { bestD = d; best = i; }
+      }
+      return best;
+    }
+
+    /* rgba: w*h*4 bytes (alpha ignored). Returns one code (0..3) per pixel. */
+    function bwryQuantize(rgba, w, h, dither) {
+      const codes = new Uint8Array(w * h);
+      const err = new Float64Array(w * h * 3);
+      const add = (nx, ny, fr, er, eg, eb) => {
+        if (nx >= 0 && nx < w && ny < h) {
+          const j = (ny * w + nx) * 3;
+          err[j] += er * fr;
+          err[j + 1] += eg * fr;
+          err[j + 2] += eb * fr;
+        }
+      };
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+          const i = y * w + x;
+          const r = rgba[i * 4] + err[i * 3];
+          const g = rgba[i * 4 + 1] + err[i * 3 + 1];
+          const b = rgba[i * 4 + 2] + err[i * 3 + 2];
+          const code = bwryClassify(r, g, b);
+          codes[i] = code;
+          if (!dither) continue;
+          const p = BWRY_PREVIEW[code];
+          const er = r - p[0], eg = g - p[1], eb = b - p[2];
+          add(x + 1, y, 7 / 16, er, eg, eb);
+          add(x - 1, y + 1, 3 / 16, er, eg, eb);
+          add(x, y + 1, 5 / 16, er, eg, eb);
+          add(x + 1, y + 1, 1 / 16, er, eg, eb);
+        }
+      }
+      return codes;
+    }
+
+    /* 4 px per byte, MSB first — same as gfx_set_pixel. */
+    function bwryPack(codes, w, h) {
+      const rowBytes = w / 4;
+      const out = new Uint8Array(rowBytes * h);
+      for (let k = 0; k < out.length; k++) {
+        const i = k * 4;
+        out[k] = ((codes[i] & 3) << 6) | ((codes[i + 1] & 3) << 4) |
+          ((codes[i + 2] & 3) << 2) | (codes[i + 3] & 3);
+      }
+      return out;
+    }
+    /* BWRY-END */
+
+    const lockCanvas = document.getElementById("lockCanvas");
+    const lockFile = document.getElementById("lockFile");
+    const lockDither = document.getElementById("lockDither");
+    const lockUpload = document.getElementById("lockUpload");
+    const lockReset = document.getElementById("lockReset");
+    const lockActions = document.getElementById("lockActions");
+    const lockStatusEl = document.getElementById("lockStatus");
+    let lockRgba = null;
+    let lockPacked = null;
+    let lockBusy = false;
+
+    function setLockStatus(msg, kind) {
+      lockStatusEl.textContent = msg || "";
+      lockStatusEl.className = kind === "err" ? "err" : kind === "ok" ? "ok" : "";
+    }
+
+    function setLockBusy(on) {
+      lockBusy = on;
+      lockActions.classList.toggle("busy", on);
+      lockFile.disabled = on;
+      lockReset.disabled = on;
+      lockUpload.disabled = on || !lockPacked;
+    }
+
+    function showLockState(st) {
+      document.getElementById("lockState").textContent =
+        st && st.custom ? "自定义图片" : "默认海报";
+    }
+
+    function loadImageFile(file) {
+      return new Promise((resolve, reject) => {
+        const url = URL.createObjectURL(file);
+        const img = new Image();
+        img.onload = () => { URL.revokeObjectURL(url); resolve(img); };
+        img.onerror = () => { URL.revokeObjectURL(url); reject(new Error("无法读取这张图片，请换 JPG / PNG")); };
+        img.src = url;
+      });
+    }
+
+    /* Cover-fit + centre crop to LOCK_W×LOCK_H on a white background. Large photos are
+       halved step by step: one big drawImage downscale aliases badly on Safari. */
+    function coverFit(img) {
+      const iw = img.naturalWidth || img.width;
+      const ih = img.naturalHeight || img.height;
+      if (!iw || !ih) throw new Error("图片尺寸无效");
+      const scale = Math.max(LOCK_W / iw, LOCK_H / ih);
+      const sw = LOCK_W / scale, sh = LOCK_H / scale;
+      const sx = (iw - sw) / 2, sy = (ih - sh) / 2;
+      let w = Math.round(Math.min(sw, LOCK_W * 4));
+      let h = Math.round(Math.min(sh, LOCK_H * 4));
+      let cv = document.createElement("canvas");
+      cv.width = w; cv.height = h;
+      let ctx = cv.getContext("2d");
+      ctx.fillStyle = "#fff";
+      ctx.fillRect(0, 0, w, h);
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = "high";
+      ctx.drawImage(img, sx, sy, sw, sh, 0, 0, w, h);
+      while (w >= LOCK_W * 2 && h >= LOCK_H * 2) {
+        const nw = Math.round(w / 2), nh = Math.round(h / 2);
+        const next = document.createElement("canvas");
+        next.width = nw; next.height = nh;
+        const nctx = next.getContext("2d");
+        nctx.imageSmoothingEnabled = true;
+        nctx.imageSmoothingQuality = "high";
+        nctx.drawImage(cv, 0, 0, nw, nh);
+        cv = next; w = nw; h = nh;
+      }
+      const out = document.createElement("canvas");
+      out.width = LOCK_W; out.height = LOCK_H;
+      const octx = out.getContext("2d");
+      octx.fillStyle = "#fff";
+      octx.fillRect(0, 0, LOCK_W, LOCK_H);
+      octx.imageSmoothingEnabled = true;
+      octx.imageSmoothingQuality = "high";
+      octx.drawImage(cv, 0, 0, LOCK_W, LOCK_H);
+      return octx.getImageData(0, 0, LOCK_W, LOCK_H).data;
+    }
+
+    function renderLockPreview() {
+      const codes = bwryQuantize(lockRgba, LOCK_W, LOCK_H, lockDither.checked);
+      lockPacked = bwryPack(codes, LOCK_W, LOCK_H);
+      const ctx = lockCanvas.getContext("2d");
+      const im = ctx.createImageData(LOCK_W, LOCK_H);
+      for (let i = 0; i < codes.length; i++) {
+        const p = BWRY_PREVIEW[codes[i]];
+        im.data[i * 4] = p[0];
+        im.data[i * 4 + 1] = p[1];
+        im.data[i * 4 + 2] = p[2];
+        im.data[i * 4 + 3] = 255;
+      }
+      ctx.putImageData(im, 0, 0);
+      lockCanvas.hidden = false;
+      document.getElementById("lockDitherRow").hidden = false;
+    }
+
+    lockFile.addEventListener("change", async () => {
+      const file = lockFile.files && lockFile.files[0];
+      lockFile.value = "";
+      if (!file || lockBusy) return;
+      setLockBusy(true);
+      setLockStatus("正在转换…");
+      try {
+        const img = await loadImageFile(file);
+        await yieldUI();
+        lockRgba = coverFit(img);
+        renderLockPreview();
+        setLockStatus("预览就是阅读器上的效果，满意就点上传");
+      } catch (e) {
+        lockRgba = null;
+        lockPacked = null;
+        setLockStatus(e && e.message ? e.message : String(e), "err");
+      } finally {
+        setLockBusy(false);
+      }
+    });
+
+    lockDither.addEventListener("change", async () => {
+      if (!lockRgba || lockBusy) return;
+      setLockBusy(true);
+      await yieldUI();
+      try { renderLockPreview(); } finally { setLockBusy(false); }
+    });
+
+    lockUpload.addEventListener("click", async () => {
+      if (!lockPacked || lockBusy) return;
+      setLockBusy(true);
+      setLockStatus("正在上传…");
+      try {
+        const st = await api("/api/lockscreen", {
+          method: "PUT",
+          headers: { "Content-Type": "application/octet-stream" },
+          body: lockPacked,
+          timeoutMs: 60000,
+        });
+        showLockState(st);
+        setLockStatus("已更换。按电源键息屏即可看到", "ok");
+      } catch (e) {
+        setLockStatus("上传失败：" + friendlyError(e && e.message ? e.message : String(e)), "err");
+      } finally {
+        setLockBusy(false);
+      }
+    });
+
+    lockReset.addEventListener("click", async () => {
+      if (lockBusy) return;
+      if (!window.confirm("恢复为默认锁屏海报？")) return;
+      setLockBusy(true);
+      try {
+        const st = await api("/api/lockscreen", { method: "DELETE" });
+        showLockState(st);
+        setLockStatus("已恢复默认海报", "ok");
+      } catch (e) {
+        setLockStatus("操作失败：" + (e && e.message ? e.message : e), "err");
+      } finally {
+        setLockBusy(false);
+      }
+    });
+
+    api("/api/lockscreen").then(showLockState).catch((e) => {
+      if (e && e.status === 404) document.getElementById("lockCard").hidden = true;
     });
 
     loadInfo().catch(() => {
