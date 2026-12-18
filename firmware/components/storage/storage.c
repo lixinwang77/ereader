@@ -404,6 +404,8 @@ esp_err_t storage_list_books(storage_book_info_t *out, size_t max, size_t *count
         }
         uint32_t off = 0;
         (void)storage_load_progress(b->id, &off);
+        b->progress_offset = off;
+        b->text_len = text_len;
         /* Progress offsets are relative to the text body, so compare against text_len
          * (file size includes header + TOC and kept finished books below 100%). */
         uint32_t denom = text_len ? text_len : (uint32_t)b->size;
@@ -415,6 +417,10 @@ esp_err_t storage_list_books(storage_book_info_t *out, size_t max, size_t *count
                 pct = (uint32_t)((uint64_t)off * 100ull / (uint64_t)denom);
                 if (pct > 99) {
                     pct = 99; /* only the last page reads as finished */
+                } else if (pct == 0) {
+                    /* 0 means 未读 on the shelf; in a 15 MB book the first few hundred
+                     * pages are still under 1%. */
+                    pct = 1;
                 }
             }
             b->progress_pct = pct;
