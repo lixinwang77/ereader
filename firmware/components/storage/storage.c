@@ -1,7 +1,8 @@
 /*
  * Book + web storage for SoftAP transfer (docs §5–6).
  * - LittleFS partition `web`: static transfer page
- * - Books: SD/FATFS preferred; LittleFS `storage` fallback when SD absent
+ * - LittleFS `storage` at /storage: always (native fonts under /storage/fonts)
+ * - Books: SD/FATFS at /sdcard/books when card present; else /storage/books
  */
 #include "storage.h"
 
@@ -41,6 +42,7 @@ typedef struct {
 
 static bool s_web_ok;
 static bool s_sd_ok;
+static bool s_lfs_storage_ok;
 static bool s_lfs_books_ok;
 static char s_books_dir[48];
 static char s_tmp_dir[56];
@@ -134,7 +136,7 @@ static esp_err_t mount_web_littlefs(void)
     return ESP_OK;
 }
 
-static esp_err_t mount_books_littlefs_fallback(void)
+static esp_err_t mount_storage_littlefs(void)
 {
     esp_vfs_littlefs_conf_t conf = {
         .base_path = LFS_BOOKS_BASE,
@@ -144,13 +146,19 @@ static esp_err_t mount_books_littlefs_fallback(void)
     };
     esp_err_t err = esp_vfs_littlefs_register(&conf);
     if (err != ESP_OK) {
-        ESP_LOGE(TAG, "books LittleFS fallback: %s", esp_err_to_name(err));
+        ESP_LOGE(TAG, "storage LittleFS: %s", esp_err_to_name(err));
         return err;
     }
+    s_lfs_storage_ok = true;
+    ESP_LOGI(TAG, "storage LittleFS at %s (fonts + books fallback)", LFS_BOOKS_BASE);
+    return ESP_OK;
+}
+
+static void use_littlefs_for_books(void)
+{
     s_lfs_books_ok = true;
     set_books_root(LFS_BOOKS_BASE, "littlefs");
-    ESP_LOGW(TAG, "books on LittleFS fallback %s (no SD)", s_books_dir);
-    return ESP_OK;
+    ESP_LOGW(TAG, "books on LittleFS %s (no SD)", s_books_dir);
 }
 
 #if CONFIG_EREADER_SD_ENABLE
@@ -235,18 +243,19 @@ static void seed_demo_book_if_empty(void)
 esp_err_t storage_init(void)
 {
     /* Idempotent: transfer_start re-calls after app already mounted FS. */
-    if (s_web_ok && (s_sd_ok || s_lfs_books_ok)) {
+    if (s_web_ok && s_lfs_storage_ok && (s_sd_ok || s_lfs_books_ok)) {
         return ESP_OK;
     }
 
     ESP_RETURN_ON_ERROR(mount_web_littlefs(), TAG, "web");
+    ESP_RETURN_ON_ERROR(mount_storage_littlefs(), TAG, "storage");
 
 #if CONFIG_EREADER_SD_ENABLE
     if (mount_sd() != ESP_OK) {
-        ESP_RETURN_ON_ERROR(mount_books_littlefs_fallback(), TAG, "books fb");
+        use_littlefs_for_books();
     }
 #else
-    ESP_RETURN_ON_ERROR(mount_books_littlefs_fallback(), TAG, "books fb");
+    use_littlefs_for_books();
 #endif
     seed_demo_book_if_empty();
     return ESP_OK;

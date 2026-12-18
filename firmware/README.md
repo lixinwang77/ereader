@@ -9,8 +9,9 @@ ESP-IDF project for 合宙 **ESP32-S3 N16R8V** + Huawei panel `SE0398NZ07-FNG-A1
 | 用途 | 介质 | 说明 |
 |------|------|------|
 | 传书静态页 | **LittleFS** partition `web` (1MB) | 源码 `web/`；首次启动从固件内嵌种子写入 |
+| 原生字库 | LittleFS partition `storage` → `/storage/fonts` | **始终挂载**（有 SD 时书在卡上，字库仍在 Flash） |
 | 书籍 `.ebk` | **SD / FATFS**（优先） | SDMMC 1-bit 草案脚：CLK=14 CMD=15 D0=16（避开 EPD 11/12/10/9/8/13） |
-| 书籍回退 | LittleFS partition `storage` | 无卡或挂载失败时自动回退；`/api/info` 的 `storage` 字段标明 |
+| 书籍回退 | 同上 `storage` → `/storage/books` | 无卡或挂载失败时；`/api/info` 的 `storage` 字段标明 |
 
 SPIFFS 已弃用，不采用。完整书架仍属后续里程碑；本切片只把文件落到 `books/`。
 

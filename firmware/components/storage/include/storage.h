@@ -31,8 +31,8 @@ typedef struct {
 } storage_status_t;
 
 /**
- * Mount LittleFS (`web` partition) for static transfer page.
- * Mount SD/FATFS for books when present; else LittleFS books fallback on `storage`.
+ * Mount LittleFS (`web`) for static transfer page; LittleFS (`storage`) at /storage
+ * always (native fonts). Books on SD when present; else LittleFS /storage/books.
  */
 esp_err_t storage_init(void);
 
