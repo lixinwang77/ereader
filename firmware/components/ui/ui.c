@@ -72,19 +72,69 @@ static char s_shelf_open_err[72];
 static int64_t s_shelf_open_err_until_ms;
 static char s_shelf_loading_hint[72];
 static int64_t s_last_scan_yield_us;
+static int64_t s_last_shelf_progress_us;
+static FILE *s_text_win_file; /* pinned during streaming full-book scans */
+
+typedef enum {
+    FLUSH_FAST = 0,
+    FLUSH_PARTIAL_FAST,
+    FLUSH_OTP_FULL,
+    FLUSH_CLEAN_FAST, /* fast black → white → content: clears ghosting in ~1.5 s */
+} flush_mode_t;
+
+static void render_bookshelf(ui_state_t *ui);
+static esp_err_t flush_screen_mode(ui_state_t *ui, flush_mode_t mode);
+
+static void text_win_stream_pin_end(void)
+{
+    if (s_text_win_file) {
+        fclose(s_text_win_file);
+        s_text_win_file = NULL;
+    }
+}
+
+static void text_win_stream_pin_begin(ui_state_t *ui)
+{
+    text_win_stream_pin_end();
+    if (ui && ui->text_streaming && ui->text_path[0]) {
+        s_text_win_file = fopen(ui->text_path, "rb");
+    }
+}
 
 /** Yield during multi-second full-book scans so IDLE / TWDT can run (large EBK1). */
 static void long_scan_yield(uint32_t step)
 {
-    bool every_32 = ((step & 31u) == 0);
     int64_t now = esp_timer_get_time();
-    bool every_400ms = (now - s_last_scan_yield_us) >= 400000;
-    if (!every_32 && !every_400ms) {
+    bool every_250ms = (now - s_last_scan_yield_us) >= 250000;
+    if (!every_250ms && (step & 15u) != 0) {
         return;
     }
     s_last_scan_yield_us = now;
     vTaskDelay(1);
     (void)esp_task_wdt_reset();
+}
+
+static void shelf_stream_index_progress(ui_state_t *ui, uint32_t p, uint32_t len)
+{
+    if (!s_shelf_loading_hint[0] || !ui->text_streaming || ui->screen != UI_SCREEN_BOOKSHELF) {
+        return;
+    }
+    int64_t now = esp_timer_get_time();
+    unsigned pct = len ? (unsigned)((uint64_t)p * 100ULL / len) : 0;
+    if (pct > 100) {
+        pct = 100;
+    }
+    char buf[sizeof(s_shelf_loading_hint)];
+    snprintf(buf, sizeof(buf), "正在建立目录… %u%%", pct);
+    bool text_chg = strcmp(buf, s_shelf_loading_hint) != 0;
+    bool time = (now - s_last_shelf_progress_us) >= 2500000;
+    if (!text_chg && !time) {
+        return;
+    }
+    s_last_shelf_progress_us = now;
+    snprintf(s_shelf_loading_hint, sizeof(s_shelf_loading_hint), "%s", buf);
+    render_bookshelf(ui);
+    (void)flush_screen_mode(ui, FLUSH_PARTIAL_FAST);
 }
 
 #define UI_MENU_ROWS  6
@@ -505,6 +555,7 @@ static void text_body_close(ui_state_t *ui)
     if (!ui) {
         return;
     }
+    text_win_stream_pin_end();
     free(ui->text);
     ui->text = NULL;
     free(ui->text_win);
@@ -541,16 +592,25 @@ static bool text_win_ensure(ui_state_t *ui, uint32_t need_lo, uint32_t need_hi)
         return true;
     }
     size_t want = hi - lo;
-    FILE *f = fopen(ui->text_path, "rb");
+    FILE *f = s_text_win_file;
+    bool close_f = false;
+    if (!f) {
+        f = fopen(ui->text_path, "rb");
+        close_f = true;
+    }
     if (!f) {
         return false;
     }
     if (fseek(f, (long)(ui->text_file_off + lo), SEEK_SET) != 0) {
-        fclose(f);
+        if (close_f) {
+            fclose(f);
+        }
         return false;
     }
     size_t got = fread(ui->text_win, 1, want, f);
-    fclose(f);
+    if (close_f) {
+        fclose(f);
+    }
     ui->text_win_base = lo;
     ui->text_win_len = got;
     line_cache_reset();
@@ -1177,11 +1237,15 @@ static void build_page_index(ui_state_t *ui)
     int scale = ui->font_scale;
     int64_t t0 = esp_timer_get_time();
     line_cache_reset();
+    uint32_t scan_chars = 0;
 
     (void)page_index_reserve(ui, ui->text_len / 512 + 16);
 
     while (p < len) {
         long_scan_yield((uint32_t)ui->page_count);
+        if (ui->text_streaming) {
+            shelf_stream_index_progress(ui, p, len);
+        }
         (void)text_win_ensure(ui, p, p + 65536u);
         if (!page_index_reserve(ui, ui->page_count + 1)) {
             break;
@@ -1191,6 +1255,10 @@ static void build_page_index(ui_state_t *ui)
             int x = 0;
             bool first = true;
             while (p < len) {
+                if (ui->text_streaming && (++scan_chars & 31u) == 0u) {
+                    long_scan_yield(scan_chars);
+                    shelf_stream_index_progress(ui, p, len);
+                }
                 uint32_t cp = 0;
                 uint32_t next = utf8_next_off(ui, p, &cp);
                 if (cp == '\n') {
@@ -1868,13 +1936,6 @@ static void render_blank(ui_state_t *ui)
     }
 }
 
-typedef enum {
-    FLUSH_FAST = 0,
-    FLUSH_PARTIAL_FAST,
-    FLUSH_OTP_FULL,
-    FLUSH_CLEAN_FAST, /* fast black → white → content: clears ghosting in ~1.5 s */
-} flush_mode_t;
-
 static void render_current(ui_state_t *ui)
 {
     switch (ui->screen) {
@@ -2167,6 +2228,10 @@ static esp_err_t load_book(ui_state_t *ui, const storage_book_info_t *book, cons
 
     bool toc_cached = false, pages_cached = false;
     cache_load(ui, book->id, &toc_cached, &pages_cached);
+    const bool stream_scan = ui->text_streaming && (!toc_cached || !pages_cached);
+    if (stream_scan) {
+        text_win_stream_pin_begin(ui);
+    }
     if (!toc_cached) {
         load_chapters(ui, f, &info);
     }
@@ -2180,12 +2245,16 @@ static esp_err_t load_book(ui_state_t *ui, const storage_book_info_t *book, cons
 
     if (!pages_cached) {
         if (ui->screen == UI_SCREEN_BOOKSHELF && ui->text_streaming) {
-            snprintf(s_shelf_loading_hint, sizeof(s_shelf_loading_hint), "正在建立目录…");
+            s_last_shelf_progress_us = 0;
+            snprintf(s_shelf_loading_hint, sizeof(s_shelf_loading_hint), "正在建立目录… 0%%");
             render_bookshelf(ui);
             (void)flush_screen_mode(ui, FLUSH_FAST);
         }
         build_page_index(ui);
         s_shelf_loading_hint[0] = '\0';
+    }
+    if (stream_scan) {
+        text_win_stream_pin_end();
     }
     if (!toc_cached || !pages_cached) {
         cache_save(ui);

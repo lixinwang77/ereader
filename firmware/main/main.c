@@ -300,6 +300,7 @@ void app_main(void)
                 last_activity = now_ms();
             }
         }
+        (void)esp_task_wdt_reset();
         vTaskDelay(pdMS_TO_TICKS(20));
     }
 }
