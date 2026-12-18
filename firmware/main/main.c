@@ -12,6 +12,7 @@
 #include <stdio.h>
 
 #include "esp_log.h"
+#include "esp_task_wdt.h"
 #include "driver/uart.h"
 #include "driver/usb_serial_jtag.h"
 #include "sdkconfig.h"
@@ -231,6 +232,8 @@ void app_main(void)
 
     ESP_LOGI(TAG, "eReader boot (wake=%d)", (int)power_wake_cause());
 
+    (void)esp_task_wdt_add(NULL);
+
     err = storage_init();
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "storage_init: %s", esp_err_to_name(err));
@@ -297,6 +300,7 @@ void app_main(void)
                 last_activity = now_ms();
             }
         }
+        (void)esp_task_wdt_reset();
         vTaskDelay(pdMS_TO_TICKS(20));
     }
 }

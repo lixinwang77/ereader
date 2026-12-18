@@ -25,6 +25,7 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_rom_sys.h"
+#include "esp_task_wdt.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -552,6 +553,7 @@ static esp_err_t epd_wait_busy(uint32_t timeout_ms)
     }
     while (level == 0) {
         vTaskDelay(pdMS_TO_TICKS(10));
+        (void)esp_task_wdt_reset();
         level = gpio_get_level(s_cfg.busy);
         if (level == 0) {
             s_busy_saw_low = 1;
