@@ -1673,7 +1673,7 @@ static void draw_transfer_badge(ui_state_t *ui, int *out_x, int *out_y, int *out
     gfx_t *g = &ui->gfx;
     font_style_t badge_st;
     font_style_default(&badge_st);
-    badge_st.scale = ui_font(UI_PX_TRANSFER_HINT, 1);
+    badge_st.scale = ui_font(UI_PX_TRANSFER_HINT, 2);
     badge_st.fg = EPD_COLOR_BLACK;
     badge_st.bg = EPD_COLOR_YELLOW;
     badge_st.opaque = true;
@@ -1707,7 +1707,7 @@ static void draw_transfer_qr_pair(gfx_t *g, const transfer_ap_info_t *ap)
 {
     font_style_t cap;
     font_style_default(&cap);
-    cap.scale = ui_font(UI_PX_TRANSFER_HINT, 1);
+    cap.scale = ui_font(UI_PX_TRANSFER_HINT, 2);
 
     const int box = XFER_QR_BOX;
     const int gap = XFER_QR_GAP;
@@ -1743,8 +1743,8 @@ static void draw_transfer_qr_pair(gfx_t *g, const transfer_ap_info_t *ap)
     (void)wifi_side;
     (void)url_side;
 
-    /* Captions centred under each box; short enough for 24 px. */
-    const int cap_y = top + box + 12;
+    /* Captions centred under each box (native 32 px; 16 px × 2 when no /storage/fonts). */
+    const int cap_y = top + box + 8;
     static const char *const caps[2] = {"① 扫码连 Wi-Fi", "② 扫码打开网页"};
     const int xs[2] = {left, right};
     for (int i = 0; i < 2; i++) {
@@ -1757,14 +1757,14 @@ static void draw_transfer_details(gfx_t *g, const transfer_ap_info_t *ap)
 {
     font_style_t lab, val;
     font_style_default(&lab);
-    lab.scale = ui_font(UI_PX_TRANSFER_LABEL, 1);
+    lab.scale = ui_font(UI_PX_TRANSFER_LABEL, 2);
     font_style_default(&val);
-    val.scale = ui_font(UI_PX_TRANSFER_DETAIL, 1);
+    val.scale = ui_font(UI_PX_TRANSFER_DETAIL, 3);
 
     const int label_x = UI_MARGIN_X;
     const int value_x = UI_MARGIN_X + font_text_width("Wi-Fi", lab.scale) + 24;
     int y = XFER_DETAIL_TOP;
-    const int row = font_cell_px(val.scale) + 12;
+    const int row = font_cell_px(val.scale) + 10;
 
     font_draw_text(g, label_x, y, "Wi-Fi", &lab, 0);
     font_draw_text(g, value_x, y, ap->ssid, &val, 0);
@@ -1779,11 +1779,11 @@ static void draw_transfer_details(gfx_t *g, const transfer_ap_info_t *ap)
 
     font_style_t tip;
     font_style_default(&tip);
-    tip.scale = ui_font(UI_PX_TRANSFER_HINT, 1);
-    /* Two lines: one does not fit across the screen at 24 px. */
-    int ty = y + row + 20;
+    tip.scale = ui_font(UI_PX_TRANSFER_HINT, 2);
+    /* Two lines: one does not fit across the screen at built-in 16 px × 1. */
+    int ty = y + row + 16;
     font_draw_text(g, UI_MARGIN_X, ty, "手机提示“此网络无法上网”时，", &tip, GFX_W - UI_MARGIN_X);
-    font_draw_text(g, UI_MARGIN_X, ty + font_cell_px(tip.scale) + 10, "请选择保持连接。", &tip,
+    font_draw_text(g, UI_MARGIN_X, ty + font_cell_px(tip.scale) + 8, "请选择保持连接。", &tip,
                    GFX_W - UI_MARGIN_X);
 }
 
@@ -1816,7 +1816,7 @@ static void render_transfer(ui_state_t *ui)
     gfx_draw_hline(g, UI_MARGIN_X, XFER_FOOTER_TOP, GFX_W - 2 * UI_MARGIN_X, EPD_COLOR_BLACK);
     font_style_t foot;
     font_style_default(&foot);
-    foot.scale = ui_font(UI_PX_SMALL, 1);
+    foot.scale = ui_font(UI_PX_SMALL, 2);
     int fy = XFER_FOOTER_TOP + (UI_FOOTER_H - font_cell_px(foot.scale)) / 2 + 1;
     font_draw_text(g, UI_MARGIN_X, fy, "按任意键退出", &foot, 0);
     font_draw_text_right(g, GFX_W - UI_MARGIN_X, fy, "5 分钟无操作自动关闭", &foot);
