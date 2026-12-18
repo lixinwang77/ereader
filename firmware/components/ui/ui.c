@@ -73,6 +73,8 @@ static int64_t s_shelf_open_err_until_ms;
 static char s_shelf_loading_hint[72];
 static int64_t s_last_scan_yield_us;
 static int64_t s_last_shelf_progress_us;
+static int64_t s_last_shelf_progress_log_us;
+static bool s_shelf_index_force_tick;
 static FILE *s_text_win_file; /* pinned during streaming full-book scans */
 
 typedef enum {
@@ -98,6 +100,9 @@ static void text_win_stream_pin_begin(ui_state_t *ui)
     text_win_stream_pin_end();
     if (ui && ui->text_streaming && ui->text_path[0]) {
         s_text_win_file = fopen(ui->text_path, "rb");
+        if (!s_text_win_file) {
+            ESP_LOGE(TAG, "stream pin fopen failed: %s", ui->text_path);
+        }
     }
 }
 
@@ -120,19 +125,32 @@ static void shelf_stream_index_progress(ui_state_t *ui, uint32_t p, uint32_t len
         return;
     }
     int64_t now = esp_timer_get_time();
-    unsigned pct = len ? (unsigned)((uint64_t)p * 100ULL / len) : 0;
-    if (pct > 100) {
-        pct = 100;
+    unsigned pct = 0;
+    if (len > 0) {
+        pct = (unsigned)((uint64_t)p * 100ULL / len);
+        if (pct > 100) {
+            pct = 100;
+        } else if (p > 0 && pct == 0) {
+            pct = 1; /* byte math truncates to 0 on the first ~1% of body */
+        }
+    }
+    if (s_shelf_index_force_tick && len > 0 && pct == 0) {
+        pct = 1; /* first redraw after the static 0% shelf frame */
     }
     char buf[sizeof(s_shelf_loading_hint)];
     snprintf(buf, sizeof(buf), "正在建立目录… %u%%", pct);
     bool text_chg = strcmp(buf, s_shelf_loading_hint) != 0;
-    bool time = (now - s_last_shelf_progress_us) >= 2500000;
-    if (!text_chg && !time) {
+    bool time = (now - s_last_shelf_progress_us) >= 500000;
+    if (!text_chg && !time && !s_shelf_index_force_tick) {
         return;
     }
+    s_shelf_index_force_tick = false;
     s_last_shelf_progress_us = now;
     snprintf(s_shelf_loading_hint, sizeof(s_shelf_loading_hint), "%s", buf);
+    if (now - s_last_shelf_progress_log_us >= 3000000) {
+        s_last_shelf_progress_log_us = now;
+        ESP_LOGI(TAG, "shelf index: %u%% (%u / %u bytes)", pct, (unsigned)p, (unsigned)len);
+    }
     render_bookshelf(ui);
     (void)flush_screen_mode(ui, FLUSH_PARTIAL_FAST);
 }
@@ -614,7 +632,17 @@ static bool text_win_ensure(ui_state_t *ui, uint32_t need_lo, uint32_t need_hi)
     ui->text_win_base = lo;
     ui->text_win_len = got;
     line_cache_reset();
-    return got > 0 && need_lo >= lo && need_hi <= lo + got;
+    if (got == 0 || need_lo < lo || need_lo >= lo + got) {
+        return false;
+    }
+    /* Callers may pass a large need_hi for prefetch; only need_lo must be readable. */
+    if (need_hi > ui->text_len) {
+        need_hi = (uint32_t)ui->text_len;
+    }
+    if (need_hi <= need_lo) {
+        return true;
+    }
+    return need_hi <= lo + got;
 }
 
 static const char *text_at(ui_state_t *ui, uint32_t off)
@@ -1242,11 +1270,12 @@ static void build_page_index(ui_state_t *ui)
     (void)page_index_reserve(ui, ui->text_len / 512 + 16);
 
     while (p < len) {
+        uint32_t page_start = p;
         long_scan_yield((uint32_t)ui->page_count);
         if (ui->text_streaming) {
             shelf_stream_index_progress(ui, p, len);
         }
-        (void)text_win_ensure(ui, p, p + 65536u);
+        (void)text_win_ensure(ui, p, p + 512u);
         if (!page_index_reserve(ui, ui->page_count + 1)) {
             break;
         }
@@ -1260,7 +1289,13 @@ static void build_page_index(ui_state_t *ui)
                     shelf_stream_index_progress(ui, p, len);
                 }
                 uint32_t cp = 0;
+                uint32_t prev = p;
                 uint32_t next = utf8_next_off(ui, p, &cp);
+                if (next == prev) {
+                    ESP_LOGW(TAG, "page index: byte stall at %u", (unsigned)p);
+                    p++;
+                    break;
+                }
                 if (cp == '\n') {
                     uint32_t cont = soft_break_off(ui, p);
                     if (cont != TB_NO_BREAK) {
@@ -1286,7 +1321,7 @@ static void build_page_index(ui_state_t *ui)
         if (p >= len) {
             break;
         }
-        if (ui->page_count > 1 && ui->page_starts[ui->page_count - 1] == p) {
+        if (p == page_start || ui->page_starts[ui->page_count - 1] == p) {
             p++;
         }
         if ((ui->page_count & 1023u) == 0 && ui->page_count > 0) {
@@ -2246,9 +2281,11 @@ static esp_err_t load_book(ui_state_t *ui, const storage_book_info_t *book, cons
     if (!pages_cached) {
         if (ui->screen == UI_SCREEN_BOOKSHELF && ui->text_streaming) {
             s_last_shelf_progress_us = 0;
+            s_last_shelf_progress_log_us = 0;
             snprintf(s_shelf_loading_hint, sizeof(s_shelf_loading_hint), "正在建立目录… 0%%");
             render_bookshelf(ui);
             (void)flush_screen_mode(ui, FLUSH_FAST);
+            s_shelf_index_force_tick = true;
         }
         build_page_index(ui);
         s_shelf_loading_hint[0] = '\0';
