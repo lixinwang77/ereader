@@ -58,12 +58,41 @@ static const char *TAG = "ui";
  * allocated from PSRAM (see alloc_chapters). Keep in sync with web CHAPTERS_MAX and
  * TRANSFER_META_CHAPTERS_MAX in transfer.c. */
 #define UI_CHAPTERS_MAX 10000
+/* Whole UTF-8 body loaded into PSRAM before pagination (Hezhou N16R8 ≈ 8 MB PSRAM). */
+#define UI_TEXT_BODY_MAX (4u * 1024u * 1024u)
+#define UI_SHELF_ERR_MS  8000
+
+static char s_shelf_open_err[72];
+static int64_t s_shelf_open_err_until_ms;
+
 #define UI_MENU_ROWS  6
 #define UI_LIST_ROWS  10
 
 static int64_t now_ms(void)
 {
     return esp_timer_get_time() / 1000;
+}
+
+static void shelf_open_err_clear(void)
+{
+    s_shelf_open_err[0] = '\0';
+    s_shelf_open_err_until_ms = 0;
+}
+
+static void shelf_open_err_set(esp_err_t err, uint32_t text_len)
+{
+    if (err == ESP_ERR_INVALID_SIZE) {
+        snprintf(s_shelf_open_err, sizeof(s_shelf_open_err),
+                 "正文过大(限%uMB)", (unsigned)(UI_TEXT_BODY_MAX / (1024u * 1024u)));
+    } else if (err == ESP_ERR_NO_MEM) {
+        snprintf(s_shelf_open_err, sizeof(s_shelf_open_err), "内存不足");
+    } else if (err == ESP_ERR_INVALID_ARG) {
+        snprintf(s_shelf_open_err, sizeof(s_shelf_open_err), "不是有效EBK");
+    } else {
+        snprintf(s_shelf_open_err, sizeof(s_shelf_open_err), "无法打开");
+    }
+    (void)text_len;
+    s_shelf_open_err_until_ms = now_ms() + UI_SHELF_ERR_MS;
 }
 
 /* Wi-Fi glyph before 「传书」. Thin 1px arcs vanish on BWRY e-ink; use ~3px
@@ -332,6 +361,24 @@ static esp_err_t ebk_read_info(FILE *f, ebk_info_t *info, char *title, size_t ti
     info->chapter_cnt = chapter_cnt;
     info->toc_offset = toc_offset;
     return ESP_OK;
+}
+
+static void log_load_book_fail(const storage_book_info_t *book, const char *path, esp_err_t err,
+                               const ebk_info_t *info, const char *detail)
+{
+    const char *id = book ? book->id : "?";
+    uint32_t text_len = info ? info->text_len : 0;
+    ESP_LOGW(TAG, "load_book %s: %s%s%s", id, esp_err_to_name(err),
+             detail ? " — " : "", detail ? detail : "");
+    if (path && path[0]) {
+        ESP_LOGW(TAG, "  path=%s", path);
+    }
+    if (text_len || err == ESP_ERR_NO_MEM) {
+        ESP_LOGW(TAG, "  text_len=%u need_body=%u free_psram=%u free_int=%u",
+                 (unsigned)text_len, (unsigned)text_len,
+                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
+                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+    }
 }
 
 static const char *utf8_next_cp(const char *s, const char *end, uint32_t *cp)
@@ -1205,6 +1252,17 @@ static void render_bookshelf(ui_state_t *ui)
     font_draw_text(g, (GFX_W - fw) / 2,
                    GFX_H - UI_FOOTER_H + (UI_FOOTER_H - font_cell_px(foot_st.scale)) / 2, foot,
                    &foot_st, 0);
+
+    if (s_shelf_open_err[0] && now_ms() < s_shelf_open_err_until_ms) {
+        font_style_t err_st;
+        font_style_default(&err_st);
+        err_st.scale = ui_font(UI_PX_SMALL, 1);
+        err_st.fg = EPD_COLOR_BLACK;
+        int ey = GFX_H - UI_FOOTER_H - font_cell_px(err_st.scale) - 4;
+        font_draw_text(g, UI_MARGIN_X, ey, s_shelf_open_err, &err_st, GFX_W - 2 * UI_MARGIN_X);
+    } else if (s_shelf_open_err[0]) {
+        shelf_open_err_clear();
+    }
 }
 
 /*
@@ -1879,23 +1937,35 @@ static esp_err_t load_book(ui_state_t *ui, const storage_book_info_t *book, cons
     snprintf(ui->reading_title, sizeof(ui->reading_title), "%s", book->title);
 
     char path[160];
-    ESP_RETURN_ON_ERROR(storage_book_path(book->id, path, sizeof(path)), TAG, "path");
+    esp_err_t path_err = storage_book_path(book->id, path, sizeof(path));
+    if (path_err != ESP_OK) {
+        log_load_book_fail(book, "", path_err, NULL, "storage_book_path");
+        return path_err;
+    }
     FILE *f = fopen(path, "rb");
     if (!f) {
+        log_load_book_fail(book, path, ESP_FAIL, NULL, "fopen");
         return ESP_FAIL;
     }
     ebk_info_t info;
+    memset(&info, 0, sizeof(info));
     char title[STORAGE_TITLE_MAX];
     esp_err_t err = ebk_read_info(f, &info, title, sizeof(title));
     if (err != ESP_OK) {
         fclose(f);
+        log_load_book_fail(book, path, err, &info, "ebk header");
         return err;
     }
+    ESP_LOGI(TAG, "load_book %s: EBK1 text_len=%u offset=%u chapters=%u file=%s", book->id,
+             (unsigned)info.text_len, (unsigned)info.text_offset, (unsigned)info.chapter_cnt,
+             path);
     if (title[0]) {
         snprintf(ui->reading_title, sizeof(ui->reading_title), "%s", title);
     }
-    if (info.text_len == 0 || info.text_len > 4 * 1024 * 1024) {
+    if (info.text_len == 0 || info.text_len > UI_TEXT_BODY_MAX) {
         fclose(f);
+        log_load_book_fail(book, path, ESP_ERR_INVALID_SIZE, &info,
+                           info.text_len == 0 ? "empty body" : "exceeds UI_TEXT_BODY_MAX");
         return ESP_ERR_INVALID_SIZE;
     }
     ui->text = heap_caps_malloc(info.text_len + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -1904,6 +1974,7 @@ static esp_err_t load_book(ui_state_t *ui, const storage_book_info_t *book, cons
     }
     if (!ui->text) {
         fclose(f);
+        log_load_book_fail(book, path, ESP_ERR_NO_MEM, &info, "text buffer");
         return ESP_ERR_NO_MEM;
     }
     if (fseek(f, (long)info.text_offset, SEEK_SET) != 0 ||
@@ -1911,6 +1982,7 @@ static esp_err_t load_book(ui_state_t *ui, const storage_book_info_t *book, cons
         free(ui->text);
         ui->text = NULL;
         fclose(f);
+        log_load_book_fail(book, path, ESP_FAIL, &info, "read body");
         return ESP_FAIL;
     }
     ui->text[info.text_len] = '\0';
@@ -1959,6 +2031,8 @@ static esp_err_t load_book(ui_state_t *ui, const storage_book_info_t *book, cons
     ui->progress_saved_valid = true;
     ui->progress_unsaved_turns = 0;
     (void)storage_save_last_book(book->id);
+    ESP_LOGI(TAG, "load_book %s: ok pages=%u chapters=%u", book->id, (unsigned)ui->page_count,
+             (unsigned)ui->chapter_count);
     return ESP_OK;
 }
 
@@ -2097,6 +2171,7 @@ esp_err_t ui_enter_blank(ui_state_t *ui)
 
 static void bookshelf_move(ui_state_t *ui, int delta)
 {
+    shelf_open_err_clear();
     int total = total_rows(ui);
     if (total <= 0) {
         return;
@@ -2501,9 +2576,19 @@ void ui_handle_event(ui_state_t *ui, const input_event_t *ev)
                    (ev->type == INPUT_EVT_SHORT || ev->type == INPUT_EVT_LONG)) {
             /* Long OK has no other meaning on the shelf; treat a slow press as OK. */
             if (ui->cursor == 0) {
+                shelf_open_err_clear();
                 (void)ui_enter_transfer(ui);
             } else if (ui->cursor > 0 && (size_t)(ui->cursor - 1) < ui->book_count) {
-                (void)ui_enter_reading(ui, &ui->books[ui->cursor - 1]);
+                const storage_book_info_t *b = &ui->books[ui->cursor - 1];
+                ESP_LOGI(TAG, "shelf: OK open id=%s title=%s file_bytes=%u", b->id,
+                         b->title[0] ? b->title : b->id, (unsigned)b->size);
+                esp_err_t oerr = ui_enter_reading(ui, b);
+                if (oerr != ESP_OK) {
+                    shelf_open_err_set(oerr, 0);
+                    ui_request_flush(ui);
+                } else {
+                    shelf_open_err_clear();
+                }
             }
         }
         break;
