@@ -178,6 +178,10 @@ static const int k_native_px[] = {32, 36, 40};
 #define UI_PX_ITEM  36 /* book titles in the list */
 #define UI_PX_META  32 /* progress, counts, Wi-Fi details */
 #define UI_PX_SMALL 24 /* footers, captions, tips */
+/* 传书屏连接信息：比书架 meta 再大一号，便于 552×768 一臂距离阅读 */
+#define UI_PX_TRANSFER_DETAIL 40 /* SSID / 密码 / URL 值 */
+#define UI_PX_TRANSFER_LABEL 36 /* Wi-Fi / 密码 / 网址 标签 */
+#define UI_PX_TRANSFER_HINT   32 /* 二维码说明、无网提示、连接状态角标 */
 
 /* Style scale for a native size, or the built-in 16 px font × fallback when
  * the font file is missing. */
@@ -1490,7 +1494,7 @@ static void draw_transfer_badge(ui_state_t *ui, int *out_x, int *out_y, int *out
     gfx_t *g = &ui->gfx;
     font_style_t badge_st;
     font_style_default(&badge_st);
-    badge_st.scale = ui_font(UI_PX_SMALL, 1);
+    badge_st.scale = ui_font(UI_PX_TRANSFER_HINT, 1);
     badge_st.fg = EPD_COLOR_BLACK;
     badge_st.bg = EPD_COLOR_YELLOW;
     badge_st.opaque = true;
@@ -1524,7 +1528,7 @@ static void draw_transfer_qr_pair(gfx_t *g, const transfer_ap_info_t *ap)
 {
     font_style_t cap;
     font_style_default(&cap);
-    cap.scale = ui_font(UI_PX_SMALL, 1);
+    cap.scale = ui_font(UI_PX_TRANSFER_HINT, 1);
 
     const int box = XFER_QR_BOX;
     const int gap = XFER_QR_GAP;
@@ -1574,14 +1578,14 @@ static void draw_transfer_details(gfx_t *g, const transfer_ap_info_t *ap)
 {
     font_style_t lab, val;
     font_style_default(&lab);
-    lab.scale = ui_font(UI_PX_META, 1);
+    lab.scale = ui_font(UI_PX_TRANSFER_LABEL, 1);
     font_style_default(&val);
-    val.scale = ui_font(UI_PX_META, 1);
+    val.scale = ui_font(UI_PX_TRANSFER_DETAIL, 1);
 
     const int label_x = UI_MARGIN_X;
     const int value_x = UI_MARGIN_X + font_text_width("Wi-Fi", lab.scale) + 24;
     int y = XFER_DETAIL_TOP;
-    const int row = font_cell_px(lab.scale) + 14;
+    const int row = font_cell_px(val.scale) + 12;
 
     font_draw_text(g, label_x, y, "Wi-Fi", &lab, 0);
     font_draw_text(g, value_x, y, ap->ssid, &val, 0);
@@ -1596,9 +1600,9 @@ static void draw_transfer_details(gfx_t *g, const transfer_ap_info_t *ap)
 
     font_style_t tip;
     font_style_default(&tip);
-    tip.scale = ui_font(UI_PX_SMALL, 1);
+    tip.scale = ui_font(UI_PX_TRANSFER_HINT, 1);
     /* Two lines: one does not fit across the screen at 24 px. */
-    int ty = y + row + 24;
+    int ty = y + row + 20;
     font_draw_text(g, UI_MARGIN_X, ty, "手机提示“此网络无法上网”时，", &tip, GFX_W - UI_MARGIN_X);
     font_draw_text(g, UI_MARGIN_X, ty + font_cell_px(tip.scale) + 10, "请选择保持连接。", &tip,
                    GFX_W - UI_MARGIN_X);
