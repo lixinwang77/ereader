@@ -58,8 +58,11 @@ static const char *TAG = "ui";
  * allocated from PSRAM (see alloc_chapters). Keep in sync with web CHAPTERS_MAX and
  * TRANSFER_META_CHAPTERS_MAX in transfer.c. */
 #define UI_CHAPTERS_MAX 10000
-/* Whole UTF-8 body loaded into PSRAM before pagination (Hezhou N16R8 ≈ 8 MB PSRAM). */
-#define UI_TEXT_BODY_MAX (4u * 1024u * 1024u)
+/* In-RAM whole body (Hezhou N16R8 ≈ 8 MB PSRAM). Larger books stream from the file. */
+#define UI_TEXT_RAM_MAX    (4u * 1024u * 1024u)
+#define UI_TEXT_STREAM_MAX (16u * 1024u * 1024u) /* storage MAX_UPLOAD */
+#define UI_TEXT_WIN_SIZE   (256u * 1024u)
+#define TB_NO_BREAK        UINT32_MAX
 #define UI_SHELF_ERR_MS  8000
 
 static char s_shelf_open_err[72];
@@ -83,7 +86,7 @@ static void shelf_open_err_set(esp_err_t err, uint32_t text_len)
 {
     if (err == ESP_ERR_INVALID_SIZE) {
         snprintf(s_shelf_open_err, sizeof(s_shelf_open_err),
-                 "正文过大(限%uMB)", (unsigned)(UI_TEXT_BODY_MAX / (1024u * 1024u)));
+                 "正文过大(限%uMB)", (unsigned)(UI_TEXT_STREAM_MAX / (1024u * 1024u)));
     } else if (err == ESP_ERR_NO_MEM) {
         snprintf(s_shelf_open_err, sizeof(s_shelf_open_err), "内存不足");
     } else if (err == ESP_ERR_INVALID_ARG) {
@@ -457,11 +460,12 @@ static bool is_chapter_unit(uint32_t cp)
 #define REFLOW_SLACK_COLS 4
 #define REFLOW_WINDOW 6
 #define REFLOW_LINE_MAX 1024 /* bytes; longer lines are never joined */
+#define UI_TEXT_WIN_LOOKBACK (REFLOW_WINDOW * REFLOW_LINE_MAX + 1024u)
 
 typedef struct {
-    const char *start;
-    const char *before; /* start of the line above; NULL until looked up */
-    const char *stop;   /* its terminating '\n' (or where the scan stopped) */
+    uint32_t start_off;
+    uint32_t before_off; /* start of line above; 0 until looked up */
+    uint32_t stop_off;   /* offset of line end ('\n' or scan cap) */
     int16_t width;
     bool indent;
     bool cjk;
@@ -469,6 +473,107 @@ typedef struct {
 
 static line_info_t s_line_cache[16];
 static unsigned s_line_next;
+
+static void line_cache_reset(void);
+
+static bool book_has_body(const ui_state_t *ui)
+{
+    return ui && ui->text_len > 0 && (ui->text != NULL || ui->text_streaming);
+}
+
+static void text_body_close(ui_state_t *ui)
+{
+    if (!ui) {
+        return;
+    }
+    free(ui->text);
+    ui->text = NULL;
+    free(ui->text_win);
+    ui->text_win = NULL;
+    ui->text_streaming = false;
+    ui->text_path[0] = '\0';
+    ui->text_file_off = 0;
+    ui->text_win_base = 0;
+    ui->text_win_len = 0;
+}
+
+static bool text_win_ensure(ui_state_t *ui, uint32_t need_lo, uint32_t need_hi)
+{
+    if (!ui->text_streaming) {
+        return need_lo <= ui->text_len;
+    }
+    if (need_hi > ui->text_len) {
+        need_hi = (uint32_t)ui->text_len;
+    }
+    if (need_lo >= need_hi) {
+        return need_lo <= ui->text_len;
+    }
+    uint32_t lo = need_lo > UI_TEXT_WIN_LOOKBACK ? need_lo - UI_TEXT_WIN_LOOKBACK : 0;
+    uint32_t hi = lo + UI_TEXT_WIN_SIZE;
+    if (hi > ui->text_len) {
+        hi = (uint32_t)ui->text_len;
+    }
+    if (hi - lo < UI_TEXT_WIN_SIZE && lo > 0) {
+        uint32_t extra = UI_TEXT_WIN_SIZE - (hi - lo);
+        lo = lo > extra ? lo - extra : 0;
+    }
+    if (ui->text_win && lo >= ui->text_win_base &&
+        hi <= ui->text_win_base + (uint32_t)ui->text_win_len) {
+        return true;
+    }
+    size_t want = hi - lo;
+    FILE *f = fopen(ui->text_path, "rb");
+    if (!f) {
+        return false;
+    }
+    if (fseek(f, (long)(ui->text_file_off + lo), SEEK_SET) != 0) {
+        fclose(f);
+        return false;
+    }
+    size_t got = fread(ui->text_win, 1, want, f);
+    fclose(f);
+    ui->text_win_base = lo;
+    ui->text_win_len = got;
+    line_cache_reset();
+    return got > 0 && need_lo >= lo && need_hi <= lo + got;
+}
+
+static const char *text_at(ui_state_t *ui, uint32_t off)
+{
+    if (!ui || off > ui->text_len) {
+        return NULL;
+    }
+    if (!ui->text_streaming) {
+        return (const char *)ui->text + off;
+    }
+    if (!text_win_ensure(ui, off, off + 1)) {
+        return NULL;
+    }
+    return (const char *)ui->text_win + (off - ui->text_win_base);
+}
+
+static uint32_t utf8_next_off(ui_state_t *ui, uint32_t off, uint32_t *cp)
+{
+    if (off >= ui->text_len) {
+        *cp = 0;
+        return off;
+    }
+    if (!text_win_ensure(ui, off, off + 4)) {
+        *cp = 0;
+        return off;
+    }
+    const char *s = text_at(ui, off);
+    uint32_t win_end = ui->text_streaming ? ui->text_win_base + (uint32_t)ui->text_win_len
+                                        : (uint32_t)ui->text_len;
+    const char *end = ui->text_streaming
+                          ? (const char *)ui->text_win + (win_end - ui->text_win_base)
+                          : (const char *)ui->text + ui->text_len;
+    const char *next = utf8_next_cp(s, end, cp);
+    if (!next || next <= s) {
+        return off + 1;
+    }
+    return off + (uint32_t)(next - s);
+}
 
 static void line_cache_reset(void)
 {
@@ -481,22 +586,28 @@ static bool cp_is_indent(uint32_t cp)
     return cp == 0x3000 || cp == ' ' || cp == '\t';
 }
 
-/* Width and kind of the line starting at s (s is at the text start or just
- * after a '\n'). Cached: page building asks about each line a few times. */
-static line_info_t line_info(const char *s, const char *end)
+/* Width and kind of the line starting at off. Cached for pagination/reflow. */
+static line_info_t line_info_at(ui_state_t *ui, uint32_t off)
 {
     for (int i = 0; i < 16; i++) {
-        if (s_line_cache[i].start == s) {
+        if (s_line_cache[i].start_off == off) {
             return s_line_cache[i];
         }
     }
-    line_info_t li = {.start = s};
-    /* Byte walk (this runs over the whole book when paginating), width
-     * from the UTF-8 lead byte: U+3000–U+DFFF (CJK, kana, Hangul), the
-     * fullwidth forms and compatibility ideographs and planes 1+ are wide;
-     * other text, including “”…—, is narrow. */
-    const uint8_t *p = (const uint8_t *)s;
-    const uint8_t *e = (const uint8_t *)end;
+    line_info_t li = {.start_off = off};
+    uint32_t line_end = off + REFLOW_LINE_MAX;
+    if (line_end > ui->text_len) {
+        line_end = (uint32_t)ui->text_len;
+    }
+    (void)text_win_ensure(ui, off, line_end);
+    const uint8_t *p = (const uint8_t *)text_at(ui, off);
+    if (!p) {
+        return li;
+    }
+    const uint8_t *e = (const uint8_t *)text_at(ui, line_end);
+    if (!e) {
+        e = p + REFLOW_LINE_MAX;
+    }
     if (e - p > REFLOW_LINE_MAX) {
         e = p + REFLOW_LINE_MAX;
     }
@@ -506,82 +617,94 @@ static line_info_t line_info(const char *s, const char *end)
     }
     int w = 0;
     bool cjk = false;
-    while (p < e) {
-        uint8_t c = *p;
+    uint32_t scan = off;
+    while (scan < line_end) {
+        const uint8_t *bp = (const uint8_t *)text_at(ui, scan);
+        if (!bp) {
+            break;
+        }
+        uint8_t c = *bp;
         if (c < 0x80) {
             if (c == '\n') {
+                li.stop_off = scan;
                 break;
             }
             w += (c != '\r');
-            p++;
+            scan++;
         } else if (c < 0xE0) {
             w += 1;
-            p += 2;
+            scan += 2;
         } else if (c < 0xF0) {
             bool wide;
             if (c >= 0xE3 && c <= 0xED) {
                 wide = true;
-                if (!(c == 0xE3 && p + 2 < e && p[1] == 0x80 && p[2] == 0x80)) {
-                    cjk = true; /* anything but U+3000 ideographic space */
+                const uint8_t *b2 = (const uint8_t *)text_at(ui, scan + 1);
+                const uint8_t *b3 = (const uint8_t *)text_at(ui, scan + 2);
+                if (!(c == 0xE3 && b2 && b3 && b2[0] == 0x80 && b3[0] == 0x80)) {
+                    cjk = true;
                 }
-            } else if (c == 0xEF && p + 1 < e) {
-                wide = (p[1] >= 0xA4 && p[1] <= 0xAB) || p[1] == 0xBC || p[1] == 0xBD;
+            } else if (c == 0xEF) {
+                const uint8_t *b2 = (const uint8_t *)text_at(ui, scan + 1);
+                wide = b2 && ((b2[0] >= 0xA4 && b2[0] <= 0xAB) || b2[0] == 0xBC || b2[0] == 0xBD);
             } else {
                 wide = false;
             }
             w += wide ? 2 : 1;
-            p += 3;
+            scan += 3;
         } else {
             w += 2;
             cjk = true;
-            p += 4;
+            scan += 4;
         }
     }
     li.width = (int16_t)w;
-    li.stop = (const char *)p;
-    /* A line cut off at REFLOW_LINE_MAX is never joined. */
-    li.cjk = cjk && (p < e || e == (const uint8_t *)end);
+    if (li.stop_off == 0) {
+        li.stop_off = scan;
+    }
+    li.cjk = cjk && (scan < line_end || line_end == ui->text_len);
     s_line_cache[s_line_next++ & 15] = li;
     return li;
 }
 
-/* Start of the line that the '\n' at nl ends. */
-static const char *line_start_before(const char *base, const char *nl)
+static uint32_t line_start_before_off(ui_state_t *ui, uint32_t nl_off)
 {
-    const char *p = nl;
-    while (p > base && p[-1] != '\n' && nl - p < REFLOW_LINE_MAX) {
-        p--;
+    if (nl_off == 0) {
+        return 0;
     }
-    return p;
-}
-
-/* Start of the line above the one starting at ls (ls > base). */
-static const char *line_above(const char *base, const char *ls, const char *end)
-{
-    for (int i = 0; i < 16; i++) {
-        if (s_line_cache[i].start == ls) {
-            if (!s_line_cache[i].before) {
-                s_line_cache[i].before = line_start_before(base, ls - 1);
-            }
-            return s_line_cache[i].before;
+    uint32_t p = nl_off;
+    uint32_t back = 0;
+    while (p > 0 && back < REFLOW_LINE_MAX) {
+        p--;
+        back++;
+        const char *c = text_at(ui, p);
+        if (c && *c == '\n') {
+            return p + 1;
         }
     }
-    (void)line_info(ls, end);
-    return line_above(base, ls, end);
+    return 0;
 }
 
-static bool line_is_heading(const char *s, const char *end)
+static uint32_t line_above_off(ui_state_t *ui, uint32_t ls_off)
+{
+    if (ls_off == 0) {
+        return 0;
+    }
+    return line_start_before_off(ui, ls_off - 1);
+}
+
+static bool line_is_heading_at(ui_state_t *ui, uint32_t off)
 {
     uint32_t cp = 0;
-    const char *q = utf8_next_cp(s, end, &cp);
-    if (cp != 0x7B2C) { /* 第 */
+    uint32_t q = utf8_next_off(ui, off, &cp);
+    if (cp != 0x7B2C) {
         return false;
     }
     bool got_num = false;
-    while (q < end) {
-        q = utf8_next_cp(q, end, &cp);
+    while (q < ui->text_len) {
+        uint32_t n = utf8_next_off(ui, q, &cp);
         if (is_cjk_digit(cp)) {
             got_num = true;
+            q = n;
             continue;
         }
         return got_num && is_chapter_unit(cp);
@@ -589,63 +712,64 @@ static bool line_is_heading(const char *s, const char *end)
     return false;
 }
 
-/* If the '\n' at nl only wraps a line, return where the text continues
- * (past any repeated indent); NULL for a real line break. */
-static const char *soft_break(const char *base, const char *nl, const char *end)
+/* Soft wrap past nl_off, or TB_NO_BREAK for a hard break. */
+static uint32_t soft_break_off(ui_state_t *ui, uint32_t nl_off)
 {
-    const char *next = nl + 1;
-    if (next >= end || *next == '\n' || *next == '\r' || line_is_heading(next, end)) {
-        return NULL;
+    uint32_t next = nl_off + 1;
+    if (next >= ui->text_len) {
+        return TB_NO_BREAK;
     }
-    const char *ps = NULL;
+    const char *nc = text_at(ui, next);
+    if (!nc || *nc == '\n' || *nc == '\r' || line_is_heading_at(ui, next)) {
+        return TB_NO_BREAK;
+    }
+    uint32_t ps_off = 0;
     for (int i = 0; i < 16; i++) {
-        if (s_line_cache[i].start && s_line_cache[i].stop == nl) {
-            ps = s_line_cache[i].start;
+        if (s_line_cache[i].start_off && s_line_cache[i].stop_off == nl_off) {
+            ps_off = s_line_cache[i].start_off;
             break;
         }
     }
-    if (!ps) {
-        ps = line_start_before(base, nl);
+    if (!ps_off) {
+        ps_off = line_start_before_off(ui, nl_off);
     }
-    line_info_t prev = line_info(ps, end);
+    line_info_t prev = line_info_at(ui, ps_off);
     if (!prev.cjk) {
-        return NULL;
+        return TB_NO_BREAK;
     }
-    line_info_t nx = line_info(next, end);
+    line_info_t nx = line_info_at(ui, next);
     for (int i = 0; i < 16; i++) {
-        if (s_line_cache[i].start == next) {
-            s_line_cache[i].before = ps; /* saves a backward scan later */
+        if (s_line_cache[i].start_off == next) {
+            s_line_cache[i].before_off = ps_off;
         }
     }
     if (nx.indent && !prev.indent) {
-        return NULL; /* new paragraph */
+        return TB_NO_BREAK;
     }
     int wl = nx.width;
-    const char *ls = ps;
+    uint32_t ls = ps_off;
     for (int k = 0; k < REFLOW_WINDOW; k++) {
-        line_info_t li = (k == 0) ? prev : line_info(ls, end);
+        line_info_t li = (k == 0) ? prev : line_info_at(ui, ls);
         if (li.width == 0) {
-            break; /* blank line: the lines above belong to another section */
+            break;
         }
-        /* Rules such as "-----" are not text and say nothing about the
-         * wrap column. */
         if (li.cjk && (!nx.indent || li.indent)) {
             if (li.width > wl) {
                 wl = li.width;
             }
         }
-        if (ls <= base) {
+        if (ls == 0) {
             break;
         }
-        ls = line_above(base, ls, end);
+        ls = line_above_off(ui, ls);
     }
     if (wl < REFLOW_MIN_COLS || prev.width < wl - REFLOW_SLACK_COLS) {
-        return NULL;
+        return TB_NO_BREAK;
     }
     if (nx.indent) {
-        while (next < end) {
+        while (next < ui->text_len) {
             uint32_t cp = 0;
-            const char *n = utf8_next_cp(next, end, &cp);
+            uint32_t n = utf8_next_off(ui, next, &cp);
             if (!cp_is_indent(cp)) {
                 break;
             }
@@ -721,24 +845,23 @@ static esp_err_t load_toc_from_ebk(ui_state_t *ui, FILE *f, const ebk_info_t *in
 static void build_toc_heuristic(ui_state_t *ui)
 {
     free_chapters(ui);
-    if (!ui->text || ui->text_len == 0) {
+    if (!book_has_body(ui)) {
         return;
     }
-    /* First pass: count */
-    const char *base = (const char *)ui->text;
-    const char *end = base + ui->text_len;
-    const char *p = base;
+    uint32_t len = (uint32_t)ui->text_len;
+    uint32_t p = 0;
     size_t count = 0;
     bool at_line = true;
-    while (p < end && count < UI_CHAPTERS_MAX) {
+    while (p < len && count < UI_CHAPTERS_MAX) {
+        (void)text_win_ensure(ui, p, p + 256u);
         if (at_line) {
-            const char *q = p;
+            uint32_t q = p;
             uint32_t cp = 0;
-            q = utf8_next_cp(q, end, &cp);
-            if (cp == 0x7B2C) { /* 第 */
+            q = utf8_next_off(ui, q, &cp);
+            if (cp == 0x7B2C) {
                 bool got_num = false;
-                while (q < end) {
-                    const char *n = utf8_next_cp(q, end, &cp);
+                while (q < len) {
+                    uint32_t n = utf8_next_off(ui, q, &cp);
                     if (cp == '\n' || cp == '\r') {
                         break;
                     }
@@ -755,7 +878,7 @@ static void build_toc_heuristic(ui_state_t *ui)
             }
         }
         uint32_t cp = 0;
-        const char *n = utf8_next_cp(p, end, &cp);
+        uint32_t n = utf8_next_off(ui, p, &cp);
         at_line = (cp == '\n');
         p = n;
     }
@@ -765,20 +888,20 @@ static void build_toc_heuristic(ui_state_t *ui)
     if (alloc_chapters(ui, count) != ESP_OK) {
         return;
     }
-    /* Second pass: fill */
-    p = base;
+    p = 0;
     at_line = true;
     size_t idx = 0;
-    while (p < end && idx < ui->chapter_count) {
+    while (p < len && idx < ui->chapter_count) {
+        (void)text_win_ensure(ui, p, p + 512u);
         if (at_line) {
-            const char *q = p;
+            uint32_t q = p;
             uint32_t cp = 0;
-            q = utf8_next_cp(q, end, &cp);
+            q = utf8_next_off(ui, q, &cp);
             if (cp == 0x7B2C) {
                 bool got_num = false;
-                const char *unit = NULL;
-                while (q < end) {
-                    const char *n = utf8_next_cp(q, end, &cp);
+                uint32_t unit = 0;
+                while (q < len) {
+                    uint32_t n = utf8_next_off(ui, q, &cp);
                     if (cp == '\n' || cp == '\r') {
                         break;
                     }
@@ -793,12 +916,11 @@ static void build_toc_heuristic(ui_state_t *ui)
                     break;
                 }
                 if (unit) {
-                    ui->chapters[idx].text_pos = (uint32_t)(p - base);
-                    /* title = line up to newline, truncated */
-                    const char *line_end = unit;
-                    while (line_end < end) {
+                    ui->chapters[idx].text_pos = p;
+                    uint32_t line_end = unit;
+                    while (line_end < len) {
                         uint32_t c2 = 0;
-                        const char *nn = utf8_next_cp(line_end, end, &c2);
+                        uint32_t nn = utf8_next_off(ui, line_end, &c2);
                         if (c2 == '\n' || c2 == '\r') {
                             break;
                         }
@@ -808,20 +930,22 @@ static void build_toc_heuristic(ui_state_t *ui)
                     if (tlen >= sizeof(ui->chapters[idx].title)) {
                         tlen = sizeof(ui->chapters[idx].title) - 1;
                     }
-                    /* trim trailing spaces */
-                    while (tlen > 0 &&
-                           (p[tlen - 1] == ' ' || p[tlen - 1] == '\t' ||
-                            (uint8_t)p[tlen - 1] == 0xA0)) {
-                        tlen--;
+                    const char *src = text_at(ui, p);
+                    if (src) {
+                        while (tlen > 0 &&
+                               (src[tlen - 1] == ' ' || src[tlen - 1] == '\t' ||
+                                (uint8_t)src[tlen - 1] == 0xA0)) {
+                            tlen--;
+                        }
+                        memcpy(ui->chapters[idx].title, src, tlen);
                     }
-                    memcpy(ui->chapters[idx].title, p, tlen);
                     ui->chapters[idx].title[tlen] = '\0';
                     idx++;
                 }
             }
         }
         uint32_t cp = 0;
-        const char *n = utf8_next_cp(p, end, &cp);
+        uint32_t n = utf8_next_off(ui, p, &cp);
         at_line = (cp == '\n');
         p = n;
     }
@@ -909,7 +1033,7 @@ static bool cache_path(const char *id, char *buf, size_t len)
 static void cache_save(const ui_state_t *ui)
 {
     char path[176];
-    if (!ui->reading_id[0] || !ui->text || !cache_path(ui->reading_id, path, sizeof(path))) {
+    if (!ui->reading_id[0] || !book_has_body(ui) || !cache_path(ui->reading_id, path, sizeof(path))) {
         return;
     }
     page_cache_hdr_t h = {
@@ -1020,35 +1144,34 @@ static bool page_index_reserve(ui_state_t *ui, size_t need)
 static void build_page_index(ui_state_t *ui)
 {
     ui->page_count = 0;
-    if (!ui->text || ui->text_len == 0) {
+    if (!book_has_body(ui)) {
         return;
     }
-    const char *base = (const char *)ui->text;
-    const char *end = base + ui->text_len;
-    const char *p = base;
+    uint32_t len = (uint32_t)ui->text_len;
+    uint32_t p = 0;
     int max_w = GFX_W - 2 * READ_MARGIN_X;
     int lines = read_lines(ui);
     int scale = ui->font_scale;
     int64_t t0 = esp_timer_get_time();
     line_cache_reset();
 
-    /* Rough initial guess (~1 page per 512 B) to avoid most regrowth. */
     (void)page_index_reserve(ui, ui->text_len / 512 + 16);
 
-    while (p < end) {
+    while (p < len) {
+        (void)text_win_ensure(ui, p, p + 65536u);
         if (!page_index_reserve(ui, ui->page_count + 1)) {
-            break; /* out of memory: keep what we have rather than crash */
+            break;
         }
-        ui->page_starts[ui->page_count++] = (uint32_t)(p - base);
-        for (int line = 0; line < lines && p < end; line++) {
+        ui->page_starts[ui->page_count++] = p;
+        for (int line = 0; line < lines && p < len; line++) {
             int x = 0;
             bool first = true;
-            while (p < end) {
+            while (p < len) {
                 uint32_t cp = 0;
-                const char *next = utf8_next_cp(p, end, &cp);
+                uint32_t next = utf8_next_off(ui, p, &cp);
                 if (cp == '\n') {
-                    const char *cont = soft_break(base, p, end);
-                    if (cont) {
+                    uint32_t cont = soft_break_off(ui, p);
+                    if (cont != TB_NO_BREAK) {
                         p = cont;
                         continue;
                     }
@@ -1060,8 +1183,7 @@ static void build_page_index(ui_state_t *ui)
                     continue;
                 }
                 int adv = font_glyph_advance(cp, scale);
-                if (!first && x + adv > max_w &&
-                    !(x <= max_w && is_hanging_punct(cp))) {
+                if (!first && x + adv > max_w && !(x <= max_w && is_hanging_punct(cp))) {
                     break;
                 }
                 x += adv;
@@ -1069,16 +1191,16 @@ static void build_page_index(ui_state_t *ui)
                 p = next;
             }
         }
-        if (p >= end) {
+        if (p >= len) {
             break;
         }
-        if (ui->page_count > 1 &&
-            ui->page_starts[ui->page_count - 1] == (size_t)(p - base)) {
+        if (ui->page_count > 1 && ui->page_starts[ui->page_count - 1] == p) {
             p++;
         }
     }
-    ESP_LOGI(TAG, "page index: %u pages, %u bytes, %lld ms", (unsigned)ui->page_count,
-             (unsigned)ui->text_len, (long long)((esp_timer_get_time() - t0) / 1000));
+    ESP_LOGI(TAG, "page index: %u pages, %u bytes, %s, %lld ms", (unsigned)ui->page_count,
+             (unsigned)ui->text_len, ui->text_streaming ? "stream" : "ram",
+             (long long)((esp_timer_get_time() - t0) / 1000));
 }
 
 /* Last page whose start is <= off (binary search; page_starts is ascending). */
@@ -1102,7 +1224,7 @@ static size_t page_index_for_offset(const ui_state_t *ui, uint32_t off)
 /** Write progress now if it differs from what is on storage (leave book / blank / sleep). */
 static void persist_progress(ui_state_t *ui)
 {
-    if (!ui->reading_id[0] || !ui->text) {
+    if (!ui->reading_id[0] || !book_has_body(ui)) {
         return;
     }
     if (ui->progress_saved_valid && ui->progress_saved_offset == ui->text_offset) {
@@ -1123,7 +1245,7 @@ static void persist_progress(ui_state_t *ui)
 
 static bool progress_dirty(const ui_state_t *ui)
 {
-    return ui->reading_id[0] && ui->text &&
+    return ui->reading_id[0] && book_has_body(ui) &&
            (!ui->progress_saved_valid || ui->progress_saved_offset != ui->text_offset);
 }
 
@@ -1285,19 +1407,18 @@ static void render_reading_body(ui_state_t *ui)
     font_style_t body;
     reading_style_bw(&body, ui->font_scale);
 
-    if (!ui->text || ui->page_count == 0) {
+    if (!book_has_body(ui) || ui->page_count == 0) {
         font_draw_text(g, READ_MARGIN_X, READ_TOP, "(空)", &body, 0);
         return;
     }
     if (ui->page_index >= ui->page_count) {
         ui->page_index = ui->page_count - 1;
     }
-    const char *base = (const char *)ui->text;
-    const char *end = base + ui->text_len;
-    const char *p = base + ui->page_starts[ui->page_index];
-    const char *page_end = (ui->page_index + 1 < ui->page_count)
-                               ? base + ui->page_starts[ui->page_index + 1]
-                               : end;
+    uint32_t len = (uint32_t)ui->text_len;
+    uint32_t p = ui->page_starts[ui->page_index];
+    uint32_t page_end =
+        (ui->page_index + 1 < ui->page_count) ? ui->page_starts[ui->page_index + 1] : len;
+    (void)text_win_ensure(ui, p, page_end);
     int max_w = GFX_W - 2 * READ_MARGIN_X;
     int y = READ_TOP;
     int lh = read_line_h(ui);
@@ -1306,10 +1427,10 @@ static void render_reading_body(ui_state_t *ui)
         int x = READ_MARGIN_X;
         while (p < page_end) {
             uint32_t cp = 0;
-            const char *next = utf8_next_cp(p, page_end, &cp);
+            uint32_t next = utf8_next_off(ui, p, &cp);
             if (cp == '\n') {
-                const char *cont = soft_break(base, p, end);
-                if (cont && cont <= page_end) {
+                uint32_t cont = soft_break_off(ui, p);
+                if (cont != TB_NO_BREAK && cont <= page_end) {
                     p = cont;
                     continue;
                 }
@@ -1889,8 +2010,7 @@ void ui_deinit(ui_state_t *ui)
         return;
     }
     persist_progress(ui);
-    free(ui->text);
-    ui->text = NULL;
+    text_body_close(ui);
     free_page_index(ui);
     free_chapters(ui);
     gfx_destroy(&ui->gfx);
@@ -1925,8 +2045,7 @@ static esp_err_t load_book(ui_state_t *ui, const storage_book_info_t *book, cons
     ui->progress_unsaved_turns = 0;
     ui->reading_id[0] = '\0';
     ui->reading_title[0] = '\0';
-    free(ui->text);
-    ui->text = NULL;
+    text_body_close(ui);
     ui->text_len = 0;
     free_page_index(ui);
     free_chapters(ui);
@@ -1962,31 +2081,57 @@ static esp_err_t load_book(ui_state_t *ui, const storage_book_info_t *book, cons
     if (title[0]) {
         snprintf(ui->reading_title, sizeof(ui->reading_title), "%s", title);
     }
-    if (info.text_len == 0 || info.text_len > UI_TEXT_BODY_MAX) {
+    if (info.text_len == 0 || info.text_len > UI_TEXT_STREAM_MAX) {
         fclose(f);
         log_load_book_fail(book, path, ESP_ERR_INVALID_SIZE, &info,
-                           info.text_len == 0 ? "empty body" : "exceeds UI_TEXT_BODY_MAX");
+                           info.text_len == 0 ? "empty body" : "exceeds UI_TEXT_STREAM_MAX");
         return ESP_ERR_INVALID_SIZE;
     }
-    ui->text = heap_caps_malloc(info.text_len + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!ui->text) {
-        ui->text = malloc(info.text_len + 1);
-    }
-    if (!ui->text) {
-        fclose(f);
-        log_load_book_fail(book, path, ESP_ERR_NO_MEM, &info, "text buffer");
-        return ESP_ERR_NO_MEM;
-    }
-    if (fseek(f, (long)info.text_offset, SEEK_SET) != 0 ||
-        fread(ui->text, 1, info.text_len, f) != info.text_len) {
-        free(ui->text);
-        ui->text = NULL;
-        fclose(f);
-        log_load_book_fail(book, path, ESP_FAIL, &info, "read body");
-        return ESP_FAIL;
-    }
-    ui->text[info.text_len] = '\0';
     ui->text_len = info.text_len;
+    ui->text_streaming = info.text_len > UI_TEXT_RAM_MAX;
+    snprintf(ui->text_path, sizeof(ui->text_path), "%s", path);
+    ui->text_file_off = info.text_offset;
+
+    if (ui->text_streaming) {
+        ui->text = NULL;
+        ui->text_win = heap_caps_malloc(UI_TEXT_WIN_SIZE, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!ui->text_win) {
+            ui->text_win = malloc(UI_TEXT_WIN_SIZE);
+        }
+        if (!ui->text_win) {
+            fclose(f);
+            text_body_close(ui);
+            ui->text_len = 0;
+            log_load_book_fail(book, path, ESP_ERR_NO_MEM, &info, "text window");
+            return ESP_ERR_NO_MEM;
+        }
+        ui->text_win_base = 0;
+        ui->text_win_len = 0;
+        ESP_LOGI(TAG, "load_book %s: streaming body %u bytes (window %u KiB)", book->id,
+                 (unsigned)info.text_len, (unsigned)(UI_TEXT_WIN_SIZE / 1024u));
+    } else {
+        ui->text_path[0] = '\0';
+        ui->text_file_off = 0;
+        ui->text = heap_caps_malloc(info.text_len + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!ui->text) {
+            ui->text = malloc(info.text_len + 1);
+        }
+        if (!ui->text) {
+            fclose(f);
+            ui->text_len = 0;
+            log_load_book_fail(book, path, ESP_ERR_NO_MEM, &info, "text buffer");
+            return ESP_ERR_NO_MEM;
+        }
+        if (fseek(f, (long)info.text_offset, SEEK_SET) != 0 ||
+            fread(ui->text, 1, info.text_len, f) != info.text_len) {
+            text_body_close(ui);
+            ui->text_len = 0;
+            fclose(f);
+            log_load_book_fail(book, path, ESP_FAIL, &info, "read body");
+            return ESP_FAIL;
+        }
+        ui->text[info.text_len] = '\0';
+    }
     line_cache_reset();
 
     bool toc_cached = false, pages_cached = false;
@@ -2038,8 +2183,7 @@ static esp_err_t load_book(ui_state_t *ui, const storage_book_info_t *book, cons
 
 static void clear_book(ui_state_t *ui)
 {
-    free(ui->text);
-    ui->text = NULL;
+    text_body_close(ui);
     ui->text_len = 0;
     ui->page_count = 0;
     ui->page_index = 0;
@@ -2412,7 +2556,7 @@ static esp_err_t redraw_screen(ui_state_t *ui)
 static esp_err_t restore_from_blank(ui_state_t *ui)
 {
     ui_screen_t prev = ui->blank_prev;
-    if (screen_needs_book(prev) && ui->text && ui->reading_id[0]) {
+    if (screen_needs_book(prev) && book_has_body(ui) && ui->reading_id[0]) {
         ui->screen = prev;
     } else {
         ui->screen = UI_SCREEN_BOOKSHELF;
@@ -2465,7 +2609,7 @@ void ui_snapshot(const ui_state_t *ui, ui_resume_state_t *out)
     memset(out, 0, sizeof(*out));
     out->screen = (uint8_t)ui->screen;
     out->blank_prev = (uint8_t)ui->blank_prev;
-    out->has_book = (ui->text && ui->reading_id[0]) ? 1 : 0;
+    out->has_book = (book_has_body(ui) && ui->reading_id[0]) ? 1 : 0;
     out->cursor = (int16_t)ui->cursor;
     out->page = (int16_t)ui->page;
     out->menu_cursor = (int16_t)ui->menu_cursor;
