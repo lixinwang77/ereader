@@ -17,7 +17,9 @@ typedef struct {
     char id[STORAGE_BOOK_ID_MAX];
     char title[STORAGE_TITLE_MAX];
     size_t size;
-    uint32_t progress_pct; /* 0 until reader exists */
+    uint32_t progress_pct;    /* 0 only when never read; any saved progress is >= 1 */
+    uint32_t progress_offset; /* saved text offset (0 = none) */
+    uint32_t text_len;
 } storage_book_info_t;
 
 typedef struct {

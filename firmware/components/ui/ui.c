@@ -255,6 +255,11 @@ esp_err_t ui_reload_books(ui_state_t *ui)
     ui->book_count = n;
     ensure_cursor_visible(ui);
     ESP_LOGI(TAG, "bookshelf books=%u", (unsigned)n);
+    for (size_t i = 0; i < n; i++) {
+        const storage_book_info_t *b = &ui->books[i];
+        ESP_LOGI(TAG, "  shelf %s off=%u/%u pct=%u", b->id, (unsigned)b->progress_offset,
+                 (unsigned)b->text_len, (unsigned)b->progress_pct);
+    }
     return err;
 }
 
