@@ -2128,6 +2128,23 @@ static void render_reading_body(ui_state_t *ui)
     ui->text_offset = page_start;
 }
 
+/* "X%", or "0.X%" below 1% once reading has started: a 15 MB book stays under 1% for
+ * hundreds of pages and must not read as 0%. */
+static void format_read_pct(char *buf, size_t len, size_t off, size_t text_len)
+{
+    if (!text_len) {
+        snprintf(buf, len, "0%%");
+        return;
+    }
+    uint64_t pct = (uint64_t)off * 100ULL / text_len;
+    if (pct == 0 && off > 0) {
+        uint64_t tenths = (uint64_t)off * 1000ULL / text_len;
+        snprintf(buf, len, "0.%u%%", (unsigned)(tenths ? tenths : 1));
+        return;
+    }
+    snprintf(buf, len, "%u%%", (unsigned)(pct > 100 ? 100 : pct));
+}
+
 /* Footer page label for a streaming book: "N / M" once counted, else chapter + %. */
 static void lz_footer_label(ui_state_t *ui, char *buf, size_t len)
 {
@@ -2136,9 +2153,10 @@ static void lz_footer_label(ui_state_t *ui, char *buf, size_t len)
         snprintf(buf, len, "%u / %u", (unsigned)n, (unsigned)s_lz.total);
         return;
     }
-    unsigned pct = ui->text_len ? (unsigned)((uint64_t)ui->text_offset * 100ULL / ui->text_len) : 0;
+    char pct[12];
+    format_read_pct(pct, sizeof(pct), ui->text_offset, ui->text_len);
     if (ui->chapter_count == 0) {
-        snprintf(buf, len, "%u%%", pct);
+        snprintf(buf, len, "%s", pct);
         return;
     }
     size_t lo = 0, hi = ui->chapter_count;
@@ -2150,7 +2168,7 @@ static void lz_footer_label(ui_state_t *ui, char *buf, size_t len)
             hi = mid;
         }
     }
-    snprintf(buf, len, "%u/%u章 %u%%", (unsigned)(lo + 1), (unsigned)ui->chapter_count, pct);
+    snprintf(buf, len, "%u/%u章 %s", (unsigned)(lo + 1), (unsigned)ui->chapter_count, pct);
 }
 
 static void render_reading_footer(ui_state_t *ui)
@@ -2307,16 +2325,13 @@ static void bm_row_text(ui_state_t *ui, int index, char *buf, size_t buflen)
         return;
     }
     uint32_t off = ui->bookmarks[bi];
-    uint32_t pct = ui->text_len ? (uint32_t)((uint64_t)off * 100ull / (uint64_t)ui->text_len) : 0;
-    if (pct > 100) {
-        pct = 100;
-    }
+    char pct[12];
+    format_read_pct(pct, sizeof(pct), off, ui->text_len);
     if (lz_active(ui)) {
-        snprintf(buf, buflen, "%u%%", (unsigned)pct);
-        return;
+        snprintf(buf, buflen, "%s", pct);        return;
     }
     size_t pg = page_index_for_offset(ui, off);
-    snprintf(buf, buflen, "页%u · %u%%", (unsigned)(pg + 1), (unsigned)pct);
+    snprintf(buf, buflen, "页%u · %s", (unsigned)(pg + 1), pct);
 }
 
 static void render_toc(ui_state_t *ui)
