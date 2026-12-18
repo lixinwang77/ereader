@@ -27,14 +27,14 @@ W, H = 552, 768
 
 NODE_MAIN = """
 const fs = require("fs");
-const [src, dst, dither] = process.argv.slice(2);
+const [src, dst, dither, boost] = process.argv.slice(2);
 const rgb = fs.readFileSync(src);
 const rgba = new Uint8Array(W * H * 4);
 for (let i = 0; i < W * H; i++) {
   rgba[i * 4] = rgb[i * 3]; rgba[i * 4 + 1] = rgb[i * 3 + 1]; rgba[i * 4 + 2] = rgb[i * 3 + 2];
   rgba[i * 4 + 3] = 255;
 }
-const codes = bwryQuantize(rgba, W, H, dither === "1");
+const codes = bwryQuantize(rgba, W, H, dither === "1", boost === "1");
 fs.writeFileSync(dst, bwryPack(codes, W, H));
 """
 
@@ -43,6 +43,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("images", nargs="+", type=Path)
     ap.add_argument("--no-dither", action="store_true")
+    ap.add_argument("--no-boost", action="store_true")
     args = ap.parse_args()
 
     html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
@@ -54,6 +55,7 @@ def main() -> int:
     js = f"const W = {W}, H = {H}, LOCK_W = W, LOCK_H = H;\n" + js + NODE_MAIN
 
     dither = not args.no_dither
+    boost = not args.no_boost
     failed = 0
     with tempfile.TemporaryDirectory() as td:
         script = Path(td) / "q.js"
@@ -62,13 +64,16 @@ def main() -> int:
             im = Image.open(path).convert("RGB")
             if im.size != (W, H):
                 im = im.resize((W, H), Image.Resampling.LANCZOS)
-            codes, _ = quantize_bwry.quantize(im, dither=dither)
+            codes, _ = quantize_bwry.quantize(im, dither=dither, boost=boost)
             want = quantize_bwry.pack_2bpp(codes, W, H)
             raw = Path(td) / "in.rgb"
             out = Path(td) / "out.bin"
             raw.write_bytes(im.tobytes())
-            subprocess.run(["node", str(script), str(raw), str(out), "1" if dither else "0"],
-                           check=True)
+            subprocess.run(
+                ["node", str(script), str(raw), str(out),
+                 "1" if dither else "0", "1" if boost else "0"],
+                check=True,
+            )
             got = out.read_bytes()
             diff = sum(1 for a, b in zip(got, want) if a != b) + abs(len(got) - len(want))
             print(f"{path}: {'OK' if diff == 0 else f'{diff} bytes differ'} ({len(got)} bytes)")

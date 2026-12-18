@@ -282,7 +282,7 @@
     .lock-card .storage-hint { margin: 0 0 0.8rem; }
     .lock-preview {
       display: block; width: 62%; max-width: 13rem; margin: 0 auto 0.8rem;
-      aspect-ratio: 552 / 768; border-radius: 8px; border: 1px solid var(--line);
+      border-radius: 8px; border: 1px solid var(--line);
       background: #fff; image-rendering: pixelated;
     }
     .lock-opt {
@@ -353,7 +353,7 @@
         <span class="usage" id="lockState">—</span>
       </div>
       <p class="storage-hint">按电源键息屏时显示。图片会居中裁成竖屏 552×768，转成黑、白、红、黄四色。</p>
-      <canvas class="lock-preview" id="lockCanvas" width="552" height="768" hidden></canvas>
+      <canvas class="lock-preview" id="lockCanvas" hidden></canvas>
       <label class="lock-opt" id="lockDitherRow" hidden>
         <input type="checkbox" id="lockDither" checked /> 抖动（照片建议开启）
       </label>
@@ -1507,63 +1507,110 @@
       renderTransfer();
     });
 
-    /* BWRY-BEGIN: port of tools/quantize_bwry.py (classify + Floyd–Steinberg + 2bpp pack).
+    /* BWRY-BEGIN: port of tools/quantize_bwry.py (linear-light serpentine Stucki).
        Keep in sync; tools/check_web_quantize.py compares both byte for byte. */
+
     const LOCK_W = 552;
     const LOCK_H = 768;
-    const BWRY_PALETTE = [[8, 9, 14], [240, 236, 226], [222, 182, 96], [176, 40, 36]];
-    const BWRY_PREVIEW = [[0, 0, 0], [255, 255, 255], [220, 175, 40], [200, 45, 45]];
+    const BWRY_INK = [[28, 28, 32], [222, 222, 212], [224, 186, 30], [168, 32, 36]];
+    const BWRY_PREVIEW = BWRY_INK;
+    const BWRY_CONTRAST = 1.08;
+    const BWRY_SAT = 1.25;
+    const BWRY_DIST_W = [2, 4, 3];
+    const BWRY_STUCKI = [[1, 0, 8], [2, 0, 4], [-2, 1, 2], [-1, 1, 4], [0, 1, 8], [1, 1, 4], [2, 1, 2],
+      [-2, 2, 4], [-1, 2, 8], [0, 2, 4], [1, 2, 2]];
+    const BWRY_STUCKI_DIV = 42;
+    let bwryInkLin = null;
+    let bwryInkSqrt = null;
 
-    function bwryClassify(r, g, b) {
-      if (r + g + b < 90) return 0;
-      if (r > 120 && r > g + 50 && r > b + 50 && g < 110) return 3;
-      if (r > 90 && g > 70 && (g + 30) > b && r + g > 2.2 * b) return 2;
-      if (r > 160 && g > 160) return 1;
-      if (Math.max(r, g, b) < 140) return 0;
-      let best = 0;
-      let bestD = 1e18;
+    function bwrySrgbToLinear(c) {
+      const x = c / 255;
+      return x <= 0.04045 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4);
+    }
+
+    function bwryInitInk() {
+      if (bwryInkLin) return;
+      bwryInkLin = [];
+      bwryInkSqrt = [];
       for (let i = 0; i < 4; i++) {
-        const p = BWRY_PALETTE[i];
-        const dr = r - p[0], dg = g - p[1], db = b - p[2];
-        const d = dr * dr + dg * dg + db * db;
+        const lr = bwrySrgbToLinear(BWRY_INK[i][0]);
+        const lg = bwrySrgbToLinear(BWRY_INK[i][1]);
+        const lb = bwrySrgbToLinear(BWRY_INK[i][2]);
+        bwryInkLin.push([lr, lg, lb]);
+        bwryInkSqrt.push([Math.sqrt(lr), Math.sqrt(lg), Math.sqrt(lb)]);
+      }
+    }
+
+    function bwryClampByte(v) {
+      return v < 0 ? 0 : v > 255 ? 255 : v;
+    }
+
+    function bwryApplyBoost(r, g, b) {
+      r = (r - 128) * BWRY_CONTRAST + 128;
+      g = (g - 128) * BWRY_CONTRAST + 128;
+      b = (b - 128) * BWRY_CONTRAST + 128;
+      const lum = (r + g + b) / 3;
+      r = lum + (r - lum) * BWRY_SAT;
+      g = lum + (g - lum) * BWRY_SAT;
+      b = lum + (b - lum) * BWRY_SAT;
+      return [bwryClampByte(r), bwryClampByte(g), bwryClampByte(b)];
+    }
+
+    function bwryNearestInk(lr, lg, lb) {
+      bwryInitInk();
+      const sr = Math.sqrt(Math.max(0, lr));
+      const sg = Math.sqrt(Math.max(0, lg));
+      const sb = Math.sqrt(Math.max(0, lb));
+      let best = 0;
+      let bestD = 1e30;
+      for (let i = 0; i < 4; i++) {
+        const ir = bwryInkSqrt[i][0], ig = bwryInkSqrt[i][1], ib = bwryInkSqrt[i][2];
+        const dr = sr - ir, dg = sg - ig, db = sb - ib;
+        const d = BWRY_DIST_W[0] * dr * dr + BWRY_DIST_W[1] * dg * dg + BWRY_DIST_W[2] * db * db;
         if (d < bestD) { bestD = d; best = i; }
       }
       return best;
     }
 
-    /* rgba: w*h*4 bytes (alpha ignored). Returns one code (0..3) per pixel. */
-    function bwryQuantize(rgba, w, h, dither) {
+    function bwryQuantize(rgba, w, h, dither, boost) {
+      bwryInitInk();
       const codes = new Uint8Array(w * h);
-      const err = new Float64Array(w * h * 3);
-      const add = (nx, ny, fr, er, eg, eb) => {
-        if (nx >= 0 && nx < w && ny < h) {
-          const j = (ny * w + nx) * 3;
-          err[j] += er * fr;
-          err[j + 1] += eg * fr;
-          err[j + 2] += eb * fr;
-        }
-      };
+      const err = new Float32Array(w * h * 3);
       for (let y = 0; y < h; y++) {
-        for (let x = 0; x < w; x++) {
+        const rtl = (y & 1) === 1;
+        for (let xi = 0; xi < w; xi++) {
+          const x = rtl ? w - 1 - xi : xi;
           const i = y * w + x;
-          const r = rgba[i * 4] + err[i * 3];
-          const g = rgba[i * 4 + 1] + err[i * 3 + 1];
-          const b = rgba[i * 4 + 2] + err[i * 3 + 2];
-          const code = bwryClassify(r, g, b);
+          let r0 = rgba[i * 4], g0 = rgba[i * 4 + 1], b0 = rgba[i * 4 + 2];
+          if (boost) {
+            const bst = bwryApplyBoost(r0, g0, b0);
+            r0 = bst[0]; g0 = bst[1]; b0 = bst[2];
+          }
+          const lr = Math.fround(bwrySrgbToLinear(r0) + err[i * 3]);
+          const lg = Math.fround(bwrySrgbToLinear(g0) + err[i * 3 + 1]);
+          const lb = Math.fround(bwrySrgbToLinear(b0) + err[i * 3 + 2]);
+          const code = bwryNearestInk(lr, lg, lb);
           codes[i] = code;
           if (!dither) continue;
-          const p = BWRY_PREVIEW[code];
-          const er = r - p[0], eg = g - p[1], eb = b - p[2];
-          add(x + 1, y, 7 / 16, er, eg, eb);
-          add(x - 1, y + 1, 3 / 16, er, eg, eb);
-          add(x, y + 1, 5 / 16, er, eg, eb);
-          add(x + 1, y + 1, 1 / 16, er, eg, eb);
+          const ink = bwryInkLin[code];
+          const er = lr - ink[0], eg = lg - ink[1], eb = lb - ink[2];
+          for (let k = 0; k < BWRY_STUCKI.length; k++) {
+            const dx0 = BWRY_STUCKI[k][0], dy = BWRY_STUCKI[k][1], num = BWRY_STUCKI[k][2];
+            const dx = rtl ? -dx0 : dx0;
+            const nx = x + dx, ny = y + dy;
+            if (nx >= 0 && nx < w && ny >= 0 && ny < h) {
+              const j = (ny * w + nx) * 3;
+              const f = num / BWRY_STUCKI_DIV;
+              err[j] = Math.fround(err[j] + Math.fround(er * f));
+              err[j + 1] = Math.fround(err[j + 1] + Math.fround(eg * f));
+              err[j + 2] = Math.fround(err[j + 2] + Math.fround(eb * f));
+            }
+          }
         }
       }
       return codes;
     }
 
-    /* 4 px per byte, MSB first — same as gfx_set_pixel. */
     function bwryPack(codes, w, h) {
       const rowBytes = w / 4;
       const out = new Uint8Array(rowBytes * h);
@@ -1573,8 +1620,7 @@
           ((codes[i + 2] & 3) << 2) | (codes[i + 3] & 3);
       }
       return out;
-    }
-    /* BWRY-END */
+    }    /* BWRY-END */
 
     const lockCanvas = document.getElementById("lockCanvas");
     const lockFile = document.getElementById("lockFile");
@@ -1585,6 +1631,7 @@
     const lockStatusEl = document.getElementById("lockStatus");
     let lockRgba = null;
     let lockPacked = null;
+    let lockPreviewCodes = null;
     let lockBusy = false;
 
     function setLockStatus(msg, kind) {
@@ -1655,21 +1702,62 @@
       return octx.getImageData(0, 0, LOCK_W, LOCK_H).data;
     }
 
-    function renderLockPreview() {
-      const codes = bwryQuantize(lockRgba, LOCK_W, LOCK_H, lockDither.checked);
-      lockPacked = bwryPack(codes, LOCK_W, LOCK_H);
-      const ctx = lockCanvas.getContext("2d");
-      const im = ctx.createImageData(LOCK_W, LOCK_H);
-      for (let i = 0; i < codes.length; i++) {
-        const p = BWRY_PREVIEW[codes[i]];
-        im.data[i * 4] = p[0];
-        im.data[i * 4 + 1] = p[1];
-        im.data[i * 4 + 2] = p[2];
-        im.data[i * 4 + 3] = 255;
+    function lockAreaAvgImageData(codes, outW, outH) {
+      const im = new ImageData(outW, outH);
+      const sw = LOCK_W / outW;
+      const sh = LOCK_H / outH;
+      for (let oy = 0; oy < outH; oy++) {
+        const y0 = Math.floor(oy * sh);
+        const y1 = Math.min(LOCK_H, Math.ceil((oy + 1) * sh));
+        for (let ox = 0; ox < outW; ox++) {
+          const x0 = Math.floor(ox * sw);
+          const x1 = Math.min(LOCK_W, Math.ceil((ox + 1) * sw));
+          let r = 0, g = 0, b = 0, n = 0;
+          for (let y = y0; y < y1; y++) {
+            const row = y * LOCK_W;
+            for (let x = x0; x < x1; x++) {
+              const p = BWRY_PREVIEW[codes[row + x]];
+              r += p[0]; g += p[1]; b += p[2];
+              n++;
+            }
+          }
+          const j = (oy * outW + ox) * 4;
+          im.data[j] = (r / n) | 0;
+          im.data[j + 1] = (g / n) | 0;
+          im.data[j + 2] = (b / n) | 0;
+          im.data[j + 3] = 255;
+        }
       }
-      ctx.putImageData(im, 0, 0);
+      return im;
+    }
+
+    function paintLockPreviewCanvas() {
+      if (!lockPreviewCodes) return;
+      const rect = lockCanvas.getBoundingClientRect();
+      let cssW = rect.width;
+      if (cssW < 1) cssW = lockCanvas.offsetWidth || 208;
+      const dpr = Math.max(1, Math.round(window.devicePixelRatio || 1));
+      const bufW = Math.max(1, Math.round(cssW * dpr));
+      const bufH = Math.max(1, Math.round(bufW * LOCK_H / LOCK_W));
+      if (lockCanvas.width !== bufW || lockCanvas.height !== bufH) {
+        lockCanvas.width = bufW;
+        lockCanvas.height = bufH;
+        lockCanvas.style.height = (bufH / dpr) + "px";
+      }
+      lockCanvas.getContext("2d").putImageData(
+        lockAreaAvgImageData(lockPreviewCodes, bufW, bufH), 0, 0);
+    }
+
+    function renderLockPreview() {
+      lockPreviewCodes = bwryQuantize(lockRgba, LOCK_W, LOCK_H, lockDither.checked, true);
+      lockPacked = bwryPack(lockPreviewCodes, LOCK_W, LOCK_H);
       lockCanvas.hidden = false;
       document.getElementById("lockDitherRow").hidden = false;
+      requestAnimationFrame(() => paintLockPreviewCanvas());
+    }
+
+    if (typeof ResizeObserver !== "undefined") {
+      new ResizeObserver(() => paintLockPreviewCanvas()).observe(lockCanvas);
     }
 
     lockFile.addEventListener("change", async () => {
