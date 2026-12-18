@@ -417,6 +417,12 @@ static esp_err_t seed_index_html(void)
     snprintf(path, sizeof(path), "%s/index.html", storage_web_dir());
     const size_t len = embed_index_len();
     struct stat st;
+    char gzpath[72];
+    snprintf(gzpath, sizeof(gzpath), "%s.gz", path);
+    if (stat(gzpath, &st) == 0) {
+        ESP_LOGW(TAG, "removing stale %s (%ld bytes)", gzpath, (long)st.st_size);
+        unlink(gzpath);
+    }
     if (index_file_matches_embed(path, len)) {
         ESP_LOGI(TAG, "index.html already present at %s (%u bytes, content match)", path,
                  (unsigned)len);
@@ -448,7 +454,7 @@ static esp_err_t send_embedded_index(httpd_req_t *req)
     const size_t len = embed_index_len();
     ESP_LOGI(TAG, "GET %s -> embed index.html (%u bytes)", req->uri, (unsigned)len);
     httpd_resp_set_type(req, "text/html; charset=utf-8");
-    httpd_resp_set_hdr(req, "Cache-Control", "no-cache");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store, no-cache, must-revalidate");
     return httpd_resp_send(req, index_html_start, len);
 }
 
@@ -500,6 +506,13 @@ static esp_err_t handle_static(httpd_req_t *req)
     /* no path escape */
     if (strstr(rel, "..")) {
         return send_err(req, 400, "bad_path", NULL);
+    }
+
+    /* Always serve the firmware embed for the 传书 SPA. LittleFS /www can lag an
+     * app-only flash (seed runs only on transfer_start; a leftover index.html.gz
+     * would also beat a reseeded index.html). */
+    if (want_index) {
+        return send_embedded_index(req);
     }
 
     char path[128];
