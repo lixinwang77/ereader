@@ -80,6 +80,17 @@ def paint_codes(codes: list[int], w: int, h: int, table: list[tuple[int, int, in
     return out
 
 
+def cover_fit_portrait(im: Image.Image) -> Image.Image:
+    """Centre crop + scale to LOCK_W×LOCK_H (same geometry as web coverFit)."""
+    iw, ih = im.size
+    scale = max(LOCK_W / iw, LOCK_H / ih)
+    sw, sh = LOCK_W / scale, LOCK_H / scale
+    sx = (iw - sw) / 2
+    sy = (ih - sh) / 2
+    cropped = im.crop((int(sx), int(sy), int(sx + sw), int(sy + sh)))
+    return cropped.resize((LOCK_W, LOCK_H), Image.Resampling.LANCZOS)
+
+
 def side_by_side(left: Image.Image, right: Image.Image) -> Image.Image:
     gap = 8
     out = Image.new("RGB", (left.width + gap + right.width, max(left.height, right.height)), (32, 32, 36))
@@ -95,9 +106,7 @@ def main() -> int:
     args = ap.parse_args()
     args.out_dir.mkdir(parents=True, exist_ok=True)
     for src in args.images:
-        im = Image.open(src).convert("RGB")
-        if im.size != (LOCK_W, LOCK_H):
-            im = im.resize((LOCK_W, LOCK_H), Image.Resampling.LANCZOS)
+        im = cover_fit_portrait(Image.open(src).convert("RGB"))
         stem = src.stem
         old_codes = quantize_old(im)
         new_codes, _ = newq.quantize(im, dither=True, boost=True)

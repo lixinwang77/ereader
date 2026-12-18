@@ -46,7 +46,7 @@ _STUCKI = (
     (0, 2, 4),
     (1, 2, 2),
 )
-_STUCKI_DIV = 42.0
+_STUCKI_DIV = 50.0  # sum of BWRY_STUCKI numerators
 
 _INK_LIN: list[tuple[float, float, float]] = []
 _INK_SQRT: list[tuple[float, float, float]] = []
