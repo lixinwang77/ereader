@@ -1519,6 +1519,9 @@
     const BWRY_CLASSIFY_ANCHOR = [[8, 9, 14], [240, 236, 226], [222, 182, 96], [176, 40, 36]];
     const BWRY_KERNEL_DIV = 16;
     const BWRY_ERROR_STRENGTH = 0.62;
+    const BWRY_BLACK_ANCHOR_MAX = 50;
+    const BWRY_BLACK_SUM_MAX = 72;
+    const BWRY_BLACK_DIFFUSE_MAX = 55;
 
     function bwryClampByte(v) {
       return v < 0 ? 0 : v > 255 ? 255 : v;
@@ -1533,6 +1536,12 @@
       g = lum + (g - lum) * BWRY_SAT;
       b = lum + (b - lum) * BWRY_SAT;
       return [bwryClampByte(r), bwryClampByte(g), bwryClampByte(b)];
+    }
+
+    function bwryPickInk(r, g, b) {
+      const m = Math.max(r, g, b);
+      if (m <= BWRY_BLACK_ANCHOR_MAX || r + g + b <= BWRY_BLACK_SUM_MAX) return 0;
+      return bwryClassifyInk(r, g, b);
     }
 
     function bwryClassifyInk(r, g, b) {
@@ -1574,9 +1583,10 @@
           const r = r0 + err[i * 3];
           const g = g0 + err[i * 3 + 1];
           const b = b0 + err[i * 3 + 2];
-          const code = bwryClassifyInk(r, g, b);
+          const code = bwryPickInk(r, g, b);
           codes[i] = code;
           if (!dither) continue;
+          if (code === 0 && Math.max(r, g, b) <= BWRY_BLACK_DIFFUSE_MAX) continue;
           const ink = BWRY_INK[code];
           const er = (r - ink[0]) * BWRY_ERROR_STRENGTH;
           const eg = (g - ink[1]) * BWRY_ERROR_STRENGTH;

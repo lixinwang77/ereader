@@ -36,6 +36,10 @@ _FS = ((1, 0, 7), (-1, 1, 3), (0, 1, 5), (1, 1, 1))
 _KERNEL_DIV = 16.0
 # Diffuse only part of each step's error — less speckle, keeps mixed 4-ink tones.
 ERROR_STRENGTH = 0.62
+# Anchor shadows to panel black; avoid FS lifting true blacks into gray/yellow speckle.
+BLACK_ANCHOR_MAX = 50.0
+BLACK_SUM_MAX = 72.0
+BLACK_DIFFUSE_MAX = 55.0
 
 
 def _clamp_byte(v: float) -> float:
@@ -89,6 +93,8 @@ def classify_ink(r: float, g: float, b: float) -> int:
 
 
 def pick_ink(r: float, g: float, b: float) -> int:
+    if max(r, g, b) <= BLACK_ANCHOR_MAX or (r + g + b) <= BLACK_SUM_MAX:
+        return 0
     return classify_ink(r, g, b)
 
 
@@ -115,6 +121,8 @@ def quantize(im: Image.Image, dither: bool = True, boost: bool = False) -> tuple
             ir, ig, ib = INK_SRGB[code]
             out_px[x, y] = (ir, ig, ib)
             if not dither:
+                continue
+            if code == 0 and max(r, g, b) <= BLACK_DIFFUSE_MAX:
                 continue
             er = (r - ir) * ERROR_STRENGTH
             eg = (g - ig) * ERROR_STRENGTH
