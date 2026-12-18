@@ -5,7 +5,7 @@ Palette (epd_driver.h): 0 black, 1 white, 2 yellow, 3 red
 Packing: 4 pixels/byte, MSB-first (same as gfx_set_pixel).
 Default size: 552×768 (GFX_W × GFX_H).
 
-Dither: Floyd–Steinberg in sRGB with classify-style ink pick; errors target INK_SRGB.
+Dither: Floyd–Steinberg in sRGB with classify-style ink pick; errors target INK_SRGB at ERROR_STRENGTH.
 """
 
 from __future__ import annotations
@@ -34,6 +34,8 @@ _CLASSIFY_ANCHOR = [(8, 9, 14), (240, 236, 226), (222, 182, 96), (176, 40, 36)]
 
 _FS = ((1, 0, 7), (-1, 1, 3), (0, 1, 5), (1, 1, 1))
 _KERNEL_DIV = 16.0
+# Diffuse only part of each step's error — less speckle, keeps mixed 4-ink tones.
+ERROR_STRENGTH = 0.62
 
 
 def _clamp_byte(v: float) -> float:
@@ -114,7 +116,9 @@ def quantize(im: Image.Image, dither: bool = True, boost: bool = False) -> tuple
             out_px[x, y] = (ir, ig, ib)
             if not dither:
                 continue
-            er, eg, eb = r - ir, g - ig, b - ib
+            er = (r - ir) * ERROR_STRENGTH
+            eg = (g - ig) * ERROR_STRENGTH
+            eb = (b - ib) * ERROR_STRENGTH
 
             def add(nx: int, ny: int, fr: float) -> None:
                 if 0 <= nx < w and 0 <= ny < h:
