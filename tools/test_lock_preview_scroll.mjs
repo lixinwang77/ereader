@@ -1,5 +1,8 @@
 #!/usr/bin/env node
-/** Headless scroll stability test for lock preview (DPR 2 and 3). */
+/** Headless scroll stability test for lock preview (DPR 2 and 3).
+ *
+ *   node tools/test_lock_preview_scroll.mjs [IMAGE]
+ */
 import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
@@ -18,7 +21,10 @@ try {
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const htmlPath = path.join(__dirname, "../web/index.html");
 const html = fs.readFileSync(htmlPath, "utf8");
-const imgPath = path.join(__dirname, "kodak/kodim04.png");
+// Test image: first argument, or the Kodak sample if you have it locally (not in git).
+const imgPath = process.argv[2]
+  ? path.resolve(process.argv[2])
+  : path.join(__dirname, "kodak/kodim04.png");
 
 const server = http.createServer((req, res) => {
   if (req.url === "/" || req.url === "/index.html") {
