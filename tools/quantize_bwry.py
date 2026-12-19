@@ -5,18 +5,15 @@ Palette (epd_driver.h): 0 black, 1 white, 2 yellow, 3 red
 Packing: 4 pixels/byte, MSB-first (same as gfx_set_pixel).
 Default size: 552×768 (GFX_W × GFX_H).
 
-Two modes (the 传书 page has a JS port of both; tools/check_web_quantize.py checks they match):
+The 传书 page runs a JS port of this; tools/check_web_quantize.py checks they match byte for byte.
 
-  clean (default)  auto levels + chroma-aware saturation, then every colour is mapped into the
-                   gamut the four inks can actually mix (the BWRY tetrahedron) and re-mixed to
-                   prefer inks close to its own lightness (fewer black dots in light areas, fewer
-                   white dots in dark ones), then serpentine Floyd–Steinberg (85% error) that only
-                   uses the inks that colour needs. Errors stay bounded, so out-of-gamut
-                   blues/greens no longer turn into yellow/red speckle and photos lose the yellow
-                   cast.
-  fine             exact gamut colour (no lightness re-mix) and full error diffusion: truest
-                   colour, more grain.
-  classic          the previous quantizer: rule classify + 62% Floyd–Steinberg toward INK_SRGB.
+Pipeline: auto levels + chroma-aware saturation, then every colour is mapped into the gamut the
+four inks can actually mix (the BWRY tetrahedron) and re-mixed to prefer inks close to its own
+lightness (fewer black dots in light areas, fewer white dots in dark ones), then serpentine
+Floyd–Steinberg (85% error) that only uses the inks that colour needs. Errors stay bounded, so
+out-of-gamut colours never turn into yellow/red speckle, and photos keep no yellow cast. The
+BWRY panel cannot show blue or green, so green is shown as dark yellow (olive) and blue as a
+darker tone.
 """
 
 from __future__ import annotations
@@ -38,125 +35,6 @@ INK_SRGB = [
 ]
 PREVIEW_RGB = list(INK_SRGB)
 
-CONTRAST = 1.02
-SAT = 1.08
-DIST_W = (1.0, 1.0, 1.0)
-# Legacy classify anchors (match first shipped web quantizer); diffusion targets are INK_SRGB.
-_CLASSIFY_ANCHOR = [(8, 9, 14), (240, 236, 226), (222, 182, 96), (176, 40, 36)]
-
-_FS = ((1, 0, 7), (-1, 1, 3), (0, 1, 5), (1, 1, 1))
-_KERNEL_DIV = 16.0
-# Diffuse only part of each step's error — less speckle, keeps mixed 4-ink tones.
-ERROR_STRENGTH = 0.62
-# Anchor shadows to panel black; avoid FS lifting true blacks into gray/yellow speckle.
-BLACK_ANCHOR_MAX = 50.0
-BLACK_SUM_MAX = 72.0
-BLACK_DIFFUSE_MAX = 55.0
-
-
-def _clamp_byte(v: float) -> float:
-    return 0.0 if v < 0.0 else 255.0 if v > 255.0 else v
-
-
-def apply_boost(r: float, g: float, b: float) -> tuple[float, float, float]:
-    r = (r - 128.0) * CONTRAST + 128.0
-    g = (g - 128.0) * CONTRAST + 128.0
-    b = (b - 128.0) * CONTRAST + 128.0
-    lum = (r + g + b) / 3.0
-    r = lum + (r - lum) * SAT
-    g = lum + (g - lum) * SAT
-    b = lum + (b - lum) * SAT
-    return _clamp_byte(r), _clamp_byte(g), _clamp_byte(b)
-
-
-def nearest_ink_srgb(r: float, g: float, b: float) -> int:
-    best_i = 0
-    best_d = 1e30
-    wr, wg, wb = DIST_W
-    for i, (ir, ig, ib) in enumerate(INK_SRGB):
-        dr, dg, db = r - ir, g - ig, b - ib
-        d = wr * dr * dr + wg * dg * dg + wb * db * db
-        if d < best_d:
-            best_d = d
-            best_i = i
-    return best_i
-
-
-def classify_ink(r: float, g: float, b: float) -> int:
-    if r + g + b < 90:
-        return 0
-    if r > 120 and r > g + 50 and r > b + 50 and g < 110:
-        return 3
-    if r > 90 and g > 70 and (g + 30) > b and r + g > 2.2 * b:
-        return 2
-    if r > 160 and g > 160:
-        return 1
-    if max(r, g, b) < 140:
-        return 0
-    best_i = 0
-    best_d = 1e18
-    for i, (pr, pg, pb) in enumerate(_CLASSIFY_ANCHOR):
-        dr, dg, db = r - pr, g - pg, b - pb
-        d = dr * dr + dg * dg + db * db
-        if d < best_d:
-            best_d = d
-            best_i = i
-    return best_i
-
-
-def pick_ink(r: float, g: float, b: float) -> int:
-    if max(r, g, b) <= BLACK_ANCHOR_MAX or (r + g + b) <= BLACK_SUM_MAX:
-        return 0
-    return classify_ink(r, g, b)
-
-
-def quantize_classic(im: Image.Image, dither: bool = True, boost: bool = False) -> tuple[list[int], Image.Image]:
-    w, h = im.size
-    src = im.convert("RGB")
-    px = src.load()
-    err = [[0.0, 0.0, 0.0] for _ in range(w * h)]
-    codes: list[int] = [0] * (w * h)
-    out = Image.new("RGB", (w, h))
-    out_px = out.load()
-
-    for y in range(h):
-        for x in range(w):
-            i = y * w + x
-            r0, g0, b0 = px[x, y]
-            if boost:
-                r0, g0, b0 = apply_boost(r0, g0, b0)
-            r = r0 + err[i][0]
-            g = g0 + err[i][1]
-            b = b0 + err[i][2]
-            code = pick_ink(r, g, b)
-            codes[i] = code
-            ir, ig, ib = INK_SRGB[code]
-            out_px[x, y] = (ir, ig, ib)
-            if not dither:
-                continue
-            if code == 0 and max(r, g, b) <= BLACK_DIFFUSE_MAX:
-                continue
-            er = (r - ir) * ERROR_STRENGTH
-            eg = (g - ig) * ERROR_STRENGTH
-            eb = (b - ib) * ERROR_STRENGTH
-
-            def add(nx: int, ny: int, fr: float) -> None:
-                if 0 <= nx < w and 0 <= ny < h:
-                    j = ny * w + nx
-                    err[j][0] += er * fr
-                    err[j][1] += eg * fr
-                    err[j][2] += eb * fr
-
-            add(x + 1, y, 7 / _KERNEL_DIV)
-            add(x - 1, y + 1, 3 / _KERNEL_DIV)
-            add(x, y + 1, 5 / _KERNEL_DIV)
-            add(x + 1, y + 1, 1 / _KERNEL_DIV)
-    return codes, out
-
-
-# ---------------------------------------------------------------------------
-# clean mode
-#
 # Float maths below is written so the JS port (web/index.html) does the same IEEE operations in
 # the same order: no ** / pow, only + - * / and sqrt. Keep both in step.
 
@@ -170,13 +48,15 @@ CLEAN_OUT_HI = 270.0  # >255: the lightest ~6% of the range lands on paper white
 CLEAN_SAT = 1.1  # saturation gain for clearly coloured pixels
 CLEAN_CHROMA_KNEE = 16.0  # chroma below ~this is damped, so faint tints (greyish walls,
 #                           paper, skin highlights) do not get stray red/yellow dots
+CLEAN_GREEN_TO_YELLOW = 0.4  # green has no ink: show it as dark yellow (olive) ...
+CLEAN_GREEN_DARKEN = 0.3  # ... a little darker than the original
+CLEAN_BLUE_DARKEN = 0.6  # blue has no ink either: show it darker, so it still stands out
 CLEAN_GAMUT_WL = 3.0  # luma weight when mapping a colour into the ink gamut (keep lightness)
 CLEAN_PICK_WL = 2.5  # luma weight when choosing the ink (prefer inks of similar lightness)
 CLEAN_SMOOTH = 3.0  # weight of the "inks of similar lightness" term (0 = exact gamut colour)
 CLEAN_SMOOTH_CW = 2.0  # chroma weight inside that re-mix: keeps greys grey and hues put
 CLEAN_MIN_INK = 0.05  # yellow/red share below this is dropped from a pixel's target mix
-CLEAN_ERR_STRENGTH = 0.85  # "clean": spread 85% of each error, a bit less grain
-FINE_ERR_STRENGTH = 1.0  # "fine": full error diffusion and no smooth re-mix, truest colour
+CLEAN_ERR_STRENGTH = 0.85  # spread 85% of each error: a bit less grain
 CLEAN_ERR_CLAMP = 255.0
 _CLEAN_FS = ((1, 0, 7.0 / 16.0), (-1, 1, 3.0 / 16.0), (0, 1, 5.0 / 16.0), (1, 1, 1.0 / 16.0))
 _FACES = ((0, 1, 2), (0, 1, 3), (0, 2, 3), (1, 2, 3))
@@ -369,6 +249,26 @@ class _Gamut:
         return best
 
 
+def remap_green_blue(r: float, g: float, b: float) -> tuple[float, float, float]:
+    """The panel has no green or blue ink. Instead of letting those fade to grey, turn green into
+    dark yellow (olive) and blue into a darker tone, so foliage keeps a plant-like colour and blue
+    areas (sky, clothes) keep their outline. Neutral and warm colours pass through unchanged."""
+    cr = r - g  # >0 red, <0 green
+    cb = (r + g) * 0.5 - b  # >0 yellow, <0 blue
+    if cr >= 0.0 and cb >= 0.0:
+        return r, g, b
+    y = 0.299 * r + 0.587 * g + 0.114 * b
+    blue = -cb if cb < 0.0 else 0.0
+    green = -cr - blue  # cyan counts partly as green, sky blue not at all
+    if green < 0.0:
+        green = 0.0
+    cr2 = cr if cr > 0.0 else 0.0
+    cb2 = (cb if cb > 0.0 else 0.0) + green * CLEAN_GREEN_TO_YELLOW
+    y2 = y - green * CLEAN_GREEN_DARKEN - blue * CLEAN_BLUE_DARKEN
+    g2 = y2 - 0.356 * cr2 + 0.114 * cb2
+    return g2 + cr2, g2, g2 + cr2 * 0.5 - cb2
+
+
 def clean_levels(pixels: list[tuple[int, int, int]]) -> tuple[int, int]:
     """Black/white points from the integer luma histogram, clipping CLEAN_LEVELS_* each end."""
     hist = [0] * 256
@@ -390,12 +290,8 @@ def clean_levels(pixels: list[tuple[int, int, int]]) -> tuple[int, int]:
     return min(lo, CLEAN_LEVELS_LO_MAX), max(hi, CLEAN_LEVELS_HI_MIN)
 
 
-def quantize_clean(
-    im: Image.Image,
-    dither: bool = True,
-    strength: float = CLEAN_ERR_STRENGTH,
-    smooth: float = CLEAN_SMOOTH,
-) -> tuple[list[int], Image.Image]:
+def quantize(im: Image.Image) -> tuple[list[int], Image.Image]:
+    """Returns (codes, preview): one ink code per pixel (row-major) and an RGB preview."""
     w, h = im.size
     rgb = im.convert("RGB")
     pixels = list(getattr(rgb, "get_flattened_data", rgb.getdata)())
@@ -418,9 +314,9 @@ def quantize_clean(
             r = y + (r - y) * f
             g = y + (g - y) * f
             b = y + (b - y) * f
+            r, g, b = remap_green_blue(r, g, b)
             wt = gam.weights(_opp(r, g, b, CLEAN_GAMUT_WL))
-            if smooth > 0.0:
-                wt = gam.smooth(wt, smooth)
+            wt = gam.smooth(wt, CLEAN_SMOOTH)
             # Drop a tiny yellow/red share: it would only sprinkle isolated colour dots.
             if wt[2] < CLEAN_MIN_INK:
                 wt[2] = 0.0
@@ -463,12 +359,10 @@ def quantize_clean(
                     best_d = d
                     best = k
             codes[i] = best
-            if not dither:
-                continue
             ink = INK_SRGB[best]
-            er = (r - ink[0]) * strength
-            eg = (g - ink[1]) * strength
-            eb = (b - ink[2]) * strength
+            er = (r - ink[0]) * CLEAN_ERR_STRENGTH
+            eg = (g - ink[1]) * CLEAN_ERR_STRENGTH
+            eb = (b - ink[2]) * CLEAN_ERR_STRENGTH
             for dx, dy, fr in _CLEAN_FS:
                 nx = x - dx if rev else x + dx
                 ny = y + dy
@@ -484,22 +378,6 @@ def quantize_clean(
     out = Image.new("RGB", (w, h))
     out.putdata([INK_SRGB[c] for c in codes])
     return codes, out
-
-
-MODES = ("clean", "fine", "classic")
-
-
-def quantize(
-    im: Image.Image, dither: bool = True, boost: bool = False, mode: str = "clean"
-) -> tuple[list[int], Image.Image]:
-    """mode 'clean' (default), 'fine' or 'classic'; boost only applies to classic."""
-    if mode == "classic":
-        return quantize_classic(im, dither=dither, boost=boost)
-    if mode == "clean":
-        return quantize_clean(im, dither=dither, strength=CLEAN_ERR_STRENGTH)
-    if mode == "fine":
-        return quantize_clean(im, dither=dither, strength=FINE_ERR_STRENGTH, smooth=0.0)
-    raise ValueError(f"unknown mode {mode!r}")
 
 
 def pack_2bpp(codes: list[int], w: int, h: int) -> bytes:
@@ -526,9 +404,6 @@ def main() -> int:
     ap.add_argument("dst", type=Path, help="output .bin (packed 2bpp)")
     ap.add_argument("--width", type=int, default=LOCK_W)
     ap.add_argument("--height", type=int, default=LOCK_H)
-    ap.add_argument("--no-dither", action="store_true")
-    ap.add_argument("--mode", choices=MODES, default="clean", help="clean (default), fine or classic")
-    ap.add_argument("--boost", action="store_true", help="classic mode only: mild contrast/saturation")
     ap.add_argument("--preview", type=Path, default=None, help="write RGB preview PNG")
     args = ap.parse_args()
 
@@ -537,7 +412,7 @@ def main() -> int:
         im = im.resize((args.width, args.height), Image.Resampling.LANCZOS)
         print(f"resized → {args.width}x{args.height}", file=sys.stderr)
 
-    codes, preview = quantize(im, dither=not args.no_dither, boost=args.boost, mode=args.mode)
+    codes, preview = quantize(im)
     blob = pack_2bpp(codes, args.width, args.height)
     args.dst.parent.mkdir(parents=True, exist_ok=True)
     args.dst.write_bytes(blob)

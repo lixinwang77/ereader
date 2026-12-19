@@ -285,15 +285,6 @@
       border-radius: 8px; border: 1px solid var(--line);
       background: #fff; image-rendering: pixelated;
     }
-    .lock-opt {
-      display: flex; align-items: center; gap: 0.45rem; justify-content: center;
-      font-size: 0.84rem; color: var(--muted); margin-bottom: 0.8rem;
-    }
-    .lock-opt input { width: 1.05rem; height: 1.05rem; margin: 0; accent-color: #1a1a1a; }
-    .lock-opt select {
-      font: inherit; color: var(--text, #1a1a1a); background: #fff;
-      border: 1px solid #d6d3cc; border-radius: 0.5rem; padding: 0.3rem 0.5rem;
-    }
     .lock-actions { display: flex; gap: 0.55rem; }
     .lock-actions > * { flex: 1; text-align: center; padding: 0.8rem 0.5rem; font-size: 0.95rem; }
     .lock-actions label.btn-soft { background: #efebe3; color: var(--ink); }
@@ -357,16 +348,8 @@
         <span class="usage" id="lockState">—</span>
       </div>
       <p class="storage-hint">按电源键息屏时显示。选图后先出你照片的四色预览（不是默认海报）。</p>
+      <p class="storage-hint">屏幕只有黑、白、黄、红四色：只用这四种颜色的图（插画、图标、线稿）最清楚、没有颗粒；照片会带细小的点。绿色会显示成暗黄，蓝色会显示成深色。</p>
       <canvas class="lock-preview" id="lockCanvas" hidden></canvas>
-      <label class="lock-opt" id="lockDitherRow" hidden>
-        转换方式
-        <select id="lockMode">
-          <option value="clean" selected>清晰（推荐）</option>
-          <option value="fine">细腻（颜色更准，颗粒较多）</option>
-          <option value="classic">旧版</option>
-          <option value="flat">不抖动（纯色块）</option>
-        </select>
-      </label>
       <div class="lock-actions" id="lockActions">
         <label class="btn-soft" for="lockFile">选择图片</label>
         <button type="button" class="btn-primary" id="lockUpload" disabled>上传</button>
@@ -1517,100 +1500,14 @@
       renderTransfer();
     });
 
-    /* BWRY-BEGIN: port of tools/quantize_bwry.py ("clean" gamut-mapped dither, plus the
-       "classic" classify + 62% FS quantizer). Keep in sync; tools/check_web_quantize.py
-       compares both byte for byte, so keep the float maths in the same order as Python. */
+    /* BWRY-BEGIN: port of tools/quantize_bwry.py (gamut-mapped, lightness-matched BWRY dither).
+       Keep in sync; tools/check_web_quantize.py compares both byte for byte, so keep the float
+       maths in the same order as Python. */
 
     const LOCK_W = 552;
     const LOCK_H = 768;
     const BWRY_INK = [[28, 28, 32], [222, 222, 212], [224, 186, 30], [168, 32, 36]];
     const BWRY_PREVIEW = BWRY_INK;
-    const BWRY_CONTRAST = 1.02;
-    const BWRY_SAT = 1.08;
-    const BWRY_CLASSIFY_ANCHOR = [[8, 9, 14], [240, 236, 226], [222, 182, 96], [176, 40, 36]];
-    const BWRY_KERNEL_DIV = 16;
-    const BWRY_ERROR_STRENGTH = 0.62;
-    const BWRY_BLACK_ANCHOR_MAX = 50;
-    const BWRY_BLACK_SUM_MAX = 72;
-    const BWRY_BLACK_DIFFUSE_MAX = 55;
-
-    function bwryClampByte(v) {
-      return v < 0 ? 0 : v > 255 ? 255 : v;
-    }
-
-    function bwryApplyBoost(r, g, b) {
-      r = (r - 128) * BWRY_CONTRAST + 128;
-      g = (g - 128) * BWRY_CONTRAST + 128;
-      b = (b - 128) * BWRY_CONTRAST + 128;
-      const lum = (r + g + b) / 3;
-      r = lum + (r - lum) * BWRY_SAT;
-      g = lum + (g - lum) * BWRY_SAT;
-      b = lum + (b - lum) * BWRY_SAT;
-      return [bwryClampByte(r), bwryClampByte(g), bwryClampByte(b)];
-    }
-
-    function bwryPickInk(r, g, b) {
-      const m = Math.max(r, g, b);
-      if (m <= BWRY_BLACK_ANCHOR_MAX || r + g + b <= BWRY_BLACK_SUM_MAX) return 0;
-      return bwryClassifyInk(r, g, b);
-    }
-
-    function bwryClassifyInk(r, g, b) {
-      if (r + g + b < 90) return 0;
-      if (r > 120 && r > g + 50 && r > b + 50 && g < 110) return 3;
-      if (r > 90 && g > 70 && (g + 30) > b && r + g > 2.2 * b) return 2;
-      if (r > 160 && g > 160) return 1;
-      if (Math.max(r, g, b) < 140) return 0;
-      let best = 0;
-      let bestD = 1e18;
-      for (let i = 0; i < 4; i++) {
-        const p = BWRY_CLASSIFY_ANCHOR[i];
-        const dr = r - p[0], dg = g - p[1], db = b - p[2];
-        const d = dr * dr + dg * dg + db * db;
-        if (d < bestD) { bestD = d; best = i; }
-      }
-      return best;
-    }
-
-    function bwryQuantizeClassic(rgba, w, h, dither, boost) {
-      const codes = new Uint8Array(w * h);
-      const err = new Float64Array(w * h * 3);
-      const spread = (nx, ny, er, eg, eb, fr) => {
-        if (nx >= 0 && nx < w && ny >= 0 && ny < h) {
-          const j = (ny * w + nx) * 3;
-          err[j] += er * fr;
-          err[j + 1] += eg * fr;
-          err[j + 2] += eb * fr;
-        }
-      };
-      for (let y = 0; y < h; y++) {
-        for (let x = 0; x < w; x++) {
-          const i = y * w + x;
-          let r0 = rgba[i * 4], g0 = rgba[i * 4 + 1], b0 = rgba[i * 4 + 2];
-          if (boost) {
-            const bst = bwryApplyBoost(r0, g0, b0);
-            r0 = bst[0]; g0 = bst[1]; b0 = bst[2];
-          }
-          const r = r0 + err[i * 3];
-          const g = g0 + err[i * 3 + 1];
-          const b = b0 + err[i * 3 + 2];
-          const code = bwryPickInk(r, g, b);
-          codes[i] = code;
-          if (!dither) continue;
-          if (code === 0 && Math.max(r, g, b) <= BWRY_BLACK_DIFFUSE_MAX) continue;
-          const ink = BWRY_INK[code];
-          const er = (r - ink[0]) * BWRY_ERROR_STRENGTH;
-          const eg = (g - ink[1]) * BWRY_ERROR_STRENGTH;
-          const eb = (b - ink[2]) * BWRY_ERROR_STRENGTH;
-          const div = BWRY_KERNEL_DIV;
-          spread(x + 1, y, er, eg, eb, 7 / div);
-          spread(x - 1, y + 1, er, eg, eb, 3 / div);
-          spread(x, y + 1, er, eg, eb, 5 / div);
-          spread(x + 1, y + 1, er, eg, eb, 1 / div);
-        }
-      }
-      return codes;
-    }
 
     const CLEAN_LEVELS_LO = 0.005;
     const CLEAN_LEVELS_HI = 0.005;
@@ -1620,13 +1517,15 @@
     const CLEAN_OUT_HI = 270;
     const CLEAN_SAT = 1.1;
     const CLEAN_CHROMA_KNEE = 16;
+    const CLEAN_GREEN_TO_YELLOW = 0.4;
+    const CLEAN_GREEN_DARKEN = 0.3;
+    const CLEAN_BLUE_DARKEN = 0.6;
     const CLEAN_GAMUT_WL = 3;
     const CLEAN_PICK_WL = 2.5;
     const CLEAN_SMOOTH = 3;
     const CLEAN_SMOOTH_CW = 2;
     const CLEAN_MIN_INK = 0.05;
     const CLEAN_ERR_STRENGTH = 0.85;
-    const FINE_ERR_STRENGTH = 1;
     const CLEAN_ERR_CLAMP = 255;
     const CLEAN_FS = [[1, 0, 7 / 16], [-1, 1, 3 / 16], [0, 1, 5 / 16], [1, 1, 1 / 16]];
     const CLEAN_FACES = [[0, 1, 2], [0, 1, 3], [0, 2, 3], [1, 2, 3]];
@@ -1784,6 +1683,22 @@
       return best;
     }
 
+    /* No green or blue ink: green becomes dark yellow (olive), blue a darker tone. */
+    function bwryRemapGreenBlue(r, g, b) {
+      const cr = r - g;
+      const cb = (r + g) * 0.5 - b;
+      if (cr >= 0 && cb >= 0) return [r, g, b];
+      const y = 0.299 * r + 0.587 * g + 0.114 * b;
+      const blue = cb < 0 ? -cb : 0;
+      let green = -cr - blue;
+      if (green < 0) green = 0;
+      const cr2 = cr > 0 ? cr : 0;
+      const cb2 = (cb > 0 ? cb : 0) + green * CLEAN_GREEN_TO_YELLOW;
+      const y2 = y - green * CLEAN_GREEN_DARKEN - blue * CLEAN_BLUE_DARKEN;
+      const g2 = y2 - 0.356 * cr2 + 0.114 * cb2;
+      return [g2 + cr2, g2, g2 + cr2 * 0.5 - cb2];
+    }
+
     function bwryCleanLevels(rgba, n) {
       const hist = new Uint32Array(256);
       for (let i = 0; i < n; i++) {
@@ -1804,7 +1719,7 @@
       return [Math.min(lo, CLEAN_LEVELS_LO_MAX), Math.max(hi, CLEAN_LEVELS_HI_MIN)];
     }
 
-    function bwryQuantizeClean(rgba, w, h, dither, strength, smooth) {
+    function bwryQuantize(rgba, w, h) {
       const n = w * h;
       const gam = bwryGamut();
       const [lo, hi] = bwryCleanLevels(rgba, n);
@@ -1829,8 +1744,9 @@
           r = y + (r - y) * f;
           g = y + (g - y) * f;
           b = y + (b - y) * f;
+          [r, g, b] = bwryRemapGreenBlue(r, g, b);
           let wt = bwryGamutWeights(gam, bwryOpp(r, g, b, CLEAN_GAMUT_WL));
-          if (smooth > 0) wt = bwrySmooth(gam, wt, smooth);
+          wt = bwrySmooth(gam, wt, CLEAN_SMOOTH);
           if (wt[2] < CLEAN_MIN_INK) wt[2] = 0;
           if (wt[3] < CLEAN_MIN_INK) wt[3] = 0;
           const sw = wt[0] + wt[1] + wt[2] + wt[3];
@@ -1869,9 +1785,10 @@
             if (d < bestD) { bestD = d; best = k; }
           }
           codes[i] = best;
-          if (!dither) continue;
           const ink = BWRY_INK[best];
-          const er = (r - ink[0]) * strength, eg = (g - ink[1]) * strength, eb = (b - ink[2]) * strength;
+          const er = (r - ink[0]) * CLEAN_ERR_STRENGTH;
+          const eg = (g - ink[1]) * CLEAN_ERR_STRENGTH;
+          const eb = (b - ink[2]) * CLEAN_ERR_STRENGTH;
           for (const [dx, dy, fr] of CLEAN_FS) {
             const nx = rev ? x - dx : x + dx;
             const ny = y + dy;
@@ -1890,13 +1807,6 @@
       return codes;
     }
 
-    /* mode: "clean" (default), "fine" or "classic"; boost only applies to classic. */
-    function bwryQuantize(rgba, w, h, dither, boost, mode) {
-      if (mode === "classic") return bwryQuantizeClassic(rgba, w, h, dither, boost);
-      if (mode === "fine") return bwryQuantizeClean(rgba, w, h, dither, FINE_ERR_STRENGTH, 0);
-      return bwryQuantizeClean(rgba, w, h, dither, CLEAN_ERR_STRENGTH, CLEAN_SMOOTH);
-    }
-
     function bwryPack(codes, w, h) {
       const rowBytes = w / 4;
       const out = new Uint8Array(rowBytes * h);
@@ -1911,7 +1821,6 @@
 
     const lockCanvas = document.getElementById("lockCanvas");
     const lockFile = document.getElementById("lockFile");
-    const lockMode = document.getElementById("lockMode");
     const lockUpload = document.getElementById("lockUpload");
     const lockReset = document.getElementById("lockReset");
     const lockActions = document.getElementById("lockActions");
@@ -2036,13 +1945,9 @@
     }
 
     function renderLockPreview() {
-      const mode = lockMode.value;
-      lockPreviewCodes = mode === "flat"
-        ? bwryQuantize(lockRgba, LOCK_W, LOCK_H, false, false, "clean")
-        : bwryQuantize(lockRgba, LOCK_W, LOCK_H, true, false, mode);
+      lockPreviewCodes = bwryQuantize(lockRgba, LOCK_W, LOCK_H);
       lockPacked = bwryPack(lockPreviewCodes, LOCK_W, LOCK_H);
       lockCanvas.hidden = false;
-      document.getElementById("lockDitherRow").hidden = false;
       requestAnimationFrame(() => paintLockPreviewCanvas());
     }
 
@@ -2069,13 +1974,6 @@
       } finally {
         setLockBusy(false);
       }
-    });
-
-    lockMode.addEventListener("change", async () => {
-      if (!lockRgba || lockBusy) return;
-      setLockBusy(true);
-      await yieldUI();
-      try { renderLockPreview(); } finally { setLockBusy(false); }
     });
 
     lockUpload.addEventListener("click", async () => {
