@@ -45,10 +45,42 @@ const char *storage_books_dir(void);
 const char *storage_web_dir(void);
 const char *storage_tmp_dir(void);
 
+/** Fill up to `max` books in directory order (title read from every .ebk). */
 esp_err_t storage_list_books(storage_book_info_t *out, size_t max, size_t *count);
+
+/** Title, size and progress of one book. ESP_ERR_NOT_FOUND if `{id}.ebk` is gone. */
+esp_err_t storage_book_info(const char *id, storage_book_info_t *out);
+
+/** One shelf row before its details are loaded (see storage_scan_shelf). */
+typedef struct {
+    char id[STORAGE_BOOK_ID_MAX];
+    uint32_t seq;      /* read sequence: higher = opened more recently, 0 = not recorded */
+    bool has_progress; /* a saved offset > 0 exists */
+} storage_shelf_entry_t;
+
+/**
+ * Every book in the books dir, most recently opened first; books read on older
+ * firmware (progress but no read sequence) next, never-read books last, each group
+ * by id. No book count limit: `*out` is heap memory (PSRAM preferred, ~70 bytes per
+ * book) that the caller frees with free(). Only `.progress` files are read, not the
+ * .ebk headers, so this stays quick with many books; load the rows actually shown
+ * with storage_book_info(). ESP_ERR_NO_MEM leaves the books listed so far in `*out`.
+ */
+esp_err_t storage_scan_shelf(storage_shelf_entry_t **out, size_t *count);
+
+/**
+ * Mark a book as the most recently read one (call when it is opened). Writes the
+ * book's `.progress` file only when another book was opened since; keeps its offset.
+ * Call it before storage_save_last_book(): on the first open after an upgrade it
+ * also gives the previous last book a sequence, so that book stays second.
+ */
+esp_err_t storage_touch_book(const char *id);
 esp_err_t storage_delete_book(const char *id);
 
-/** Byte offset progress (docs: save offset, not page). Missing file → 0. */
+/**
+ * Byte offset progress (docs: save offset, not page). Missing file → 0.
+ * Saving keeps the book's read sequence (its place on the shelf).
+ */
 esp_err_t storage_load_progress(const char *id, uint32_t *offset_out);
 esp_err_t storage_save_progress(const char *id, uint32_t offset);
 
