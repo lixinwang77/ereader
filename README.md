@@ -25,4 +25,4 @@ docs/       项目文档与实测记录
 
 固件目标环境为 **Ubuntu + ESP-IDF**。详见 [`firmware/README.md`](firmware/README.md)。
 
-当前软件主线：**M6 SoftAP 传书**（`EReader-DBG` → `http://192.168.7.1/`，LittleFS 静态页 + `/api/*`）；传书页还能换**锁屏图片**（手机选图 → 浏览器裁成 552×768 并转四色（默认「清晰」：先把颜色映射到四色墨水混得出的范围再抖动，灰白处不出红黄杂点；可切「细腻」「旧版」）→ 存到 `/storage/lockscreen.bin`，「恢复默认海报」删掉它）；面板驱动（CS-per-byte init）已在 `main`。
+当前软件主线：**M6 SoftAP 传书**（`EReader-DBG` → `http://192.168.7.1/`，LittleFS 静态页 + `/api/*`）；传书页还能换**锁屏图片**（手机选图 → 浏览器裁成 552×768 并转四色（默认「清晰」：先把颜色映射到四色墨水混得出的范围，再优先用亮度相近的墨水混色后抖动，颗粒少、灰白处不出红黄杂点；可切「细腻」「旧版」）→ 存到 `/storage/lockscreen.bin`，「恢复默认海报」删掉它）；面板驱动（CS-per-byte init）已在 `main`。

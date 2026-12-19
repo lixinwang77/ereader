@@ -362,7 +362,7 @@
         转换方式
         <select id="lockMode">
           <option value="clean" selected>清晰（推荐）</option>
-          <option value="fine">细腻（颜色更准，颗粒稍多）</option>
+          <option value="fine">细腻（颜色更准，颗粒较多）</option>
           <option value="classic">旧版</option>
           <option value="flat">不抖动（纯色块）</option>
         </select>
@@ -1618,16 +1618,47 @@
     const CLEAN_LEVELS_HI_MIN = 200;
     const CLEAN_OUT_LO = 0;
     const CLEAN_OUT_HI = 270;
-    const CLEAN_SAT = 1.3;
+    const CLEAN_SAT = 1.1;
     const CLEAN_CHROMA_KNEE = 16;
     const CLEAN_GAMUT_WL = 3;
     const CLEAN_PICK_WL = 2.5;
+    const CLEAN_SMOOTH = 3;
+    const CLEAN_SMOOTH_CW = 2;
     const CLEAN_MIN_INK = 0.05;
     const CLEAN_ERR_STRENGTH = 0.85;
     const FINE_ERR_STRENGTH = 1;
     const CLEAN_ERR_CLAMP = 255;
     const CLEAN_FS = [[1, 0, 7 / 16], [-1, 1, 3 / 16], [0, 1, 5 / 16], [1, 1, 1 / 16]];
     const CLEAN_FACES = [[0, 1, 2], [0, 1, 3], [0, 2, 3], [1, 2, 3]];
+    const CLEAN_SUBSETS = [
+      [0, 1, 2, 3],
+      [0, 1, 2], [0, 1, 3], [0, 2, 3], [1, 2, 3],
+      [0, 1], [0, 2], [0, 3], [1, 2], [1, 3], [2, 3],
+      [0], [1], [2], [3],
+    ];
+
+    /* Gauss–Jordan with partial pivoting on an n×(n+1) augmented matrix (in place). */
+    function bwrySolve(a, n) {
+      for (let col = 0; col < n; col++) {
+        let piv = col;
+        let best = Math.abs(a[col][col]);
+        for (let r = col + 1; r < n; r++) {
+          const v = Math.abs(a[r][col]);
+          if (v > best) { best = v; piv = r; }
+        }
+        if (best < 1e-9) return null;
+        if (piv !== col) { const tmp = a[col]; a[col] = a[piv]; a[piv] = tmp; }
+        for (let r = 0; r < n; r++) {
+          if (r === col) continue;
+          const f = a[r][col] / a[col][col];
+          if (f === 0) continue;
+          for (let k = col; k <= n; k++) a[r][k] = a[r][k] - f * a[col][k];
+        }
+      }
+      const x = new Array(n);
+      for (let i = 0; i < n; i++) x[i] = a[i][n] / a[i][i];
+      return x;
+    }
 
     function bwryOpp(r, g, b, wl) {
       return [(0.299 * r + 0.587 * g + 0.114 * b) * wl, r - g, (r + g) * 0.5 - b];
@@ -1672,7 +1703,60 @@
         [(f * g - d * i) / det, (a * i - c * g) / det, (c * d - a * f) / det],
         [(d * h - e * g) / det, (b * g - a * h) / det, (a * e - b * d) / det],
       ];
-      return { p, s, inv };
+      const lum = BWRY_INK.map((c) => 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2]);
+      const pq = p.map((v) => [v[0], v[1] * CLEAN_SMOOTH_CW, v[2] * CLEAN_SMOOTH_CW]);
+      const gram = pq.map((vi) => pq.map((vj) => bwryDot(vi, vj)));
+      return { p, s, inv, lum, pq, gram };
+    }
+
+    /* Re-mix an in-gamut colour toward inks of similar lightness: minimise
+       |mix(w) - target|^2 + lam * sum w_k (luma_k - luma_target)^2 on the ink simplex. */
+    const BWRY_KKT = [2, 3, 4, 5].map((m) => {
+      const rows = [];
+      for (let i = 0; i < m; i++) rows.push(new Float64Array(m + 1));
+      return rows;
+    });
+
+    function bwrySmooth(gam, w0, lam) {
+      const p = gam.pq, lum = gam.lum, g = gam.gram;
+      const lt = w0[0] * lum[0] + w0[1] * lum[1] + w0[2] * lum[2] + w0[3] * lum[3];
+      const t0 = w0[0] * p[0][0] + w0[1] * p[1][0] + w0[2] * p[2][0] + w0[3] * p[3][0];
+      const t1 = w0[0] * p[0][1] + w0[1] * p[1][1] + w0[2] * p[2][1] + w0[3] * p[3][1];
+      const t2 = w0[0] * p[0][2] + w0[1] * p[1][2] + w0[2] * p[2][2] + w0[3] * p[3][2];
+      const c = [0, 0, 0, 0], lin = [0, 0, 0, 0];
+      for (let k = 0; k < 4; k++) {
+        c[k] = (lum[k] - lt) * (lum[k] - lt);
+        lin[k] = 2 * (p[k][0] * t0 + p[k][1] * t1 + p[k][2] * t2) - lam * c[k];
+      }
+      let best = w0;
+      let bestF = 1e300;
+      for (let si = 0; si < CLEAN_SUBSETS.length; si++) {
+        const sub = CLEAN_SUBSETS[si];
+        const n = sub.length;
+        const a = BWRY_KKT[n - 1];
+        for (let i = 0; i <= n; i++) a[i].fill(0);
+        for (let i = 0; i < n; i++) {
+          for (let j = 0; j < n; j++) a[i][j] = 2 * g[sub[i]][sub[j]];
+          a[i][n] = 1;
+          a[i][n + 1] = lin[sub[i]];
+          a[n][i] = 1;
+        }
+        a[n][n + 1] = 1;
+        const x = bwrySolve(a, n + 1);
+        if (x === null) continue;
+        let ok = true;
+        for (let i = 0; i < n; i++) if (x[i] < 0) { ok = false; break; }
+        if (!ok) continue;
+        const w = [0, 0, 0, 0];
+        for (let i = 0; i < n; i++) w[sub[i]] = x[i];
+        if (si === 0) return w;
+        const m0 = w[0] * p[0][0] + w[1] * p[1][0] + w[2] * p[2][0] + w[3] * p[3][0] - t0;
+        const m1 = w[0] * p[0][1] + w[1] * p[1][1] + w[2] * p[2][1] + w[3] * p[3][1] - t1;
+        const m2 = w[0] * p[0][2] + w[1] * p[1][2] + w[2] * p[2][2] + w[3] * p[3][2] - t2;
+        const f = m0 * m0 + m1 * m1 + m2 * m2 + lam * (w[0] * c[0] + w[1] * c[1] + w[2] * c[2] + w[3] * c[3]);
+        if (f < bestF) { bestF = f; best = w; }
+      }
+      return best;
     }
 
     function bwryGamutWeights(gam, q) {
@@ -1720,7 +1804,7 @@
       return [Math.min(lo, CLEAN_LEVELS_LO_MAX), Math.max(hi, CLEAN_LEVELS_HI_MIN)];
     }
 
-    function bwryQuantizeClean(rgba, w, h, dither, strength) {
+    function bwryQuantizeClean(rgba, w, h, dither, strength, smooth) {
       const n = w * h;
       const gam = bwryGamut();
       const [lo, hi] = bwryCleanLevels(rgba, n);
@@ -1745,7 +1829,8 @@
           r = y + (r - y) * f;
           g = y + (g - y) * f;
           b = y + (b - y) * f;
-          const wt = bwryGamutWeights(gam, bwryOpp(r, g, b, CLEAN_GAMUT_WL));
+          let wt = bwryGamutWeights(gam, bwryOpp(r, g, b, CLEAN_GAMUT_WL));
+          if (smooth > 0) wt = bwrySmooth(gam, wt, smooth);
           if (wt[2] < CLEAN_MIN_INK) wt[2] = 0;
           if (wt[3] < CLEAN_MIN_INK) wt[3] = 0;
           const sw = wt[0] + wt[1] + wt[2] + wt[3];
@@ -1808,8 +1893,8 @@
     /* mode: "clean" (default), "fine" or "classic"; boost only applies to classic. */
     function bwryQuantize(rgba, w, h, dither, boost, mode) {
       if (mode === "classic") return bwryQuantizeClassic(rgba, w, h, dither, boost);
-      if (mode === "fine") return bwryQuantizeClean(rgba, w, h, dither, FINE_ERR_STRENGTH);
-      return bwryQuantizeClean(rgba, w, h, dither, CLEAN_ERR_STRENGTH);
+      if (mode === "fine") return bwryQuantizeClean(rgba, w, h, dither, FINE_ERR_STRENGTH, 0);
+      return bwryQuantizeClean(rgba, w, h, dither, CLEAN_ERR_STRENGTH, CLEAN_SMOOTH);
     }
 
     function bwryPack(codes, w, h) {

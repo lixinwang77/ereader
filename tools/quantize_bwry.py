@@ -8,11 +8,14 @@ Default size: 552×768 (GFX_W × GFX_H).
 Two modes (the 传书 page has a JS port of both; tools/check_web_quantize.py checks they match):
 
   clean (default)  auto levels + chroma-aware saturation, then every colour is mapped into the
-                   gamut the four inks can actually mix (the BWRY tetrahedron), then serpentine
-                   Floyd–Steinberg that only uses the inks that colour needs. Errors stay bounded,
-                   so out-of-gamut blues/greens no longer turn into yellow/red speckle, near-white
-                   and grey areas stay free of colour dots, and photos lose the yellow cast.
-  fine             same as clean with full error diffusion: truest colour, slightly more grain.
+                   gamut the four inks can actually mix (the BWRY tetrahedron) and re-mixed to
+                   prefer inks close to its own lightness (fewer black dots in light areas, fewer
+                   white dots in dark ones), then serpentine Floyd–Steinberg (85% error) that only
+                   uses the inks that colour needs. Errors stay bounded, so out-of-gamut
+                   blues/greens no longer turn into yellow/red speckle and photos lose the yellow
+                   cast.
+  fine             exact gamut colour (no lightness re-mix) and full error diffusion: truest
+                   colour, more grain.
   classic          the previous quantizer: rule classify + 62% Floyd–Steinberg toward INK_SRGB.
 """
 
@@ -164,17 +167,26 @@ CLEAN_LEVELS_HI_MIN = 200  # never treat a luma below this as the white point
 CLEAN_OUT_LO = 0.0
 CLEAN_OUT_HI = 270.0  # >255: the lightest ~6% of the range lands on paper white, so pale
 #                       backgrounds come out clean instead of sprinkled with black dots
-CLEAN_SAT = 1.3  # saturation gain for clearly coloured pixels
+CLEAN_SAT = 1.1  # saturation gain for clearly coloured pixels
 CLEAN_CHROMA_KNEE = 16.0  # chroma below ~this is damped, so faint tints (greyish walls,
 #                           paper, skin highlights) do not get stray red/yellow dots
 CLEAN_GAMUT_WL = 3.0  # luma weight when mapping a colour into the ink gamut (keep lightness)
 CLEAN_PICK_WL = 2.5  # luma weight when choosing the ink (prefer inks of similar lightness)
+CLEAN_SMOOTH = 3.0  # weight of the "inks of similar lightness" term (0 = exact gamut colour)
+CLEAN_SMOOTH_CW = 2.0  # chroma weight inside that re-mix: keeps greys grey and hues put
 CLEAN_MIN_INK = 0.05  # yellow/red share below this is dropped from a pixel's target mix
 CLEAN_ERR_STRENGTH = 0.85  # "clean": spread 85% of each error, a bit less grain
-FINE_ERR_STRENGTH = 1.0  # "fine": full error diffusion, truest colour, a little more grain
+FINE_ERR_STRENGTH = 1.0  # "fine": full error diffusion and no smooth re-mix, truest colour
 CLEAN_ERR_CLAMP = 255.0
 _CLEAN_FS = ((1, 0, 7.0 / 16.0), (-1, 1, 3.0 / 16.0), (0, 1, 5.0 / 16.0), (1, 1, 1.0 / 16.0))
 _FACES = ((0, 1, 2), (0, 1, 3), (0, 2, 3), (1, 2, 3))
+# Ink subsets for the smooth re-mix: the full set first, then faces, edges and single inks.
+_SUBSETS = (
+    (0, 1, 2, 3),
+    (0, 1, 2), (0, 1, 3), (0, 2, 3), (1, 2, 3),
+    (0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3),
+    (0,), (1,), (2,), (3,),
+)
 
 
 def _opp(r: float, g: float, b: float, wl: float) -> tuple[float, float, float]:
@@ -228,10 +240,38 @@ def _closest_on_triangle(p, a, b, c) -> tuple[float, float, float]:
     return (1.0 - v - w, v, w)
 
 
+def _solve(a: list[list[float]], n: int) -> list[float] | None:
+    """Gauss–Jordan with partial pivoting on an n×(n+1) augmented matrix (modified in place)."""
+    for col in range(n):
+        piv = col
+        best = abs(a[col][col])
+        for r in range(col + 1, n):
+            v = abs(a[r][col])
+            if v > best:
+                best = v
+                piv = r
+        if best < 1e-9:
+            return None
+        if piv != col:
+            a[col], a[piv] = a[piv], a[col]
+        for r in range(n):
+            if r == col:
+                continue
+            f = a[r][col] / a[col][col]
+            if f == 0.0:
+                continue
+            for k in range(col, n + 1):
+                a[r][k] = a[r][k] - f * a[col][k]
+    return [a[i][n] / a[i][i] for i in range(n)]
+
+
 class _Gamut:
     def __init__(self) -> None:
         self.p = [_opp(r, g, b, CLEAN_GAMUT_WL) for (r, g, b) in INK_SRGB]
         self.s = [_opp(r, g, b, CLEAN_PICK_WL) for (r, g, b) in INK_SRGB]
+        self.lum = [0.299 * r + 0.587 * g + 0.114 * b for (r, g, b) in INK_SRGB]
+        self.pq = [(v[0], v[1] * CLEAN_SMOOTH_CW, v[2] * CLEAN_SMOOTH_CW) for v in self.p]
+        self.gram = [[_dot(self.pq[i], self.pq[j]) for j in range(4)] for i in range(4)]
         p0, p1, p2, p3 = self.p
         e1, e2, e3 = _sub(p1, p0), _sub(p2, p0), _sub(p3, p0)
         # Inverse of the 3×3 matrix whose columns are e1, e2, e3.
@@ -244,6 +284,62 @@ class _Gamut:
             ((f * g - d * i) / det, (a * i - c * g) / det, (c * d - a * f) / det),
             ((d * h - e * g) / det, (b * g - a * h) / det, (a * e - b * d) / det),
         )
+
+    def smooth(self, w0: list[float], lam: float) -> list[float]:
+        """Re-mix an in-gamut colour so it prefers inks close to its own lightness.
+
+        Minimises |mix(w) - target|^2 + lam * sum_k w_k * (luma_k - luma_target)^2 over ink
+        weights w >= 0, sum w = 1 (a small convex QP, solved exactly by trying each ink subset).
+        A light skin tone then leans on white/yellow/red instead of white plus scattered black
+        dots, and pale backgrounds lose their dark speckle: fewer high-contrast dots, i.e. less
+        visible grain, for a small colour shift."""
+        p = self.pq
+        lum = self.lum
+        lt = w0[0] * lum[0] + w0[1] * lum[1] + w0[2] * lum[2] + w0[3] * lum[3]
+        t = (
+            w0[0] * p[0][0] + w0[1] * p[1][0] + w0[2] * p[2][0] + w0[3] * p[3][0],
+            w0[0] * p[0][1] + w0[1] * p[1][1] + w0[2] * p[2][1] + w0[3] * p[3][1],
+            w0[0] * p[0][2] + w0[1] * p[1][2] + w0[2] * p[2][2] + w0[3] * p[3][2],
+        )
+        c = [(lum[k] - lt) * (lum[k] - lt) for k in range(4)]
+        g = self.gram
+        lin = [2.0 * _dot(p[k], t) - lam * c[k] for k in range(4)]
+        best = w0
+        best_f = 1e300
+        for si, sub in enumerate(_SUBSETS):
+            n = len(sub)
+            # KKT system: [2G_S 1; 1^T 0] [w; mu] = [lin_S; 1]
+            a = [[0.0] * (n + 2) for _ in range(n + 1)]
+            for i in range(n):
+                for j in range(n):
+                    a[i][j] = 2.0 * g[sub[i]][sub[j]]
+                a[i][n] = 1.0
+                a[i][n + 1] = lin[sub[i]]
+                a[n][i] = 1.0
+            a[n][n + 1] = 1.0
+            x = _solve(a, n + 1)
+            if x is None:
+                continue
+            ok = True
+            for i in range(n):
+                if x[i] < 0.0:
+                    ok = False
+                    break
+            if not ok:
+                continue
+            w = [0.0, 0.0, 0.0, 0.0]
+            for i in range(n):
+                w[sub[i]] = x[i]
+            m0 = w[0] * p[0][0] + w[1] * p[1][0] + w[2] * p[2][0] + w[3] * p[3][0] - t[0]
+            m1 = w[0] * p[0][1] + w[1] * p[1][1] + w[2] * p[2][1] + w[3] * p[3][1] - t[1]
+            m2 = w[0] * p[0][2] + w[1] * p[1][2] + w[2] * p[2][2] + w[3] * p[3][2] - t[2]
+            f = m0 * m0 + m1 * m1 + m2 * m2 + lam * (w[0] * c[0] + w[1] * c[1] + w[2] * c[2] + w[3] * c[3])
+            if si == 0:
+                return w  # interior optimum of a convex problem: nothing on a face can beat it
+            if f < best_f:
+                best_f = f
+                best = w
+        return best
 
     def weights(self, q: tuple[float, float, float]) -> list[float]:
         """Ink weights of the in-gamut colour nearest to q (q itself when it is inside)."""
@@ -295,7 +391,10 @@ def clean_levels(pixels: list[tuple[int, int, int]]) -> tuple[int, int]:
 
 
 def quantize_clean(
-    im: Image.Image, dither: bool = True, strength: float = CLEAN_ERR_STRENGTH
+    im: Image.Image,
+    dither: bool = True,
+    strength: float = CLEAN_ERR_STRENGTH,
+    smooth: float = CLEAN_SMOOTH,
 ) -> tuple[list[int], Image.Image]:
     w, h = im.size
     rgb = im.convert("RGB")
@@ -320,6 +419,8 @@ def quantize_clean(
             g = y + (g - y) * f
             b = y + (b - y) * f
             wt = gam.weights(_opp(r, g, b, CLEAN_GAMUT_WL))
+            if smooth > 0.0:
+                wt = gam.smooth(wt, smooth)
             # Drop a tiny yellow/red share: it would only sprinkle isolated colour dots.
             if wt[2] < CLEAN_MIN_INK:
                 wt[2] = 0.0
@@ -397,7 +498,7 @@ def quantize(
     if mode == "clean":
         return quantize_clean(im, dither=dither, strength=CLEAN_ERR_STRENGTH)
     if mode == "fine":
-        return quantize_clean(im, dither=dither, strength=FINE_ERR_STRENGTH)
+        return quantize_clean(im, dither=dither, strength=FINE_ERR_STRENGTH, smooth=0.0)
     raise ValueError(f"unknown mode {mode!r}")
 
 
