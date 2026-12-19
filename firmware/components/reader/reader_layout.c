@@ -1,0 +1,499 @@
+/*
+ * Text access and line breaking: the body window of streaming books, UTF-8
+ * decoding, the reflow of hard-wrapped lines and the wrapping of one page.
+ * Shared by pagination (reader.c) and the page drawing in the UI, so both
+ * break lines the same way. Builds on the host for the unit tests.
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "esp_log.h"
+#include "font.h"
+#include "reader.h"
+#include "reader_priv.h"
+
+static const char *TAG = "reader";
+
+static FILE *s_pin_file; /* pinned during streaming full-book scans */
+
+void rd_pin_end(void)
+{
+    if (s_pin_file) {
+        fclose(s_pin_file);
+        s_pin_file = NULL;
+    }
+}
+
+void rd_pin_begin(reader_t *rd)
+{
+    rd_pin_end();
+    if (rd && rd->text_streaming && rd->text_path[0]) {
+        s_pin_file = fopen(rd->text_path, "rb");
+        if (!s_pin_file) {
+            ESP_LOGE(TAG, "stream pin fopen failed: %s", rd->text_path);
+        }
+    }
+}
+
+/* Closing punctuation may hang past the right margin instead of starting a
+ * line (its ink sits in the left half of the cell). */
+bool reader_is_hanging_punct(uint32_t cp)
+{
+    switch (cp) {
+    case 0x3001: /* 、 */
+    case 0x3002: /* 。 */
+    case 0xFF0C: /* ， */
+    case 0xFF0E: /* ． */
+    case 0xFF1A: /* ： */
+    case 0xFF1B: /* ； */
+    case 0xFF01: /* ！ */
+    case 0xFF1F: /* ？ */
+    case 0x300D: /* 」 */
+    case 0x300F: /* 』 */
+    case 0x300B: /* 》 */
+    case 0x3009: /* 〉 */
+    case 0xFF09: /* ） */
+    case 0x201D: /* ” */
+    case 0x2019: /* ’ */
+        return true;
+    default:
+        return false;
+    }
+}
+
+static const char *utf8_next_cp(const char *s, const char *end, uint32_t *cp)
+{
+    const uint8_t *p = (const uint8_t *)s;
+    if (s >= end) {
+        *cp = 0;
+        return s;
+    }
+    if (p[0] < 0x80) {
+        *cp = p[0];
+        return s + 1;
+    }
+    if ((p[0] & 0xE0) == 0xC0 && s + 1 < end) {
+        *cp = ((uint32_t)(p[0] & 0x1F) << 6) | (p[1] & 0x3F);
+        return s + 2;
+    }
+    if ((p[0] & 0xF0) == 0xE0 && s + 2 < end) {
+        *cp = ((uint32_t)(p[0] & 0x0F) << 12) | ((uint32_t)(p[1] & 0x3F) << 6) | (p[2] & 0x3F);
+        return s + 3;
+    }
+    *cp = 0xFFFD;
+    return s + 1;
+}
+
+bool rd_is_cjk_digit(uint32_t cp)
+{
+    switch (cp) {
+    case 0x4E00: /* 一 */
+    case 0x4E8C: /* 二 */
+    case 0x4E09: /* 三 */
+    case 0x56DB: /* 四 */
+    case 0x4E94: /* 五 */
+    case 0x516D: /* 六 */
+    case 0x4E03: /* 七 */
+    case 0x516B: /* 八 */
+    case 0x4E5D: /* 九 */
+    case 0x96F6: /* 零 */
+    case 0x3007: /* 〇 */
+    case 0x5341: /* 十 */
+    case 0x767E: /* 百 */
+    case 0x5343: /* 千 */
+    case 0x4E24: /* 两 */
+        return true;
+    default:
+        return (cp >= '0' && cp <= '9');
+    }
+}
+
+bool rd_is_chapter_unit(uint32_t cp)
+{
+    return cp == 0x56DE /* 回 */ || cp == 0x7AE0 /* 章 */ || cp == 0x8282 /* 节 */ ||
+           cp == 0x5377 /* 卷 */;
+}
+
+/* ---- Reflow of hard-wrapped plain text ----
+ *
+ * Many .txt books (Project Gutenberg in particular) break every line at a
+ * fixed column, so a page showed lines ending half-way across the screen.
+ * A newline is treated as a soft wrap, and the text continues on the same
+ * displayed line, when:
+ *   - the next line is not empty and is not a chapter heading (第…回/章);
+ *   - the previous line holds CJK text (a "-----" rule never joins);
+ *   - the previous line is about as wide as the widest of the 6 lines up to
+ *     it (stopping at a blank line, skipping lines without CJK) and the next
+ *     one: within 2 CJK characters, and at least 20 of them. Wrap width
+ *     varies inside one book, hence the local window;
+ *   - an indented next line (new paragraph) only joins inside an indented
+ *     block, where every line is indented; then only indented lines count
+ *     for the width and the repeated indent is skipped.
+ * Widths are in columns: CJK 2, ASCII 1. The text and its byte offsets are
+ * untouched, so saved progress and bookmarks stay valid.
+ */
+
+#define REFLOW_MIN_COLS 40
+#define REFLOW_SLACK_COLS 4
+#define REFLOW_WINDOW 6
+#define READER_TEXT_WIN_LOOKBACK (REFLOW_WINDOW * REFLOW_LINE_MAX + 1024u)
+
+typedef struct {
+    uint32_t start_off;
+    uint32_t before_off; /* start of line above; 0 until looked up */
+    uint32_t stop_off;   /* offset of line end ('\n' or scan cap) */
+    int16_t width;
+    bool indent;
+    bool cjk;
+} line_info_t;
+
+static line_info_t s_line_cache[16];
+static unsigned s_line_next;
+
+bool reader_text_ensure(reader_t *rd, uint32_t need_lo, uint32_t need_hi)
+{
+    if (!rd->text_streaming) {
+        return need_lo <= rd->text_len;
+    }
+    if (need_hi > rd->text_len) {
+        need_hi = (uint32_t)rd->text_len;
+    }
+    if (need_lo >= need_hi) {
+        return need_lo <= rd->text_len;
+    }
+    if (rd->text_win && need_lo >= rd->text_win_base &&
+        need_hi <= rd->text_win_base + (uint32_t)rd->text_win_len) {
+        return true;
+    }
+    uint32_t lo = need_lo > READER_TEXT_WIN_LOOKBACK ? need_lo - READER_TEXT_WIN_LOOKBACK : 0;
+    uint32_t hi = lo + READER_TEXT_WIN_SIZE;
+    if (hi > rd->text_len) {
+        hi = (uint32_t)rd->text_len;
+    }
+    if (hi - lo < READER_TEXT_WIN_SIZE && lo > 0) {
+        uint32_t extra = READER_TEXT_WIN_SIZE - (hi - lo);
+        lo = lo > extra ? lo - extra : 0;
+    }
+    size_t want = hi - lo;
+    FILE *f = s_pin_file;
+    bool close_f = false;
+    if (!f) {
+        f = fopen(rd->text_path, "rb");
+        close_f = true;
+    }
+    if (!f) {
+        return false;
+    }
+    if (fseek(f, (long)(rd->text_file_off + lo), SEEK_SET) != 0) {
+        if (close_f) {
+            fclose(f);
+        }
+        return false;
+    }
+    size_t got = fread(rd->text_win, 1, want, f);
+    if (close_f) {
+        fclose(f);
+    }
+    rd->text_win_base = lo;
+    rd->text_win_len = got;
+    rd_line_cache_reset();
+    if (got == 0 || need_lo < lo || need_lo >= lo + got) {
+        return false;
+    }
+    /* Callers may pass a large need_hi for prefetch; only need_lo must be readable. */
+    if (need_hi > rd->text_len) {
+        need_hi = (uint32_t)rd->text_len;
+    }
+    if (need_hi <= need_lo) {
+        return true;
+    }
+    return need_hi <= lo + got;
+}
+
+const char *rd_text_at(reader_t *rd, uint32_t off)
+{
+    if (!rd || off > rd->text_len) {
+        return NULL;
+    }
+    if (!rd->text_streaming) {
+        return (const char *)rd->text + off;
+    }
+    if (!reader_text_ensure(rd, off, off + 1)) {
+        return NULL;
+    }
+    return (const char *)rd->text_win + (off - rd->text_win_base);
+}
+
+uint32_t reader_next_cp(reader_t *rd, uint32_t off, uint32_t *cp)
+{
+    if (off >= rd->text_len) {
+        *cp = 0;
+        return off;
+    }
+    if (!reader_text_ensure(rd, off, off + 4)) {
+        *cp = 0;
+        return off;
+    }
+    const char *s = rd_text_at(rd, off);
+    uint32_t win_end = rd->text_streaming ? rd->text_win_base + (uint32_t)rd->text_win_len
+                                        : (uint32_t)rd->text_len;
+    const char *end = rd->text_streaming
+                          ? (const char *)rd->text_win + (win_end - rd->text_win_base)
+                          : (const char *)rd->text + rd->text_len;
+    const char *next = utf8_next_cp(s, end, cp);
+    if (!next || next <= s) {
+        return off + 1;
+    }
+    return off + (uint32_t)(next - s);
+}
+
+void rd_line_cache_reset(void)
+{
+    memset(s_line_cache, 0, sizeof(s_line_cache));
+    s_line_next = 0;
+}
+
+static bool cp_is_indent(uint32_t cp)
+{
+    return cp == 0x3000 || cp == ' ' || cp == '\t';
+}
+
+/* Width and kind of the line starting at off. Cached for pagination/reflow. */
+static line_info_t line_info_at(reader_t *rd, uint32_t off)
+{
+    for (int i = 0; i < 16; i++) {
+        if (s_line_cache[i].start_off == off) {
+            return s_line_cache[i];
+        }
+    }
+    line_info_t li = {.start_off = off};
+    uint32_t line_end = off + REFLOW_LINE_MAX;
+    if (line_end > rd->text_len) {
+        line_end = (uint32_t)rd->text_len;
+    }
+    (void)reader_text_ensure(rd, off, line_end);
+    const uint8_t *p = (const uint8_t *)rd_text_at(rd, off);
+    if (!p) {
+        return li;
+    }
+    uint32_t avail = line_end - off;
+    if (rd->text_streaming) {
+        uint32_t win_end = rd->text_win_base + (uint32_t)rd->text_win_len;
+        if (off + avail > win_end) {
+            avail = win_end - off;
+        }
+    }
+    const uint8_t *e = p + avail;
+    if (p < e) {
+        li.indent = (*p == ' ' || *p == '\t' ||
+                     (e - p >= 3 && p[0] == 0xE3 && p[1] == 0x80 && p[2] == 0x80));
+    }
+    int w = 0;
+    bool cjk = false;
+    uint32_t scan = off;
+    while (scan < line_end) {
+        const uint8_t *bp = (const uint8_t *)rd_text_at(rd, scan);
+        if (!bp) {
+            break;
+        }
+        uint8_t c = *bp;
+        if (c < 0x80) {
+            if (c == '\n') {
+                li.stop_off = scan;
+                break;
+            }
+            w += (c != '\r');
+            scan++;
+        } else if (c < 0xE0) {
+            w += 1;
+            scan += 2;
+        } else if (c < 0xF0) {
+            bool wide;
+            if (c >= 0xE3 && c <= 0xED) {
+                wide = true;
+                const uint8_t *b2 = (const uint8_t *)rd_text_at(rd, scan + 1);
+                const uint8_t *b3 = (const uint8_t *)rd_text_at(rd, scan + 2);
+                if (!(c == 0xE3 && b2 && b3 && b2[0] == 0x80 && b3[0] == 0x80)) {
+                    cjk = true;
+                }
+            } else if (c == 0xEF) {
+                const uint8_t *b2 = (const uint8_t *)rd_text_at(rd, scan + 1);
+                wide = b2 && ((b2[0] >= 0xA4 && b2[0] <= 0xAB) || b2[0] == 0xBC || b2[0] == 0xBD);
+            } else {
+                wide = false;
+            }
+            w += wide ? 2 : 1;
+            scan += 3;
+        } else {
+            w += 2;
+            cjk = true;
+            scan += 4;
+        }
+    }
+    li.width = (int16_t)w;
+    if (li.stop_off == 0) {
+        li.stop_off = scan;
+    }
+    li.cjk = cjk && (scan < line_end || line_end == rd->text_len);
+    s_line_cache[s_line_next++ & 15] = li;
+    return li;
+}
+
+static uint32_t line_start_before_off(reader_t *rd, uint32_t nl_off)
+{
+    if (nl_off == 0) {
+        return 0;
+    }
+    uint32_t p = nl_off;
+    uint32_t back = 0;
+    while (p > 0 && back < REFLOW_LINE_MAX) {
+        p--;
+        back++;
+        const char *c = rd_text_at(rd, p);
+        if (c && *c == '\n') {
+            return p + 1;
+        }
+    }
+    return 0;
+}
+
+static uint32_t line_above_off(reader_t *rd, uint32_t ls_off)
+{
+    if (ls_off == 0) {
+        return 0;
+    }
+    return line_start_before_off(rd, ls_off - 1);
+}
+
+static bool line_is_heading_at(reader_t *rd, uint32_t off)
+{
+    uint32_t cp = 0;
+    uint32_t q = reader_next_cp(rd, off, &cp);
+    if (cp != 0x7B2C) {
+        return false;
+    }
+    bool got_num = false;
+    while (q < rd->text_len) {
+        uint32_t n = reader_next_cp(rd, q, &cp);
+        if (rd_is_cjk_digit(cp)) {
+            got_num = true;
+            q = n;
+            continue;
+        }
+        return got_num && rd_is_chapter_unit(cp);
+    }
+    return false;
+}
+
+/* Soft wrap past nl_off, or READER_NO_BREAK for a hard break. */
+uint32_t reader_soft_break(reader_t *rd, uint32_t nl_off)
+{
+    uint32_t next = nl_off + 1;
+    if (next >= rd->text_len) {
+        return READER_NO_BREAK;
+    }
+    const char *nc = rd_text_at(rd, next);
+    if (!nc || *nc == '\n' || *nc == '\r' || line_is_heading_at(rd, next)) {
+        return READER_NO_BREAK;
+    }
+    uint32_t ps_off = 0;
+    for (int i = 0; i < 16; i++) {
+        if (s_line_cache[i].start_off && s_line_cache[i].stop_off == nl_off) {
+            ps_off = s_line_cache[i].start_off;
+            break;
+        }
+    }
+    if (!ps_off) {
+        ps_off = line_start_before_off(rd, nl_off);
+    }
+    line_info_t prev = line_info_at(rd, ps_off);
+    if (!prev.cjk) {
+        return READER_NO_BREAK;
+    }
+    line_info_t nx = line_info_at(rd, next);
+    for (int i = 0; i < 16; i++) {
+        if (s_line_cache[i].start_off == next) {
+            s_line_cache[i].before_off = ps_off;
+        }
+    }
+    if (nx.indent && !prev.indent) {
+        return READER_NO_BREAK;
+    }
+    int wl = nx.width;
+    uint32_t ls = ps_off;
+    for (int k = 0; k < REFLOW_WINDOW; k++) {
+        line_info_t li = (k == 0) ? prev : line_info_at(rd, ls);
+        if (li.width == 0) {
+            break;
+        }
+        if (li.cjk && (!nx.indent || li.indent)) {
+            if (li.width > wl) {
+                wl = li.width;
+            }
+        }
+        if (ls == 0) {
+            break;
+        }
+        ls = line_above_off(rd, ls);
+    }
+    if (wl < REFLOW_MIN_COLS || prev.width < wl - REFLOW_SLACK_COLS) {
+        return READER_NO_BREAK;
+    }
+    if (nx.indent) {
+        while (next < rd->text_len) {
+            uint32_t cp = 0;
+            uint32_t n = reader_next_cp(rd, next, &cp);
+            if (!cp_is_indent(cp)) {
+                break;
+            }
+            next = n;
+        }
+    }
+    return next;
+}
+
+/* Wrap one page starting at p; returns the offset after it (never past limit). */
+uint32_t rd_paginate_one(reader_t *rd, uint32_t p, uint32_t limit)
+{
+    int max_w = rd->layout.width - 2 * rd->layout.margin_x;
+    int lines = rd->layout.lines;
+    int scale = rd->layout.font_scale;
+    (void)reader_text_ensure(rd, p, p + 512u);
+    for (int line = 0; line < lines && p < limit; line++) {
+        int x = 0;
+        bool first = true;
+        while (p < limit) {
+            uint32_t cp = 0;
+            uint32_t prev = p;
+            uint32_t next = reader_next_cp(rd, p, &cp);
+            if (next == prev) {
+                ESP_LOGW(TAG, "page index: byte stall at %u", (unsigned)p);
+                p++;
+                break;
+            }
+            if (cp == '\n') {
+                uint32_t cont = reader_soft_break(rd, p);
+                if (cont != READER_NO_BREAK && cont <= limit) {
+                    p = cont;
+                    continue;
+                }
+                p = next;
+                break;
+            }
+            if (cp == '\r') {
+                p = next;
+                continue;
+            }
+            int adv = font_glyph_advance(cp, scale);
+            if (!first && x + adv > max_w && !(x <= max_w && reader_is_hanging_punct(cp))) {
+                break;
+            }
+            x += adv;
+            first = false;
+            p = next;
+        }
+    }
+    return p > limit ? limit : p;
+}
+
