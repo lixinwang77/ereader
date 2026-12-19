@@ -592,7 +592,7 @@ static void persist_settings(ui_state_t *ui)
 /* 刷新方案 A–D for comparing ghosting and sharpness on the device; A is the
  * driver as before PR #60 (see epd_fast_scheme_t). */
 static const char *const k_scheme_labels[EPD_FAST_SCHEME_COUNT] = {
-    "A 原来", "B 快速", "C 快速+老式等待", "D 快速+晚上电",
+    "A 原来", "B 快速", "C 快速+擦白加强", "D 快速+刷黑减轻",
 };
 
 static void apply_refresh_scheme(ui_state_t *ui)

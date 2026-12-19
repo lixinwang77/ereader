@@ -148,21 +148,22 @@ esp_err_t epd_display_partial_fast(int x, int y, int w, int h, const uint8_t *da
  * partial refresh, waveform rail change or error goes back to a full init.
  */
 /*
- * Refresh schemes for comparing on the device (reading menu 刷新方案). All
- * but A skip the hardware reset (keeps text sharp, user test 12-19); C and D
- * each put back one thing that A does and B doesn't, to find the ghosting:
- *   A NORMAL     full reset, BUSY polling, per-row frame write, PON after
- *                the render (as before PR #60)
- *   B FAST       no reset + BUSY interrupt + pipelined frame write + PON
- *                while the page renders
- *   C SLOW_IO    as B but BUSY polling and per-row frame write (A's I/O)
- *   D NO_WARMUP  as B but PON only after the render (A's power-on timing)
+ * Refresh schemes for comparing on the device (reading menu 刷新方案).
+ * User tests (12-19): the per-page hardware reset is what fades text (and
+ * with it the ghosts); BUSY interrupt / frame DMA / early PON, VCOM to GND
+ * and a short reset changed nothing. So B–D skip the reset and differ only
+ * in the waveform:
+ *   A NORMAL       full reset every page (as before PR #60), P16, VSN_1 0x3A
+ *   B FAST         no reset, P16, VSN_1 0x3A
+ *   C STRONG_WHITE no reset, white erase rail VSN_1 0x3A → 0x44
+ *   D LIGHT_BLACK  no reset, black drive P16 → P12 (text easier to erase)
+ * B–D use the BUSY interrupt, pipelined frame write and PON while rendering.
  */
 typedef enum {
     EPD_FAST_SCHEME_NORMAL = 0,
     EPD_FAST_SCHEME_FAST,
-    EPD_FAST_SCHEME_SLOW_IO,
-    EPD_FAST_SCHEME_NO_WARMUP,
+    EPD_FAST_SCHEME_STRONG_WHITE,
+    EPD_FAST_SCHEME_LIGHT_BLACK,
     EPD_FAST_SCHEME_COUNT,
 } epd_fast_scheme_t;
 void epd_fast_set_scheme(int scheme);

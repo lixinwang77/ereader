@@ -156,7 +156,6 @@ static bool s_pon_saw_low;
 static int64_t s_pon_t0_us;
 static bool s_pon_warned;
 
-static bool s_no_warmup; /* scheme D: no PON before the page renders */
 static int s_fast_scheme;
 
 static void fast_mark_cold(void)
@@ -179,11 +178,14 @@ void epd_fast_set_scheme(int scheme)
     }
     s_fast_scheme = scheme;
     s_keep_init = scheme != EPD_FAST_SCHEME_NORMAL;
-    s_fast_io = scheme == EPD_FAST_SCHEME_FAST || scheme == EPD_FAST_SCHEME_NO_WARMUP;
-    s_no_warmup = scheme == EPD_FAST_SCHEME_NO_WARMUP;
+    s_fast_io = scheme != EPD_FAST_SCHEME_NORMAL;
+    /* Waveform per scheme; A and B keep the defaults (P16, VSN_1 0x3A). A
+     * VSN_1 change re-runs the full init by itself (s_warm_vsn1). */
+    s_wave_black = scheme == EPD_FAST_SCHEME_LIGHT_BLACK ? 12 : 16;
+    s_wave_vsn1 = scheme == EPD_FAST_SCHEME_STRONG_WHITE ? 0x44 : 0x3A;
     s_fast_warm = false; /* next fast refresh does a full init with the new settings */
-    ESP_LOGW(TAG, "fast refresh scheme %c (keep_init=%d fast_io=%d warmup=%d)", 'A' + scheme,
-             (int)s_keep_init, (int)s_fast_io, (int)!s_no_warmup);
+    ESP_LOGW(TAG, "fast refresh scheme %c (keep_init=%d P%d VSN_1=0x%02X)", 'A' + scheme,
+             (int)s_keep_init, s_wave_black, s_wave_vsn1);
 }
 
 int epd_fast_get_scheme(void)
@@ -1399,7 +1401,7 @@ static esp_err_t fast_power_on(void)
 
 void epd_fast_warmup(void)
 {
-    if (!s_ready || s_cfg.variant != EPD_VARIANT_A1 || s_pon_pending || s_no_warmup ||
+    if (!s_ready || s_cfg.variant != EPD_VARIANT_A1 || s_pon_pending ||
         !fast_warm_usable() || gpio_get_level(s_cfg.busy) == 0) {
         return;
     }
