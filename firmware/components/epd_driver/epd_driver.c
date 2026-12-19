@@ -156,6 +156,20 @@ static bool s_pon_saw_low;
 static int64_t s_pon_t0_us;
 static bool s_pon_warned;
 
+/*
+ * PSR second byte for the fast LUT (JD7966x family datasheet, R00H):
+ *   b7 LUT_EN (1 = register LUT)  b5 FOPT  b4 VCMZ (VCOM always floating)
+ *   b3 TS_AUTO  b2 TIEG (VGN to GND at power off)
+ *   b1 NORG (VCOM to GND after refresh, before power off; VCMZ overrides it)
+ *   b0 VC_LUTZ (VCOM floating after refresh)
+ * 0xF9 (Natsuki) keeps VCOM floating all the time.
+ */
+#define PSR2_FAST_FLOAT    0xF9
+#define PSR2_FAST_VCOM_GND 0xEB /* VCMZ off, NORG on */
+static uint8_t s_fast_psr2 = PSR2_FAST_FLOAT;
+static bool s_short_reset; /* scheme D: short RST pulse on the warm path */
+static int s_fast_scheme;
+
 static void fast_mark_cold(void)
 {
     s_fast_warm = false;
@@ -165,6 +179,28 @@ static bool fast_warm_usable(void)
 {
     return s_keep_init && s_fast_warm && s_warm_vsn1 == s_wave_vsn1 &&
            (FAST_REINIT_EVERY == 0 || s_warm_refreshes < (uint32_t)FAST_REINIT_EVERY);
+}
+
+static bool s_fast_io;
+
+void epd_fast_set_scheme(int scheme)
+{
+    if (scheme < 0 || scheme >= EPD_FAST_SCHEME_COUNT) {
+        scheme = EPD_FAST_SCHEME_NORMAL;
+    }
+    s_fast_scheme = scheme;
+    s_keep_init = scheme != EPD_FAST_SCHEME_NORMAL;
+    s_fast_io = scheme != EPD_FAST_SCHEME_NORMAL;
+    s_fast_psr2 = scheme == EPD_FAST_SCHEME_VCOM_GND ? PSR2_FAST_VCOM_GND : PSR2_FAST_FLOAT;
+    s_short_reset = scheme == EPD_FAST_SCHEME_SHORT_RESET;
+    s_fast_warm = false; /* next fast refresh does a full init with the new settings */
+    ESP_LOGW(TAG, "fast refresh scheme %c (keep_init=%d psr2=0x%02X short_reset=%d)",
+             'A' + scheme, (int)s_keep_init, s_fast_psr2, (int)s_short_reset);
+}
+
+int epd_fast_get_scheme(void)
+{
+    return s_fast_scheme;
 }
 
 void epd_fast_set_keep_init(bool on)
@@ -575,7 +611,7 @@ static void busy_isr_setup(void)
     s_busy_isr = true;
 }
 
-static bool s_fast_io; /* BUSY interrupt + pipelined frame DMA (menu 快速翻页 / bench `fastio`) */
+/* s_fast_io: BUSY interrupt + pipelined frame DMA (menu 刷新方案 / bench `fastio`) */
 
 void epd_set_fast_io(bool on)
 {
@@ -800,6 +836,17 @@ static esp_err_t panel_init_a1_ex(bool fast_lut, bool do_reset, bool wait_pon)
         epd_reset();
         ESP_RETURN_ON_ERROR(epd_wait_busy(BUSY_TIMEOUT_A1_MS), TAG, "reset busy");
         vTaskDelay(pdMS_TO_TICKS(30));
+    } else if (s_short_reset) {
+        /* Scheme D: a short RST pulse instead of the full 20/40/50 ms one
+         * plus 30 ms. If the COG isn't ready when the registers follow, the
+         * refresh runs the OTP waveform and the >2 s check redoes it cold. */
+        gpio_set_level(s_cfg.cs, 1);
+        gpio_set_level(s_cfg.rst, 0);
+        esp_rom_delay_us(2000);
+        gpio_set_level(s_cfg.rst, 1);
+        esp_rom_delay_us(2000);
+        ESP_RETURN_ON_ERROR(epd_wait_busy(BUSY_TIMEOUT_A1_MS), TAG, "short reset busy");
+        vTaskDelay(pdMS_TO_TICKS(20));
     }
 
     /* Unlock + PSR / power / TCON / PLL / VCOM / TRES / cascade — A1 order. */
@@ -812,8 +859,8 @@ static esp_err_t panel_init_a1_ex(bool fast_lut, bool do_reset, bool wait_pon)
         C1(0x01, 0x3F); /* community MoInk/FrameFilm/Natsuki OTP path */
     }
     if (fast_lut) {
-        /* Register LUT + VCMZ (docs/04-lut.md / 06-refresh-experiments.md). */
-        C2(0x00, 0x4B, 0xF9);
+        /* Register LUT; second byte per scheme (see epd_fast_set_scheme). */
+        C2(0x00, 0x4B, s_fast_psr2);
     } else {
         C2(0x00, 0x4B, 0x69);
     }

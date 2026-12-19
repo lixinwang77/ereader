@@ -147,6 +147,25 @@ esp_err_t epd_display_partial_fast(int x, int y, int w, int h, const uint8_t *da
  * register and the R20 waveform are still written, then PON. Any OTP refresh,
  * partial refresh, waveform rail change or error goes back to a full init.
  */
+/*
+ * Refresh schemes for comparing on the device (reading menu 刷新方案):
+ *   A NORMAL      full reset before every fast refresh (as before PR #60)
+ *   B FAST        warm path: no reset, VCOM floating (PSR 4B F9)
+ *   C VCOM_GND    warm path, VCOM driven and tied to GND after each refresh
+ *                 (PSR 4B EB: VCMZ off, NORG on)
+ *   D SHORT_RESET warm path with a short RST pulse before each refresh
+ * B–D also use the BUSY interrupt and pipelined frame writes.
+ */
+typedef enum {
+    EPD_FAST_SCHEME_NORMAL = 0,
+    EPD_FAST_SCHEME_FAST,
+    EPD_FAST_SCHEME_VCOM_GND,
+    EPD_FAST_SCHEME_SHORT_RESET,
+    EPD_FAST_SCHEME_COUNT,
+} epd_fast_scheme_t;
+void epd_fast_set_scheme(int scheme);
+int epd_fast_get_scheme(void);
+
 /** Enable / disable the warm path (Kconfig EPD_FAST_KEEP_INIT is the default). */
 void epd_fast_set_keep_init(bool on);
 bool epd_fast_get_keep_init(void);

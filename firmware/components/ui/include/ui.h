@@ -52,7 +52,7 @@ typedef struct {
     int line_extra;  /* 0..24 px */
     int clean_every; /* page turns between black/white washes, 0 = off (saved setting) */
     int ghost_turns; /* fast page turns since the last wash / OTP refresh */
-    bool fast_turn;    /* 快速翻页 (saved): panel stays initialised between pages */
+    int refresh_scheme; /* 刷新方案 A–D (saved), epd_fast_scheme_t */
     bool show_turn_ms; /* 翻页耗时 (saved): footer shows the last page-turn time */
 
     /* Coalesced progress writes (see UI_PROGRESS_* in ui.c). */
