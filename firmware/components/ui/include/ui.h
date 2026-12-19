@@ -13,6 +13,9 @@
 extern "C" {
 #endif
 
+/** Rows per bookshelf page (the first page starts with 传书). */
+#define UI_SHELF_ROWS 10
+
 typedef enum {
     UI_SCREEN_BOOKSHELF = 0,
     UI_SCREEN_READING,
@@ -33,9 +36,12 @@ typedef struct {
     gfx_t gfx;
     ui_screen_t screen;
 
-    /* Bookshelf */
-    storage_book_info_t books[64];
+    /* Bookshelf: every book in reading order (ids only, heap), plus the details of
+     * the rows on one page, so the shelf has no book limit and RAM stays small. */
+    storage_shelf_entry_t *shelf;
     size_t book_count;
+    storage_book_info_t page_books[UI_SHELF_ROWS]; /* rows of page `page_books_page` */
+    int page_books_page;                           /* -1 = not loaded */
     int cursor; /* 0 = 传书, 1..book_count = books */
     int page;
     bool dirty;

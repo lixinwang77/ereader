@@ -25,7 +25,7 @@ static const char *TAG = "ui";
 #define UI_HEADER_H      72
 #define UI_ROW_H         64
 #define UI_FOOTER_H      44
-#define UI_ROWS          10
+#define UI_ROWS          UI_SHELF_ROWS /* 10 */
 #define UI_FLUSH_IDLE_MS 400
 #define UI_TRANSFER_IDLE_MS (5 * 60 * 1000) /* 5 min no key / SoftAP / HTTP */
 
@@ -344,20 +344,79 @@ static void ensure_cursor_visible(ui_state_t *ui)
     ui->page = ui->cursor / UI_ROWS;
 }
 
+/* Load title / progress for the book rows of shelf `page` (page 0 starts with 传书). */
+static void shelf_load_page(ui_state_t *ui, int page)
+{
+    if (ui->page_books_page == page) {
+        return;
+    }
+    int start = page * UI_ROWS;
+    for (int i = 0; i < UI_ROWS; i++) {
+        storage_book_info_t *b = &ui->page_books[i];
+        int bi = start + i - 1; /* shelf index; row 0 is 传书 */
+        if (bi < 0 || (size_t)bi >= ui->book_count) {
+            memset(b, 0, sizeof(*b));
+            continue;
+        }
+        /* A book deleted since the scan keeps its id as the title; opening it fails. */
+        (void)storage_book_info(ui->shelf[bi].id, b);
+    }
+    ui->page_books_page = page;
+}
+
+/* Details of the book at shelf index `bi` (0 = most recent), or NULL. */
+static const storage_book_info_t *shelf_book(ui_state_t *ui, size_t bi)
+{
+    if (!ui->shelf || bi >= ui->book_count) {
+        return NULL;
+    }
+    int row = (int)bi + 1;
+    shelf_load_page(ui, row / UI_ROWS);
+    return &ui->page_books[row % UI_ROWS];
+}
+
+static int shelf_find(const ui_state_t *ui, const char *id)
+{
+    for (size_t i = 0; ui->shelf && i < ui->book_count; i++) {
+        if (strcmp(ui->shelf[i].id, id) == 0) {
+            return (int)i;
+        }
+    }
+    return -1;
+}
+
 esp_err_t ui_reload_books(ui_state_t *ui)
 {
     if (!ui) {
         return ESP_ERR_INVALID_ARG;
     }
+    /* Keep the selection on the same book when the order changes (the book just
+     * read moves to the top). */
+    char sel[STORAGE_BOOK_ID_MAX] = "";
+    if (ui->shelf && ui->cursor > 0 && (size_t)(ui->cursor - 1) < ui->book_count) {
+        memcpy(sel, ui->shelf[ui->cursor - 1].id, sizeof(sel));
+    }
+    free(ui->shelf);
+    ui->shelf = NULL;
+    ui->book_count = 0;
+    ui->page_books_page = -1;
+
+    storage_shelf_entry_t *shelf = NULL;
     size_t n = 0;
-    esp_err_t err = storage_list_books(ui->books, sizeof(ui->books) / sizeof(ui->books[0]), &n);
+    esp_err_t err = storage_scan_shelf(&shelf, &n);
+    ui->shelf = shelf;
     ui->book_count = n;
+    if (sel[0]) {
+        int i = shelf_find(ui, sel);
+        if (i >= 0) {
+            ui->cursor = i + 1;
+        }
+    }
     ensure_cursor_visible(ui);
-    ESP_LOGI(TAG, "bookshelf books=%u", (unsigned)n);
-    for (size_t i = 0; i < n; i++) {
-        const storage_book_info_t *b = &ui->books[i];
-        ESP_LOGI(TAG, "  shelf %s off=%u/%u pct=%u", b->id, (unsigned)b->progress_offset,
-                 (unsigned)b->text_len, (unsigned)b->progress_pct);
+    ESP_LOGI(TAG, "bookshelf books=%u (%s)", (unsigned)n, esp_err_to_name(err));
+    for (size_t i = 0; i < n && i < 3; i++) {
+        ESP_LOGI(TAG, "  shelf #%u %s seq=%u", (unsigned)(i + 1), shelf[i].id,
+                 (unsigned)shelf[i].seq);
     }
     return err;
 }
@@ -2105,7 +2164,10 @@ static void render_bookshelf(ui_state_t *ui)
             draw_wifi_icon(g, UI_MARGIN_X, y + 16, ic);
             font_draw_text(g, UI_MARGIN_X + 48, text_y, "传书", &item_st, GFX_W - UI_MARGIN_X);
         } else {
-            const storage_book_info_t *b = &ui->books[row_index - 1];
+            const storage_book_info_t *b = shelf_book(ui, (size_t)(row_index - 1));
+            if (!b) {
+                continue;
+            }
             font_draw_text(g, UI_MARGIN_X, text_y, b->title[0] ? b->title : b->id, &item_st,
                            GFX_W - UI_MARGIN_X - 110);
             char prog[16];
@@ -2865,6 +2927,7 @@ esp_err_t ui_init(ui_state_t *ui)
     }
     ui->screen = UI_SCREEN_BOOKSHELF;
     ui->cursor = 1;
+    ui->page_books_page = -1;
     ui->font_scale = 2;
     ui->line_extra = 0;
     storage_read_settings_t s;
@@ -2892,6 +2955,9 @@ void ui_deinit(ui_state_t *ui)
     text_body_close(ui);
     free_page_index(ui);
     free_chapters(ui);
+    free(ui->shelf);
+    ui->shelf = NULL;
+    ui->book_count = 0;
     gfx_destroy(&ui->gfx);
 }
 
@@ -3084,6 +3150,8 @@ static esp_err_t load_book(ui_state_t *ui, const storage_book_info_t *book, cons
     ui->progress_saved_offset = (perr == ESP_OK) ? (size_t)stored : 0;
     ui->progress_saved_valid = true;
     ui->progress_unsaved_turns = 0;
+    /* Shelf order: most recently read first. Before save_last_book (see storage.h). */
+    (void)storage_touch_book(book->id);
     (void)storage_save_last_book(book->id);
     ESP_LOGI(TAG, "load_book %s: ok pages=%u chapters=%u", book->id, (unsigned)ui->page_count,
              (unsigned)ui->chapter_count);
@@ -3522,14 +3590,14 @@ esp_err_t ui_open_book_by_id(ui_state_t *ui, const char *book_id)
     if (ui->book_count == 0) {
         (void)ui_reload_books(ui);
     }
-    for (size_t i = 0; i < ui->book_count; i++) {
-        if (strcmp(ui->books[i].id, book_id) == 0) {
-            ui->cursor = (int)i + 1;
-            ensure_cursor_visible(ui);
-            return ui_enter_reading(ui, &ui->books[i]);
-        }
+    int i = shelf_find(ui, book_id);
+    const storage_book_info_t *b = i >= 0 ? shelf_book(ui, (size_t)i) : NULL;
+    if (!b) {
+        return ESP_ERR_NOT_FOUND;
     }
-    return ESP_ERR_NOT_FOUND;
+    ui->cursor = i + 1;
+    ensure_cursor_visible(ui);
+    return ui_enter_reading(ui, b);
 }
 
 bool ui_can_sleep(const ui_state_t *ui)
@@ -3579,14 +3647,13 @@ esp_err_t ui_resume(ui_state_t *ui, const ui_resume_state_t *st, bool redraw)
         char id[STORAGE_BOOK_ID_MAX];
         memcpy(id, st->book_id, sizeof(id));
         id[sizeof(id) - 1] = '\0';
-        for (size_t i = 0; i < ui->book_count; i++) {
-            if (strcmp(ui->books[i].id, id) == 0) {
-                uint32_t off = st->text_offset;
-                have_book = load_book(ui, &ui->books[i], &off) == ESP_OK;
-                if (!have_book) {
-                    clear_book(ui);
-                }
-                break;
+        int i = shelf_find(ui, id);
+        const storage_book_info_t *b = i >= 0 ? shelf_book(ui, (size_t)i) : NULL;
+        if (b) {
+            uint32_t off = st->text_offset;
+            have_book = load_book(ui, b, &off) == ESP_OK;
+            if (!have_book) {
+                clear_book(ui);
             }
         }
     }
@@ -3663,7 +3730,7 @@ void ui_handle_event(ui_state_t *ui, const input_event_t *ev)
                 shelf_open_err_clear();
                 (void)ui_enter_transfer(ui);
             } else if (ui->cursor > 0 && (size_t)(ui->cursor - 1) < ui->book_count) {
-                const storage_book_info_t *b = &ui->books[ui->cursor - 1];
+                const storage_book_info_t *b = shelf_book(ui, (size_t)(ui->cursor - 1));
                 ESP_LOGI(TAG, "shelf: OK open id=%s title=%s file_bytes=%u", b->id,
                          b->title[0] ? b->title : b->id, (unsigned)b->size);
                 esp_err_t oerr = ui_enter_reading(ui, b);

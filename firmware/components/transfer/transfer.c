@@ -565,34 +565,36 @@ static esp_err_t handle_info(httpd_req_t *req)
 static esp_err_t handle_books_list(httpd_req_t *req)
 {
     transfer_touch_activity();
-    /* Heap, not stack: 64×storage_book_info_t is ~13KB and blows default httpd stack. */
-    enum { kMaxBooks = 64 };
-    storage_book_info_t *books = calloc(kMaxBooks, sizeof(*books));
-    if (!books) {
+    /* Every book, in shelf order (most recently read first). The id list is on the
+     * heap; details are read one book at a time, so the httpd stack stays small. */
+    storage_shelf_entry_t *shelf = NULL;
+    size_t count = 0;
+    esp_err_t serr = storage_scan_shelf(&shelf, &count);
+    if (serr == ESP_ERR_NO_MEM && !shelf) {
         return send_err(req, 500, "no_mem", NULL);
     }
-    size_t count = 0;
-    storage_list_books(books, kMaxBooks, &count);
     cJSON *arr = cJSON_CreateArray();
     if (!arr) {
-        free(books);
+        free(shelf);
         return send_err(req, 500, "no_mem", NULL);
     }
+    storage_book_info_t info;
     for (size_t i = 0; i < count; i++) {
+        if (storage_book_info(shelf[i].id, &info) != ESP_OK) {
+            continue;
+        }
         cJSON *b = cJSON_CreateObject();
         if (!b) {
             continue;
         }
-        uint32_t off = 0;
-        (void)storage_load_progress(books[i].id, &off);
-        cJSON_AddStringToObject(b, "id", books[i].id);
-        cJSON_AddStringToObject(b, "title", books[i].title);
-        cJSON_AddNumberToObject(b, "size", (double)books[i].size);
-        cJSON_AddNumberToObject(b, "progress", (double)books[i].progress_pct);
-        cJSON_AddNumberToObject(b, "progress_offset", (double)off);
+        cJSON_AddStringToObject(b, "id", info.id);
+        cJSON_AddStringToObject(b, "title", info.title);
+        cJSON_AddNumberToObject(b, "size", (double)info.size);
+        cJSON_AddNumberToObject(b, "progress", (double)info.progress_pct);
+        cJSON_AddNumberToObject(b, "progress_offset", (double)info.progress_offset);
         cJSON_AddItemToArray(arr, b);
     }
-    free(books);
+    free(shelf);
     ESP_LOGI(TAG, "GET /api/books count=%u", (unsigned)count);
     return send_json(req, 200, arr);
 }

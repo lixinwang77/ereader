@@ -15,6 +15,7 @@
 #include <unistd.h>
 
 #include "esp_check.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_littlefs.h"
 #include "esp_vfs_fat.h"
@@ -365,6 +366,64 @@ static esp_err_t read_title_from_ebk(const char *path, char *title, size_t title
     return ESP_OK;
 }
 
+/* Fill `b` (title, size, progress %) for the book `{id}.ebk`. */
+static esp_err_t fill_book_info(const char *id, storage_book_info_t *b)
+{
+    memset(b, 0, sizeof(*b));
+    snprintf(b->id, sizeof(b->id), "%s", id);
+
+    char path[320];
+    snprintf(path, sizeof(path), "%s/%s%s", s_books_dir, id, EBK_EXT);
+    struct stat st;
+    if (stat(path, &st) != 0) {
+        return ESP_ERR_NOT_FOUND;
+    }
+    b->size = (size_t)st.st_size;
+    uint32_t text_len = 0;
+    if (read_title_from_ebk(path, b->title, sizeof(b->title), &text_len) != ESP_OK ||
+        !b->title[0]) {
+        strncpy(b->title, b->id, sizeof(b->title) - 1);
+    }
+    uint32_t off = 0;
+    (void)storage_load_progress(b->id, &off);
+    b->progress_offset = off;
+    b->text_len = text_len;
+    /* Progress offsets are relative to the text body, so compare against text_len
+     * (file size includes header + TOC and kept finished books below 100%). */
+    uint32_t denom = text_len ? text_len : (uint32_t)b->size;
+    if (denom > 0 && off > 0) {
+        uint32_t pct;
+        if ((uint64_t)off + STORAGE_FINISHED_SLACK >= (uint64_t)denom) {
+            pct = 100;
+        } else {
+            pct = (uint32_t)((uint64_t)off * 100ull / (uint64_t)denom);
+            if (pct > 99) {
+                pct = 99; /* only the last page reads as finished */
+            } else if (pct == 0) {
+                /* 0 means 未读 on the shelf; in a 15 MB book the first few hundred
+                 * pages are still under 1%. */
+                pct = 1;
+            }
+        }
+        b->progress_pct = pct;
+    } else {
+        b->progress_pct = 0;
+    }
+    return ESP_OK;
+}
+
+/* `{id}` from a directory entry named `{id}.ebk`; false for anything else. */
+static bool ebk_name_to_id(const char *name, char *id, size_t id_len)
+{
+    size_t n = strlen(name);
+    if (n < 5 || strcmp(name + n - 4, EBK_EXT) != 0 || n - 4 >= id_len) {
+        return false;
+    }
+    memcpy(id, name, n - 4);
+    id[n - 4] = '\0';
+    return true;
+}
+
 esp_err_t storage_list_books(storage_book_info_t *out, size_t max, size_t *count)
 {
     if (!out || !count) {
@@ -376,61 +435,237 @@ esp_err_t storage_list_books(storage_book_info_t *out, size_t max, size_t *count
         return ESP_OK;
     }
     struct dirent *ent;
+    char id[STORAGE_BOOK_ID_MAX];
     while ((ent = readdir(d)) != NULL && *count < max) {
-        const char *name = ent->d_name;
-        size_t n = strlen(name);
-        if (n < 5 || strcmp(name + n - 4, EBK_EXT) != 0) {
+        if (!ebk_name_to_id(ent->d_name, id, sizeof(id))) {
             continue;
         }
-        storage_book_info_t *b = &out[*count];
-        memset(b, 0, sizeof(*b));
-        size_t id_len = n - 4;
-        if (id_len >= STORAGE_BOOK_ID_MAX) {
-            id_len = STORAGE_BOOK_ID_MAX - 1;
+        if (fill_book_info(id, &out[*count]) == ESP_OK) {
+            (*count)++;
         }
-        memcpy(b->id, name, id_len);
-        b->id[id_len] = '\0';
-
-        char path[320];
-        snprintf(path, sizeof(path), "%s/%s", s_books_dir, name);
-        struct stat st;
-        if (stat(path, &st) == 0) {
-            b->size = (size_t)st.st_size;
-        }
-        uint32_t text_len = 0;
-        if (read_title_from_ebk(path, b->title, sizeof(b->title), &text_len) != ESP_OK ||
-            !b->title[0]) {
-            strncpy(b->title, b->id, sizeof(b->title) - 1);
-        }
-        uint32_t off = 0;
-        (void)storage_load_progress(b->id, &off);
-        b->progress_offset = off;
-        b->text_len = text_len;
-        /* Progress offsets are relative to the text body, so compare against text_len
-         * (file size includes header + TOC and kept finished books below 100%). */
-        uint32_t denom = text_len ? text_len : (uint32_t)b->size;
-        if (denom > 0 && off > 0) {
-            uint32_t pct;
-            if ((uint64_t)off + STORAGE_FINISHED_SLACK >= (uint64_t)denom) {
-                pct = 100;
-            } else {
-                pct = (uint32_t)((uint64_t)off * 100ull / (uint64_t)denom);
-                if (pct > 99) {
-                    pct = 99; /* only the last page reads as finished */
-                } else if (pct == 0) {
-                    /* 0 means 未读 on the shelf; in a 15 MB book the first few hundred
-                     * pages are still under 1%. */
-                    pct = 1;
-                }
-            }
-            b->progress_pct = pct;
-        } else {
-            b->progress_pct = 0;
-        }
-        (*count)++;
     }
     closedir(d);
     return ESP_OK;
+}
+
+esp_err_t storage_book_info(const char *id, storage_book_info_t *out)
+{
+    if (!storage_valid_id(id) || !out) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    return fill_book_info(id, out);
+}
+
+/*
+ * ---- Reading order ----
+ *
+ * `{id}.progress` is the text offset (uint32, little-endian) followed by an optional
+ * uint32 "read sequence": a counter that goes up each time a book is opened, so the
+ * shelf can list the most recently read book first without a real-time clock. Files
+ * written by older firmware have only the offset (sequence 0); older firmware reads
+ * just the first 4 bytes of the new layout, so both directions stay compatible.
+ */
+static uint32_t s_read_seq;      /* highest read sequence seen on storage */
+static bool s_read_seq_known;    /* s_read_seq is valid (a scan has run) */
+
+typedef struct {
+    uint32_t offset;
+    uint32_t seq;
+} progress_rec_t;
+
+static void progress_path(const char *id, char *path, size_t len)
+{
+    snprintf(path, len, "%s/%s.progress", s_books_dir, id);
+}
+
+/* ESP_ERR_NOT_FOUND when the file is missing; seq 0 for the old 4-byte layout. */
+static esp_err_t read_progress_rec(const char *id, progress_rec_t *rec)
+{
+    rec->offset = 0;
+    rec->seq = 0;
+    char path[176];
+    progress_path(id, path, sizeof(path));
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        return ESP_ERR_NOT_FOUND;
+    }
+    uint32_t v[2] = {0, 0};
+    size_t n = fread(v, sizeof(uint32_t), 2, f);
+    fclose(f);
+    if (n < 1) {
+        return ESP_FAIL;
+    }
+    rec->offset = v[0];
+    rec->seq = n >= 2 ? v[1] : 0;
+    return ESP_OK;
+}
+
+static esp_err_t write_progress_rec(const char *id, const progress_rec_t *rec)
+{
+    char path[176];
+    progress_path(id, path, sizeof(path));
+    FILE *f = fopen(path, "wb");
+    if (!f) {
+        return ESP_FAIL;
+    }
+    uint32_t v[2] = {rec->offset, rec->seq};
+    bool ok = fwrite(v, sizeof(uint32_t), 2, f) == 2;
+    fclose(f);
+    return ok ? ESP_OK : ESP_FAIL;
+}
+
+/* Largest read sequence over all `*.progress` files (cheap: no .ebk is opened). */
+static void scan_read_seq(void)
+{
+    uint32_t max_seq = 0;
+    DIR *d = opendir(s_books_dir);
+    if (d) {
+        struct dirent *ent;
+        char id[STORAGE_BOOK_ID_MAX];
+        while ((ent = readdir(d)) != NULL) {
+            if (!ebk_name_to_id(ent->d_name, id, sizeof(id))) {
+                continue;
+            }
+            progress_rec_t rec;
+            if (read_progress_rec(id, &rec) == ESP_OK && rec.seq > max_seq) {
+                max_seq = rec.seq;
+            }
+        }
+        closedir(d);
+    }
+    s_read_seq = max_seq;
+    s_read_seq_known = true;
+}
+
+esp_err_t storage_touch_book(const char *id)
+{
+    if (!storage_valid_id(id)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (!s_read_seq_known) {
+        scan_read_seq();
+    }
+    if (s_read_seq == 0) {
+        /* First open after an upgrade: the previous last-read book (see
+         * storage_scan_shelf) gets a real sequence first so it stays second, not
+         * back among the other books read on older firmware. Call this before
+         * storage_save_last_book() replaces it. */
+        char last[STORAGE_BOOK_ID_MAX];
+        progress_rec_t lrec;
+        if (storage_load_last_book(last, sizeof(last)) == ESP_OK && strcmp(last, id) != 0 &&
+            read_progress_rec(last, &lrec) == ESP_OK) {
+            lrec.seq = ++s_read_seq;
+            (void)write_progress_rec(last, &lrec);
+        }
+    }
+    progress_rec_t rec;
+    (void)read_progress_rec(id, &rec);
+    if (rec.seq != 0 && rec.seq == s_read_seq) {
+        return ESP_OK; /* already the most recent book — spare SD / flash */
+    }
+    if (s_read_seq == UINT32_MAX) {
+        return ESP_OK; /* never happens in practice (4 billion opens) */
+    }
+    rec.seq = ++s_read_seq;
+    return write_progress_rec(id, &rec);
+}
+
+static int shelf_tier(const storage_shelf_entry_t *e)
+{
+    if (e->seq) {
+        return 0; /* opened since the reading order was recorded */
+    }
+    return e->has_progress ? 1 : 2; /* read on older firmware : never read */
+}
+
+static int cmp_shelf(const void *a, const void *b)
+{
+    const storage_shelf_entry_t *x = a, *y = b;
+    int tx = shelf_tier(x), ty = shelf_tier(y);
+    if (tx != ty) {
+        return tx - ty;
+    }
+    if (x->seq != y->seq) {
+        return x->seq > y->seq ? -1 : 1;
+    }
+    return strcmp(x->id, y->id);
+}
+
+#define SHELF_GROW_MIN 64
+
+esp_err_t storage_scan_shelf(storage_shelf_entry_t **out, size_t *count)
+{
+    if (!out || !count) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    *out = NULL;
+    *count = 0;
+    DIR *d = opendir(s_books_dir);
+    if (!d) {
+        s_read_seq = 0;
+        s_read_seq_known = true;
+        return ESP_OK;
+    }
+    char last[STORAGE_BOOK_ID_MAX];
+    if (storage_load_last_book(last, sizeof(last)) != ESP_OK) {
+        last[0] = '\0';
+    }
+
+    esp_err_t ret = ESP_OK;
+    storage_shelf_entry_t *arr = NULL;
+    size_t cap = 0, n = 0;
+    uint32_t max_seq = 0;
+    struct dirent *ent;
+    char id[STORAGE_BOOK_ID_MAX];
+    while ((ent = readdir(d)) != NULL) {
+        if (!ebk_name_to_id(ent->d_name, id, sizeof(id))) {
+            continue;
+        }
+        if (n == cap) {
+            size_t ncap = cap ? cap * 2 : SHELF_GROW_MIN;
+            /* PSRAM first: one entry is ~70 bytes, a few thousand books stay well
+             * under a megabyte and keep internal RAM free for Wi-Fi / HTTP. */
+            storage_shelf_entry_t *p = heap_caps_realloc_prefer(
+                arr, ncap * sizeof(*arr), 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT,
+                MALLOC_CAP_8BIT);
+            if (!p) {
+                ESP_LOGW(TAG, "shelf: out of memory after %u books", (unsigned)n);
+                ret = ESP_ERR_NO_MEM;
+                break;
+            }
+            arr = p;
+            cap = ncap;
+        }
+        storage_shelf_entry_t *e = &arr[n];
+        memcpy(e->id, id, sizeof(e->id));
+        progress_rec_t rec;
+        e->has_progress = read_progress_rec(id, &rec) == ESP_OK && rec.offset > 0;
+        e->seq = rec.seq;
+        if (rec.seq > max_seq) {
+            max_seq = rec.seq;
+        }
+        n++;
+    }
+    closedir(d);
+
+    /* After an upgrade nothing has a sequence yet; the book that cold boot reopens is
+     * the one read last, so list it first until the order is rebuilt. */
+    if (max_seq == 0 && last[0]) {
+        for (size_t i = 0; i < n; i++) {
+            if (strcmp(arr[i].id, last) == 0) {
+                arr[i].seq = 1; /* in RAM only; the next open writes a real one */
+                break;
+            }
+        }
+    }
+    if (n > 1) {
+        qsort(arr, n, sizeof(*arr), cmp_shelf);
+    }
+    s_read_seq = max_seq;
+    s_read_seq_known = true;
+    *out = arr;
+    *count = n;
+    return ret;
 }
 
 esp_err_t storage_book_path(const char *id, char *buf, size_t buflen)
@@ -447,21 +682,10 @@ esp_err_t storage_load_progress(const char *id, uint32_t *offset_out)
     if (!storage_valid_id(id) || !offset_out) {
         return ESP_ERR_INVALID_ARG;
     }
-    *offset_out = 0;
-    char path[176];
-    snprintf(path, sizeof(path), "%s/%s.progress", s_books_dir, id);
-    FILE *f = fopen(path, "rb");
-    if (!f) {
-        return ESP_ERR_NOT_FOUND;
-    }
-    uint32_t off = 0;
-    bool ok = fread(&off, sizeof(off), 1, f) == 1;
-    fclose(f);
-    if (!ok) {
-        return ESP_FAIL;
-    }
-    *offset_out = off;
-    return ESP_OK;
+    progress_rec_t rec;
+    esp_err_t err = read_progress_rec(id, &rec);
+    *offset_out = err == ESP_OK ? rec.offset : 0;
+    return err;
 }
 
 esp_err_t storage_save_progress(const char *id, uint32_t offset)
@@ -469,15 +693,12 @@ esp_err_t storage_save_progress(const char *id, uint32_t offset)
     if (!storage_valid_id(id)) {
         return ESP_ERR_INVALID_ARG;
     }
-    char path[176];
-    snprintf(path, sizeof(path), "%s/%s.progress", s_books_dir, id);
-    FILE *f = fopen(path, "wb");
-    if (!f) {
-        return ESP_FAIL;
-    }
-    bool ok = fwrite(&offset, sizeof(offset), 1, f) == 1;
-    fclose(f);
-    return ok ? ESP_OK : ESP_FAIL;
+    /* Keep the book's place in the reading order: only opening a book moves it up
+     * (a remapped offset from the 传书 page must not). */
+    progress_rec_t rec;
+    (void)read_progress_rec(id, &rec);
+    rec.offset = offset;
+    return write_progress_rec(id, &rec);
 }
 
 static int cmp_u32(const void *a, const void *b)
