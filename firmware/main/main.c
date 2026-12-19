@@ -151,8 +151,10 @@ static bool boot_resume(ui_state_t *ui, bool after_low_battery)
     return true;
 }
 
+#if CONFIG_EREADER_BENCH_CONSOLE
 /*
- * Bench console on UART0 (same port as the log): one command per line.
+ * Bench console on the console port (same as the log): one command per line.
+ * Built when CONFIG_EREADER_BENCH_CONSOLE is set (menuconfig → eReader debug).
  *   n / p / ok / okl / pw   inject NEXT, PREV, OK, OK-long, POWER
  *   nn COUNT                inject COUNT NEXT presses back to back
  *   wave [V B W VSN1]       show / set the experimental fast waveform
@@ -276,6 +278,15 @@ static bool bench_poll(ui_state_t *ui)
     }
     return acted;
 }
+#else
+static const bool s_bench_nosleep = false;
+
+static bool bench_poll(ui_state_t *ui)
+{
+    (void)ui;
+    return false;
+}
+#endif /* CONFIG_EREADER_BENCH_CONSOLE */
 
 void app_main(void)
 {

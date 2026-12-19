@@ -49,6 +49,15 @@ jobs:
             firmware/build/partition_table/partition-table.bin
             firmware/build/flash_args
 
+  reader-tests:
+    name: Reader unit tests (host)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Pagination, reflow, page cache and lazy index
+        run: make -C firmware/components/reader/test_host
+
   web:
     name: Transfer page checks
     runs-on: ubuntu-latest

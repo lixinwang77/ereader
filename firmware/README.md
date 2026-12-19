@@ -82,7 +82,7 @@ curl http://192.168.7.1/api/books
 | RST      | 8 |
 | BUSY     | 13 |
 
-Panel variant defaults to **A1** (CS-per-byte init candidate 10).
+Panel variant defaults to **A1** (CS-per-byte init).
 
 
 ## Bookshelf UI
