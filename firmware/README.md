@@ -108,7 +108,7 @@ Full-frame DTM (OTP + fast): TRES / write / DRF = visible **768×552** (no 600-g
 
 Tradeoff: page turns stay ~1 s (fast LUT). Periodic OTP-after-N (`UI_GHOST_CLEAR_EVERY`) is **off** (`0`) for now — set N>0 in `ui.c` to restore.
 
-Progress: `{id}.progress` byte offset (uint32), then a uint32 read sequence that goes up each time a book is opened; the bookshelf lists books by it (most recent first, books with only an old 4-byte progress file next, never-read books last) and has no book limit. Older firmware reads just the offset, and old 4-byte files still load. Bookmarks: `{id}.bm` (≤16). Typography: `read_settings.bin` (font scale 1–3 or native px 32/36/40, line extra 0/8/16/24). Prefer SD; LittleFS fallback OK.
+Progress: `{id}.progress` byte offset (uint32), then a uint32 read sequence that goes up each time a book is opened; the bookshelf lists books by it (most recent first, books with only an old 4-byte progress file next, never-read books last) and has no book limit. Older firmware reads just the offset, and old 4-byte files still load. Bookmarks: `{id}.bm` (≤16). Typography: `read_settings.bin` (font scale 1–3 or native px 32/36/40, line extra 0/8/16/24). Prefer SD; LittleFS fallback OK. Progress, bookmarks, typography and `last_book.txt` are saved crash-safe: the new copy goes to `{name}.tmp` and is synced, then renamed over the old one (on SD/FAT, where rename cannot replace a file, the old copy is kept as `{name}.bak` for the moment in between). A power cut mid-save keeps the previous value instead of leaving an empty file; reads reject a file of the wrong length and fall back to the surviving copy.
 
 TOC: EBK chapter table when `chapter_cnt ≥ 2`; else heuristic lines matching `第…回/章/节/卷`.
 
