@@ -35,7 +35,11 @@ static const char *TAG = "ui";
  * fast white, then the page. The OTP refresh is not used here: it takes
  * 7–15 s on this panel.
  */
-static const int k_clean_steps[] = {0, 10, 20, 30, 50, 100}; /* menu cycle; 0 = 关 */
+static const int k_clean_steps[] = {0, 5, 10, 20, 30, 50, 100}; /* menu cycle; 0 = 关 */
+
+/* 快速翻页 keeps text darker but leaves more ghosting (user test, 12-19):
+ * switching it on brings 清屏 down to at most this many pages. */
+#define FAST_TURN_CLEAN_EVERY 10
 
 /* Progress write coalescing (docs §5 睡眠与状态保存 / §9 频繁写进度 → 合并写入).
  * Page turns only update RAM; the .progress file is written after N unsaved turns,
@@ -1869,7 +1873,7 @@ static void cycle_line_extra(ui_state_t *ui, int delta)
     rebuild_pages_keep_offset(ui);
 }
 
-/* 清屏: Home cycles 关 → 每10 → 20 → 30 → 50 → 100 页. A value set from the
+/* 清屏: Home cycles 关 → 每5 → 10 → 20 → 30 → 50 → 100 页. A value set from the
  * serial console moves on to the next larger step. */
 static void cycle_clean_every(ui_state_t *ui)
 {
@@ -2255,13 +2259,19 @@ static void handle_event(ui_state_t *ui, const input_event_t *ev)
                 cycle_line_extra(ui, +1);
                 (void)flush_screen_mode(ui, FLUSH_PARTIAL_FAST);
                 break;
-            case 5: /* 清屏: Home cycles 关→每10/20/30/50/100页 */
+            case 5: /* 清屏: Home cycles 关→每5/10/20/30/50/100页 */
                 cycle_clean_every(ui);
                 (void)flush_screen_mode(ui, FLUSH_PARTIAL_FAST);
                 break;
             case 6: /* 快速翻页: 开 / 关, for comparing speed and ghosting */
                 ui->fast_turn = !ui->fast_turn;
                 apply_fast_turn(ui);
+                /* Its ghosting needs more frequent washes; shown on the 清屏
+                 * row right away, and the user can still change it there. */
+                if (ui->fast_turn &&
+                    (ui->clean_every == 0 || ui->clean_every > FAST_TURN_CLEAN_EVERY)) {
+                    ui->clean_every = FAST_TURN_CLEAN_EVERY;
+                }
                 persist_settings(ui);
                 ESP_LOGI(TAG, "fast page turn %s", ui->fast_turn ? "on" : "off");
                 (void)flush_screen_mode(ui, FLUSH_PARTIAL_FAST);
