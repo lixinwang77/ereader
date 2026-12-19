@@ -138,7 +138,7 @@ No sleep while in 传书 (SoftAP), while a coalesced redraw is pending, or while
 Page turns keep the offset in RAM/RTC and write `{id}.progress` once before sleep / on leaving the book (docs §5 + risk table: merge writes).
 Disable with `menuconfig → eReader power → Enter deep sleep when idle` for serial debugging.
 
-字号 labels: 小 32 / 中 36 / 大 40 (native fonts in `/storage/fonts`, see docs/字体.md); without font files 小/中/大 = built-in 16 px × 1/2/3. 行距: 紧/标准/宽/更宽. 清屏: 关/每5/10/20/30/50/100页. 刷新方案: A 原来 / B 快速 / C 快速+VCOM接地 / D 快速+短复位 (see docs/刷新波形.md §5.1). 显示翻页耗时: 关/开 (footer shows the last turn in ms).
+字号 labels: 小 32 / 中 36 / 大 40 (native fonts in `/storage/fonts`, see docs/字体.md); without font files 小/中/大 = built-in 16 px × 1/2/3. 行距: 紧/标准/宽/更宽. 清屏: 关/每5/10/20/30/50/100页. 刷新方案: A 原来 / B 快速 / C 快速+老式等待 / D 快速+晚上电 (see docs/刷新波形.md §5.1). 显示翻页耗时: 关/开 (footer shows the last turn in ms).
 
 ```bash
 cd firmware && idf.py -p /dev/ttyACM0 flash monitor

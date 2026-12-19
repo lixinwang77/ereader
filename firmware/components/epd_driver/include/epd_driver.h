@@ -148,19 +148,21 @@ esp_err_t epd_display_partial_fast(int x, int y, int w, int h, const uint8_t *da
  * partial refresh, waveform rail change or error goes back to a full init.
  */
 /*
- * Refresh schemes for comparing on the device (reading menu 刷新方案):
- *   A NORMAL      full reset before every fast refresh (as before PR #60)
- *   B FAST        warm path: no reset, VCOM floating (PSR 4B F9)
- *   C VCOM_GND    warm path, VCOM driven and tied to GND after each refresh
- *                 (PSR 4B EB: VCMZ off, NORG on)
- *   D SHORT_RESET warm path with a short RST pulse before each refresh
- * B–D also use the BUSY interrupt and pipelined frame writes.
+ * Refresh schemes for comparing on the device (reading menu 刷新方案). All
+ * but A skip the hardware reset (keeps text sharp, user test 12-19); C and D
+ * each put back one thing that A does and B doesn't, to find the ghosting:
+ *   A NORMAL     full reset, BUSY polling, per-row frame write, PON after
+ *                the render (as before PR #60)
+ *   B FAST       no reset + BUSY interrupt + pipelined frame write + PON
+ *                while the page renders
+ *   C SLOW_IO    as B but BUSY polling and per-row frame write (A's I/O)
+ *   D NO_WARMUP  as B but PON only after the render (A's power-on timing)
  */
 typedef enum {
     EPD_FAST_SCHEME_NORMAL = 0,
     EPD_FAST_SCHEME_FAST,
-    EPD_FAST_SCHEME_VCOM_GND,
-    EPD_FAST_SCHEME_SHORT_RESET,
+    EPD_FAST_SCHEME_SLOW_IO,
+    EPD_FAST_SCHEME_NO_WARMUP,
     EPD_FAST_SCHEME_COUNT,
 } epd_fast_scheme_t;
 void epd_fast_set_scheme(int scheme);
