@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-"""Before/after BWRY comparison PNGs (simulated panel inks)."""
+"""Before/after BWRY comparison PNGs (simulated panel inks).
+
+  python3 tools/lockscreen_dither_compare.py photo.jpg [...] -o out/
+
+Writes <stem>-before.png (classic quantizer), <stem>-after.png (clean quantizer) and
+<stem>-compare.png (source | classic | clean), all cover-fit to 552×768 like the 传书 page.
+"""
 
 from __future__ import annotations
 
@@ -14,62 +20,6 @@ import quantize_bwry as newq  # noqa: E402
 
 INK = newq.INK_SRGB
 LOCK_W, LOCK_H = newq.LOCK_W, newq.LOCK_H
-
-# Legacy pipeline (old PR): rule classify + Floyd–Steinberg in sRGB on old preview RGB.
-OLD_PALETTE = [(8, 9, 14), (240, 236, 226), (222, 182, 96), (176, 40, 36)]
-OLD_PREVIEW = [(0, 0, 0), (255, 255, 255), (220, 175, 40), (200, 45, 45)]
-
-
-def old_classify(r: float, g: float, b: float) -> int:
-    if r + g + b < 90:
-        return 0
-    if r > 120 and r > g + 50 and r > b + 50 and g < 110:
-        return 3
-    if r > 90 and g > 70 and (g + 30) > b and r + g > 2.2 * b:
-        return 2
-    if r > 160 and g > 160:
-        return 1
-    if max(r, g, b) < 140:
-        return 0
-    best_i = 0
-    best_d = 1e18
-    for i, (pr, pg, pb) in enumerate(OLD_PALETTE):
-        d = (r - pr) ** 2 + (g - pg) ** 2 + (b - pb) ** 2
-        if d < best_d:
-            best_d = d
-            best_i = i
-    return best_i
-
-
-def quantize_old(im: Image.Image) -> list[int]:
-    w, h = im.size
-    px = im.convert("RGB").load()
-    err = [[0.0, 0.0, 0.0] for _ in range(w * h)]
-    codes = [0] * (w * h)
-    for y in range(h):
-        for x in range(w):
-            i = y * w + x
-            r = px[x, y][0] + err[i][0]
-            g = px[x, y][1] + err[i][1]
-            b = px[x, y][2] + err[i][2]
-            code = old_classify(r, g, b)
-            codes[i] = code
-            pr, pg, pb = OLD_PREVIEW[code]
-            er, eg, eb = r - pr, g - pg, b - pb
-
-            def add(nx: int, ny: int, fr: float) -> None:
-                if 0 <= nx < w and 0 <= ny < h:
-                    j = ny * w + nx
-                    err[j][0] += er * fr
-                    err[j][1] += eg * fr
-                    err[j][2] += eb * fr
-
-            add(x + 1, y, 7 / 16)
-            add(x - 1, y + 1, 3 / 16)
-            add(x, y + 1, 5 / 16)
-            add(x + 1, y + 1, 1 / 16)
-    return codes
-
 
 def paint_codes(codes: list[int], w: int, h: int, table: list[tuple[int, int, int]]) -> Image.Image:
     out = Image.new("RGB", (w, h))
@@ -91,11 +41,14 @@ def cover_fit_portrait(im: Image.Image) -> Image.Image:
     return cropped.resize((LOCK_W, LOCK_H), Image.Resampling.LANCZOS)
 
 
-def side_by_side(left: Image.Image, right: Image.Image) -> Image.Image:
+def side_by_side(*panels: Image.Image) -> Image.Image:
     gap = 8
-    out = Image.new("RGB", (left.width + gap + right.width, max(left.height, right.height)), (32, 32, 36))
-    out.paste(left, (0, 0))
-    out.paste(right, (left.width + gap, 0))
+    width = sum(p.width for p in panels) + gap * (len(panels) - 1)
+    out = Image.new("RGB", (width, max(p.height for p in panels)), (32, 32, 36))
+    x = 0
+    for p in panels:
+        out.paste(p, (x, 0))
+        x += p.width + gap
     return out
 
 
@@ -108,13 +61,13 @@ def main() -> int:
     for src in args.images:
         im = cover_fit_portrait(Image.open(src).convert("RGB"))
         stem = src.stem
-        old_codes = quantize_old(im)
-        new_codes, _ = newq.quantize(im, dither=True, boost=False)
+        old_codes, _ = newq.quantize(im, dither=True, mode="classic")
+        new_codes, _ = newq.quantize(im, dither=True, mode="clean")
         before = paint_codes(old_codes, LOCK_W, LOCK_H, INK)
         after = paint_codes(new_codes, LOCK_W, LOCK_H, INK)
         before.save(args.out_dir / f"{stem}-before.png")
         after.save(args.out_dir / f"{stem}-after.png")
-        side_by_side(before, after).save(args.out_dir / f"{stem}-compare.png")
+        side_by_side(im, before, after).save(args.out_dir / f"{stem}-compare.png")
         print(stem, "done")
     return 0
 

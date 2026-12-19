@@ -5,12 +5,21 @@ Palette (epd_driver.h): 0 black, 1 white, 2 yellow, 3 red
 Packing: 4 pixels/byte, MSB-first (same as gfx_set_pixel).
 Default size: 552×768 (GFX_W × GFX_H).
 
-Dither: Floyd–Steinberg in sRGB with classify-style ink pick; errors target INK_SRGB at ERROR_STRENGTH.
+Two modes (the 传书 page has a JS port of both; tools/check_web_quantize.py checks they match):
+
+  clean (default)  auto levels + chroma-aware saturation, then every colour is mapped into the
+                   gamut the four inks can actually mix (the BWRY tetrahedron), then serpentine
+                   Floyd–Steinberg that only uses the inks that colour needs. Errors stay bounded,
+                   so out-of-gamut blues/greens no longer turn into yellow/red speckle, near-white
+                   and grey areas stay free of colour dots, and photos lose the yellow cast.
+  fine             same as clean with full error diffusion: truest colour, slightly more grain.
+  classic          the previous quantizer: rule classify + 62% Floyd–Steinberg toward INK_SRGB.
 """
 
 from __future__ import annotations
 
 import argparse
+import math
 import sys
 from pathlib import Path
 
@@ -98,7 +107,7 @@ def pick_ink(r: float, g: float, b: float) -> int:
     return classify_ink(r, g, b)
 
 
-def quantize(im: Image.Image, dither: bool = True, boost: bool = False) -> tuple[list[int], Image.Image]:
+def quantize_classic(im: Image.Image, dither: bool = True, boost: bool = False) -> tuple[list[int], Image.Image]:
     w, h = im.size
     src = im.convert("RGB")
     px = src.load()
@@ -142,6 +151,256 @@ def quantize(im: Image.Image, dither: bool = True, boost: bool = False) -> tuple
     return codes, out
 
 
+# ---------------------------------------------------------------------------
+# clean mode
+#
+# Float maths below is written so the JS port (web/index.html) does the same IEEE operations in
+# the same order: no ** / pow, only + - * / and sqrt. Keep both in step.
+
+CLEAN_LEVELS_LO = 0.005  # auto-levels clip fraction, dark end
+CLEAN_LEVELS_HI = 0.005  # auto-levels clip fraction, light end
+CLEAN_LEVELS_LO_MAX = 48  # never treat a luma above this as the black point
+CLEAN_LEVELS_HI_MIN = 200  # never treat a luma below this as the white point
+CLEAN_OUT_LO = 0.0
+CLEAN_OUT_HI = 270.0  # >255: the lightest ~6% of the range lands on paper white, so pale
+#                       backgrounds come out clean instead of sprinkled with black dots
+CLEAN_SAT = 1.3  # saturation gain for clearly coloured pixels
+CLEAN_CHROMA_KNEE = 16.0  # chroma below ~this is damped, so faint tints (greyish walls,
+#                           paper, skin highlights) do not get stray red/yellow dots
+CLEAN_GAMUT_WL = 3.0  # luma weight when mapping a colour into the ink gamut (keep lightness)
+CLEAN_PICK_WL = 2.5  # luma weight when choosing the ink (prefer inks of similar lightness)
+CLEAN_MIN_INK = 0.05  # yellow/red share below this is dropped from a pixel's target mix
+CLEAN_ERR_STRENGTH = 0.85  # "clean": spread 85% of each error, a bit less grain
+FINE_ERR_STRENGTH = 1.0  # "fine": full error diffusion, truest colour, a little more grain
+CLEAN_ERR_CLAMP = 255.0
+_CLEAN_FS = ((1, 0, 7.0 / 16.0), (-1, 1, 3.0 / 16.0), (0, 1, 5.0 / 16.0), (1, 1, 1.0 / 16.0))
+_FACES = ((0, 1, 2), (0, 1, 3), (0, 2, 3), (1, 2, 3))
+
+
+def _opp(r: float, g: float, b: float, wl: float) -> tuple[float, float, float]:
+    """Opponent space: weighted luma, red–green, yellow–blue. Linear, so the ink gamut stays a
+    tetrahedron and barycentric weights carry straight back to RGB."""
+    return ((0.299 * r + 0.587 * g + 0.114 * b) * wl, r - g, (r + g) * 0.5 - b)
+
+
+def _dot(a: tuple[float, float, float], b: tuple[float, float, float]) -> float:
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+
+
+def _sub(a, b) -> tuple[float, float, float]:
+    return (a[0] - b[0], a[1] - b[1], a[2] - b[2])
+
+
+def _closest_on_triangle(p, a, b, c) -> tuple[float, float, float]:
+    """Barycentric (u, v, w) of the point of triangle abc closest to p (Ericson, RTCD 5.1.5)."""
+    ab = _sub(b, a)
+    ac = _sub(c, a)
+    ap = _sub(p, a)
+    d1 = _dot(ab, ap)
+    d2 = _dot(ac, ap)
+    if d1 <= 0.0 and d2 <= 0.0:
+        return (1.0, 0.0, 0.0)
+    bp = _sub(p, b)
+    d3 = _dot(ab, bp)
+    d4 = _dot(ac, bp)
+    if d3 >= 0.0 and d4 <= d3:
+        return (0.0, 1.0, 0.0)
+    vc = d1 * d4 - d3 * d2
+    if vc <= 0.0 and d1 >= 0.0 and d3 <= 0.0:
+        v = d1 / (d1 - d3)
+        return (1.0 - v, v, 0.0)
+    cp = _sub(p, c)
+    d5 = _dot(ab, cp)
+    d6 = _dot(ac, cp)
+    if d6 >= 0.0 and d5 <= d6:
+        return (0.0, 0.0, 1.0)
+    vb = d5 * d2 - d1 * d6
+    if vb <= 0.0 and d2 >= 0.0 and d6 <= 0.0:
+        w = d2 / (d2 - d6)
+        return (1.0 - w, 0.0, w)
+    va = d3 * d6 - d5 * d4
+    if va <= 0.0 and (d4 - d3) >= 0.0 and (d5 - d6) >= 0.0:
+        w = (d4 - d3) / ((d4 - d3) + (d5 - d6))
+        return (0.0, 1.0 - w, w)
+    denom = 1.0 / (va + vb + vc)
+    v = vb * denom
+    w = vc * denom
+    return (1.0 - v - w, v, w)
+
+
+class _Gamut:
+    def __init__(self) -> None:
+        self.p = [_opp(r, g, b, CLEAN_GAMUT_WL) for (r, g, b) in INK_SRGB]
+        self.s = [_opp(r, g, b, CLEAN_PICK_WL) for (r, g, b) in INK_SRGB]
+        p0, p1, p2, p3 = self.p
+        e1, e2, e3 = _sub(p1, p0), _sub(p2, p0), _sub(p3, p0)
+        # Inverse of the 3×3 matrix whose columns are e1, e2, e3.
+        a, b, c = e1[0], e2[0], e3[0]
+        d, e, f = e1[1], e2[1], e3[1]
+        g, h, i = e1[2], e2[2], e3[2]
+        det = a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g)
+        self.inv = (
+            ((e * i - f * h) / det, (c * h - b * i) / det, (b * f - c * e) / det),
+            ((f * g - d * i) / det, (a * i - c * g) / det, (c * d - a * f) / det),
+            ((d * h - e * g) / det, (b * g - a * h) / det, (a * e - b * d) / det),
+        )
+
+    def weights(self, q: tuple[float, float, float]) -> list[float]:
+        """Ink weights of the in-gamut colour nearest to q (q itself when it is inside)."""
+        p = self.p
+        d = _sub(q, p[0])
+        inv = self.inv
+        w1 = inv[0][0] * d[0] + inv[0][1] * d[1] + inv[0][2] * d[2]
+        w2 = inv[1][0] * d[0] + inv[1][1] * d[1] + inv[1][2] * d[2]
+        w3 = inv[2][0] * d[0] + inv[2][1] * d[1] + inv[2][2] * d[2]
+        w0 = 1.0 - w1 - w2 - w3
+        if w0 >= 0.0 and w1 >= 0.0 and w2 >= 0.0 and w3 >= 0.0:
+            return [w0, w1, w2, w3]
+        best = [1.0, 0.0, 0.0, 0.0]
+        best_d = 1e30
+        for fa, fb, fc in _FACES:
+            u, v, w = _closest_on_triangle(q, p[fa], p[fb], p[fc])
+            x0 = u * p[fa][0] + v * p[fb][0] + w * p[fc][0] - q[0]
+            x1 = u * p[fa][1] + v * p[fb][1] + w * p[fc][1] - q[1]
+            x2 = u * p[fa][2] + v * p[fb][2] + w * p[fc][2] - q[2]
+            dd = x0 * x0 + x1 * x1 + x2 * x2
+            if dd < best_d:
+                best_d = dd
+                best = [0.0, 0.0, 0.0, 0.0]
+                best[fa] = u
+                best[fb] = v
+                best[fc] = w
+        return best
+
+
+def clean_levels(pixels: list[tuple[int, int, int]]) -> tuple[int, int]:
+    """Black/white points from the integer luma histogram, clipping CLEAN_LEVELS_* each end."""
+    hist = [0] * 256
+    for r, g, b in pixels:
+        hist[(77 * r + 150 * g + 29 * b + 128) >> 8] += 1
+    n = len(pixels)
+    lo, acc = 0, 0
+    for v in range(256):
+        acc += hist[v]
+        if acc > n * CLEAN_LEVELS_LO:
+            lo = v
+            break
+    hi, acc = 255, 0
+    for v in range(255, -1, -1):
+        acc += hist[v]
+        if acc > n * CLEAN_LEVELS_HI:
+            hi = v
+            break
+    return min(lo, CLEAN_LEVELS_LO_MAX), max(hi, CLEAN_LEVELS_HI_MIN)
+
+
+def quantize_clean(
+    im: Image.Image, dither: bool = True, strength: float = CLEAN_ERR_STRENGTH
+) -> tuple[list[int], Image.Image]:
+    w, h = im.size
+    rgb = im.convert("RGB")
+    pixels = list(getattr(rgb, "get_flattened_data", rgb.getdata)())
+    gam = _Gamut()
+    lo, hi = clean_levels(pixels)
+    scale = (CLEAN_OUT_HI - CLEAN_OUT_LO) / (hi - lo)
+    cache: dict[tuple[int, int, int], tuple[float, float, float, int]] = {}
+    targets: list[tuple[float, float, float, int]] = [None] * (w * h)  # type: ignore[list-item]
+    for idx, px in enumerate(pixels):
+        t = cache.get(px)
+        if t is None:
+            r = CLEAN_OUT_LO + (px[0] - lo) * scale
+            g = CLEAN_OUT_LO + (px[1] - lo) * scale
+            b = CLEAN_OUT_LO + (px[2] - lo) * scale
+            y = 0.299 * r + 0.587 * g + 0.114 * b
+            cr = r - g
+            cb = (r + g) * 0.5 - b
+            cc = math.sqrt(cr * cr + cb * cb)
+            f = CLEAN_SAT * cc / (cc + CLEAN_CHROMA_KNEE)
+            r = y + (r - y) * f
+            g = y + (g - y) * f
+            b = y + (b - y) * f
+            wt = gam.weights(_opp(r, g, b, CLEAN_GAMUT_WL))
+            # Drop a tiny yellow/red share: it would only sprinkle isolated colour dots.
+            if wt[2] < CLEAN_MIN_INK:
+                wt[2] = 0.0
+            if wt[3] < CLEAN_MIN_INK:
+                wt[3] = 0.0
+            sw = wt[0] + wt[1] + wt[2] + wt[3]
+            w0, w1, w2, w3 = wt[0] / sw, wt[1] / sw, wt[2] / sw, wt[3] / sw
+            k, wh, ye, re = INK_SRGB
+            tr = w0 * k[0] + w1 * wh[0] + w2 * ye[0] + w3 * re[0]
+            tg = w0 * k[1] + w1 * wh[1] + w2 * ye[1] + w3 * re[1]
+            tb = w0 * k[2] + w1 * wh[2] + w2 * ye[2] + w3 * re[2]
+            mask = 3 | (4 if w2 > 0.0 else 0) | (8 if w3 > 0.0 else 0)  # bit k: ink k allowed
+            t = (tr, tg, tb, mask)
+            cache[px] = t
+        targets[idx] = t
+
+    sel = gam.s
+    err = [0.0] * (w * h * 3)
+    codes = [0] * (w * h)
+    lim = CLEAN_ERR_CLAMP
+    for y in range(h):
+        rev = (y & 1) == 1
+        for xi in range(w):
+            x = w - 1 - xi if rev else xi
+            i = y * w + x
+            tr, tg, tb, mask = targets[i]
+            r = tr + err[i * 3]
+            g = tg + err[i * 3 + 1]
+            b = tb + err[i * 3 + 2]
+            ql, qa, qb = _opp(r, g, b, CLEAN_PICK_WL)
+            best = 0
+            best_d = 1e30
+            for k in range(4):
+                if not (mask >> k) & 1:
+                    continue
+                s = sel[k]
+                dl, da, db = ql - s[0], qa - s[1], qb - s[2]
+                d = dl * dl + da * da + db * db
+                if d < best_d:
+                    best_d = d
+                    best = k
+            codes[i] = best
+            if not dither:
+                continue
+            ink = INK_SRGB[best]
+            er = (r - ink[0]) * strength
+            eg = (g - ink[1]) * strength
+            eb = (b - ink[2]) * strength
+            for dx, dy, fr in _CLEAN_FS:
+                nx = x - dx if rev else x + dx
+                ny = y + dy
+                if 0 <= nx < w and ny < h:
+                    j = (ny * w + nx) * 3
+                    v = err[j] + er * fr
+                    err[j] = lim if v > lim else -lim if v < -lim else v
+                    v = err[j + 1] + eg * fr
+                    err[j + 1] = lim if v > lim else -lim if v < -lim else v
+                    v = err[j + 2] + eb * fr
+                    err[j + 2] = lim if v > lim else -lim if v < -lim else v
+
+    out = Image.new("RGB", (w, h))
+    out.putdata([INK_SRGB[c] for c in codes])
+    return codes, out
+
+
+MODES = ("clean", "fine", "classic")
+
+
+def quantize(
+    im: Image.Image, dither: bool = True, boost: bool = False, mode: str = "clean"
+) -> tuple[list[int], Image.Image]:
+    """mode 'clean' (default), 'fine' or 'classic'; boost only applies to classic."""
+    if mode == "classic":
+        return quantize_classic(im, dither=dither, boost=boost)
+    if mode == "clean":
+        return quantize_clean(im, dither=dither, strength=CLEAN_ERR_STRENGTH)
+    if mode == "fine":
+        return quantize_clean(im, dither=dither, strength=FINE_ERR_STRENGTH)
+    raise ValueError(f"unknown mode {mode!r}")
+
+
 def pack_2bpp(codes: list[int], w: int, h: int) -> bytes:
     if w % 4 != 0:
         raise ValueError(f"width {w} must be multiple of 4")
@@ -167,7 +426,8 @@ def main() -> int:
     ap.add_argument("--width", type=int, default=LOCK_W)
     ap.add_argument("--height", type=int, default=LOCK_H)
     ap.add_argument("--no-dither", action="store_true")
-    ap.add_argument("--boost", action="store_true", help="mild contrast/saturation before quantize")
+    ap.add_argument("--mode", choices=MODES, default="clean", help="clean (default), fine or classic")
+    ap.add_argument("--boost", action="store_true", help="classic mode only: mild contrast/saturation")
     ap.add_argument("--preview", type=Path, default=None, help="write RGB preview PNG")
     args = ap.parse_args()
 
@@ -176,7 +436,7 @@ def main() -> int:
         im = im.resize((args.width, args.height), Image.Resampling.LANCZOS)
         print(f"resized → {args.width}x{args.height}", file=sys.stderr)
 
-    codes, preview = quantize(im, dither=not args.no_dither, boost=args.boost)
+    codes, preview = quantize(im, dither=not args.no_dither, boost=args.boost, mode=args.mode)
     blob = pack_2bpp(codes, args.width, args.height)
     args.dst.parent.mkdir(parents=True, exist_ok=True)
     args.dst.write_bytes(blob)
