@@ -131,6 +131,8 @@ void ui_request_flush(ui_state_t *ui);
 
 /** Handle one input event; may change screen / start transfer. */
 void ui_handle_event(ui_state_t *ui, const input_event_t *ev);
+/** Wash the page (fast black → white) every `n` page turns; 0 = never. */
+void ui_set_wash_every(int n);
 
 /**
  * Periodic tick: coalesce bookshelf / menu cursor redraws (~400 ms after last

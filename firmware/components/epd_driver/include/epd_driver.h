@@ -142,22 +142,25 @@ esp_err_t epd_display_partial_fast(int x, int y, int w, int h, const uint8_t *da
 
 
 /*
- * Fast-refresh warm path. After the first fast refresh the COG keeps the
- * fast-LUT register set and the R20 waveform across POF/PON, so later fast
- * refreshes skip the hardware reset, the register writes and (when the
- * waveform is unchanged) the 2 KB R20 upload. Any OTP refresh, partial
- * refresh, waveform rail change or error goes back to a full init.
+ * Fast-refresh warm path. After one full fast init (hardware reset +
+ * registers), later fast refreshes skip only the reset and its delays; every
+ * register and the R20 waveform are still written, then PON. Any OTP refresh,
+ * partial refresh, waveform rail change or error goes back to a full init.
  */
 /** Enable / disable the warm path (Kconfig EPD_FAST_KEEP_INIT is the default). */
 void epd_fast_set_keep_init(bool on);
 bool epd_fast_get_keep_init(void);
 /**
- * Power the panel on now for the fast refresh that follows (the caller then
- * renders the page while the charge pumps start). No-op unless the warm path
+ * Write the fast registers and power the panel on now for the fast refresh
+ * that follows (the caller then renders the page while the pumps start). No-op unless the warm path
  * is ready. The next epd_display_fast() must follow; otherwise call
  * epd_fast_cancel_warmup() to power off again.
  */
 void epd_fast_warmup(void);
+/** BUSY interrupt + pipelined frame DMA (on by default); off = old polling and
+ *  one SPI transaction per row, for comparison (bench `fastio 0|1`). */
+void epd_set_fast_io(bool on);
+bool epd_get_fast_io(void);
 void epd_fast_cancel_warmup(void);
 
 /*

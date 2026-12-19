@@ -1,0 +1,14 @@
+menu "eReader UI"
+
+    config EREADER_WASH_EVERY
+        int "Fast black/white wash every N page turns (0 = off)"
+        default 0
+        range 0 1000
+        help
+            Every N page turns the page is redrawn through a fast black and a
+            fast white frame first (~1 s instead of ~0.5 s) to clear ghosting.
+            0 keeps the old behaviour (washes only on chapter jumps and when
+            leaving other screens). Also settable at run time with the bench
+            command `washevery N`.
+
+endmenu

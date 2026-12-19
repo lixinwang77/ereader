@@ -3375,6 +3375,15 @@ static void bookshelf_page(ui_state_t *ui, int delta)
     ui_request_flush(ui);
 }
 
+/* Fast black/white wash every N page turns (0 = off; bench `washevery N`). */
+static int s_wash_every = CONFIG_EREADER_WASH_EVERY;
+
+void ui_set_wash_every(int n)
+{
+    s_wash_every = n < 0 ? 0 : n;
+    ESP_LOGW(TAG, "ghost wash every %d page turns%s", s_wash_every, s_wash_every ? "" : " (off)");
+}
+
 static void reading_turn(ui_state_t *ui, int delta)
 {
     if (lz_active(ui)) {
@@ -3404,6 +3413,9 @@ static void reading_turn(ui_state_t *ui, int delta)
     if (UI_GHOST_CLEAR_EVERY > 0 && ui->ghost_turns >= UI_GHOST_CLEAR_EVERY) {
         mode = FLUSH_OTP_FULL;
         ESP_LOGI(TAG, "ghost clear OTP after %d turns", ui->ghost_turns);
+    } else if (s_wash_every > 0 && ui->ghost_turns >= s_wash_every) {
+        mode = FLUSH_CLEAN_FAST; /* black → white → page, ~1 s */
+        ESP_LOGI(TAG, "ghost wash after %d turns", ui->ghost_turns);
     }
     (void)flush_screen_mode(ui, mode);
 }

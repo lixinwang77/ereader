@@ -50,14 +50,15 @@ menu "eReader EPD driver"
             16 MHz (Natsuki used ~15.6 MHz); fast frame write ~87 ms. 4 MHz also works.
 
     config EPD_FAST_KEEP_INIT
-        bool "Keep the panel initialised between fast refreshes"
+        bool "Skip the panel reset between fast refreshes"
         default y
         help
-            After one full init the COG keeps the fast-LUT registers and the
-            R20 waveform across power off / on, so page turns skip the reset
-            (~110 ms of delays), the register writes and the 2 KB R20 upload.
-            OTP refreshes, partial refreshes and errors still do a full init.
-            Also switchable at run time with the bench command `keepinit 0|1`.
+            After one full init (hardware reset + registers), later fast
+            refreshes skip the reset and its ~140 ms of delays; registers and
+            the R20 waveform are still written every time, so the COG state
+            matches a full init. OTP refreshes, partial refreshes and errors
+            still do a full init. Also switchable at run time with the bench
+            command `keepinit 0|1`.
 
     config EPD_FAST_REINIT_EVERY
         int "Full init every N fast refreshes (0 = never)"

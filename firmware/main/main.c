@@ -164,7 +164,9 @@ static bool boot_resume(ui_state_t *ui, bool after_low_battery)
  *   posterpll HEX           OTP PLL for the lock-screen poster (0 = dynamic)
  *   inv                     next fast refresh drives every pixel
  *   pagetime 0|1            per-stage timing line for every fast refresh
- *   keepinit 0|1            fast refresh warm path (skip re-init) off / on
+ *   keepinit 0|1            fast refresh warm path (skip the panel reset) off / on
+ *   fastio 0|1              BUSY interrupt + frame DMA pipeline off / on
+ *   washevery N             black/white wash every N page turns (0 = off)
  *   sleep 0|1               disable / enable the idle sleep
  *   bat                     battery voltage, charge and USB state
  *   lowbat                  run the low-battery path now (screen + sleep)
@@ -272,6 +274,10 @@ static bool bench_poll(ui_state_t *ui)
             epd_fast_set_keep_init(a != 0);
         } else if (!strcmp(line, "keepinit")) {
             ESP_LOGW(TAG, "bench keepinit %d", (int)epd_fast_get_keep_init());
+        } else if (sscanf(line, "fastio %d", &a) == 1) {
+            epd_set_fast_io(a != 0);
+        } else if (sscanf(line, "washevery %d", &a) == 1) {
+            ui_set_wash_every(a);
         } else if (!strcmp(line, "bat")) {
             power_battery_poll();
             power_battery_log();
