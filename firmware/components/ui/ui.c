@@ -132,7 +132,7 @@ static void on_toc_scan_progress(void *ctx, uint32_t done, uint32_t total)
     shelf_stream_index_progress(ctx, done, total);
 }
 
-#define UI_MENU_ROWS  9
+#define UI_MENU_ROWS  8
 #define UI_LIST_ROWS  10
 
 static int64_t now_ms(void)
@@ -581,23 +581,9 @@ static void persist_settings(ui_state_t *ui)
         .font_scale = (uint8_t)ui->font_scale,
         .line_extra = (uint8_t)ui->line_extra,
         .clean_every = (uint8_t)ui->clean_every,
-        .flags = (uint8_t)((ui->refresh_scheme ? STORAGE_READ_FLAG_FAST_TURN : 0) |
-                           (ui->show_turn_ms ? STORAGE_READ_FLAG_SHOW_TIME : 0) |
-                           ((ui->refresh_scheme << STORAGE_READ_SCHEME_SHIFT) &
-                            STORAGE_READ_SCHEME_MASK)),
+        .flags = (uint8_t)(ui->show_turn_ms ? STORAGE_READ_FLAG_SHOW_TIME : 0),
     };
     (void)storage_save_read_settings(&s);
-}
-
-/* 刷新方案 A–D for comparing ghosting and sharpness on the device; A is the
- * driver as before PR #60 (see epd_fast_scheme_t). */
-static const char *const k_scheme_labels[EPD_FAST_SCHEME_COUNT] = {
-    "A 原来", "B 快速", "C 快速+擦白加强", "D 快速+刷黑减轻",
-};
-
-static void apply_refresh_scheme(ui_state_t *ui)
-{
-    epd_fast_set_scheme(ui->refresh_scheme);
 }
 
 /* Page geometry for the reader, from the current font and spacing. */
@@ -932,7 +918,7 @@ static void render_read_menu(ui_state_t *ui)
     font_draw_text(g, UI_MARGIN_X, panel_top + 8, "阅读菜单", &hdr, 0);
 
     const char *labels[UI_MENU_ROWS] = {"目录", "书签", "跳转进度", "字号", "行距", "清屏",
-                                        "刷新方案", "显示翻页耗时", "返回阅读"};
+                                        "显示翻页耗时", "返回阅读"};
     char right[24];
     for (int i = 0; i < UI_MENU_ROWS; i++) {
         int y = panel_top + 28 + i * UI_ROW_H;
@@ -944,8 +930,6 @@ static void render_read_menu(ui_state_t *ui)
         } else if (i == 5) {
             clean_label(ui->clean_every, right, sizeof(right));
         } else if (i == 6) {
-            snprintf(right, sizeof(right), "%s", k_scheme_labels[ui->refresh_scheme]);
-        } else if (i == 7) {
             snprintf(right, sizeof(right), "%s", ui->show_turn_ms ? "开" : "关");
         }
         draw_menu_row(g, y, labels[i], right, ui->menu_cursor == i);
@@ -1485,13 +1469,8 @@ esp_err_t ui_init(ui_state_t *ui)
         ui->font_scale = s.font_scale;
         ui->line_extra = s.line_extra;
         ui->clean_every = s.clean_every;
-        ui->refresh_scheme = (s.flags & STORAGE_READ_SCHEME_MASK) >> STORAGE_READ_SCHEME_SHIFT;
-        if (ui->refresh_scheme == 0 && (s.flags & STORAGE_READ_FLAG_FAST_TURN)) {
-            ui->refresh_scheme = EPD_FAST_SCHEME_FAST; /* saved by the 快速翻页 switch */
-        }
         ui->show_turn_ms = (s.flags & STORAGE_READ_FLAG_SHOW_TIME) != 0;
     }
-    apply_refresh_scheme(ui);
     /* Native fonts replace the scaled 16 px font for the reading body:
      * map old ×1/×2/×3 settings onto 32/36/40 px when the files exist. */
     if (ui->font_scale < FONT_EXT_MIN_PX) {
@@ -2269,18 +2248,12 @@ static void handle_event(ui_state_t *ui, const input_event_t *ev)
                 cycle_clean_every(ui);
                 (void)flush_screen_mode(ui, FLUSH_PARTIAL_FAST);
                 break;
-            case 6: /* 刷新方案: Home cycles A → B → C → D */
-                ui->refresh_scheme = (ui->refresh_scheme + 1) % EPD_FAST_SCHEME_COUNT;
-                apply_refresh_scheme(ui);
-                persist_settings(ui);
-                (void)flush_screen_mode(ui, FLUSH_PARTIAL_FAST);
-                break;
-            case 7: /* 显示翻页耗时: footer shows the last turn's ms */
+            case 6: /* 显示翻页耗时: footer shows the last turn's ms */
                 ui->show_turn_ms = !ui->show_turn_ms;
                 persist_settings(ui);
                 (void)flush_screen_mode(ui, FLUSH_PARTIAL_FAST);
                 break;
-            case 8:
+            case 7:
             default:
                 return_to_reading(ui);
                 break;

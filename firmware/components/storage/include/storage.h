@@ -101,10 +101,7 @@ typedef struct {
     uint8_t flags;        /* STORAGE_READ_FLAG_*; missing in older 2/3-byte files (→ 0) */
 } storage_read_settings_t;
 
-#define STORAGE_READ_FLAG_FAST_TURN 0x01 /* set whenever the refresh scheme isn't A */
 #define STORAGE_READ_FLAG_SHOW_TIME 0x02 /* footer shows the last page-turn time */
-#define STORAGE_READ_SCHEME_SHIFT   4    /* bits 4-5: 刷新方案 A–D (0–3) */
-#define STORAGE_READ_SCHEME_MASK    0x30
 
 /** Global reading prefs: typography and wash interval (LittleFS/SD under books dir). */
 esp_err_t storage_load_read_settings(storage_read_settings_t *out);

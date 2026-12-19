@@ -156,7 +156,6 @@ static bool s_pon_saw_low;
 static int64_t s_pon_t0_us;
 static bool s_pon_warned;
 
-static int s_fast_scheme;
 
 static void fast_mark_cold(void)
 {
@@ -169,29 +168,7 @@ static bool fast_warm_usable(void)
            (FAST_REINIT_EVERY == 0 || s_warm_refreshes < (uint32_t)FAST_REINIT_EVERY);
 }
 
-static bool s_fast_io;
-
-void epd_fast_set_scheme(int scheme)
-{
-    if (scheme < 0 || scheme >= EPD_FAST_SCHEME_COUNT) {
-        scheme = EPD_FAST_SCHEME_NORMAL;
-    }
-    s_fast_scheme = scheme;
-    s_keep_init = scheme != EPD_FAST_SCHEME_NORMAL;
-    s_fast_io = scheme != EPD_FAST_SCHEME_NORMAL;
-    /* Waveform per scheme; A and B keep the defaults (P16, VSN_1 0x3A). A
-     * VSN_1 change re-runs the full init by itself (s_warm_vsn1). */
-    s_wave_black = scheme == EPD_FAST_SCHEME_LIGHT_BLACK ? 12 : 16;
-    s_wave_vsn1 = scheme == EPD_FAST_SCHEME_STRONG_WHITE ? 0x44 : 0x3A;
-    s_fast_warm = false; /* next fast refresh does a full init with the new settings */
-    ESP_LOGW(TAG, "fast refresh scheme %c (keep_init=%d P%d VSN_1=0x%02X)", 'A' + scheme,
-             (int)s_keep_init, s_wave_black, s_wave_vsn1);
-}
-
-int epd_fast_get_scheme(void)
-{
-    return s_fast_scheme;
-}
+static bool s_fast_io = true;
 
 void epd_fast_set_keep_init(bool on)
 {
@@ -601,7 +578,7 @@ static void busy_isr_setup(void)
     s_busy_isr = true;
 }
 
-/* s_fast_io: BUSY interrupt + pipelined frame DMA (menu 刷新方案 / bench `fastio`) */
+/* s_fast_io: BUSY interrupt + pipelined frame DMA (bench `fastio`) */
 
 void epd_set_fast_io(bool on)
 {

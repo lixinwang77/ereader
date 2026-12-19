@@ -51,15 +51,16 @@ menu "eReader EPD driver"
 
     config EPD_FAST_KEEP_INIT
         bool "Skip the panel reset between fast refreshes"
-        default n
+        default y
         help
             After one full init (hardware reset + registers), later fast
             refreshes skip the reset and its ~140 ms of delays; registers and
             the R20 waveform are still written every time, so the COG state
             matches a full init. OTP refreshes, partial refreshes and errors
-            still do a full init. The reading menu item 快速翻页 (saved
-            setting, default off) overrides this at boot; bench `keepinit 0|1`
-            also switches it.
+            still do a full init. Text stays sharper this way (the per-page
+            reset made it slowly fade, user test 2026-12-19); ghosting is
+            left to the periodic wash (清屏). Bench `keepinit 0|1` switches
+            it at run time for debugging.
 
     config EPD_FAST_REINIT_EVERY
         int "Full init every N fast refreshes (0 = never)"

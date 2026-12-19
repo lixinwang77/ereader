@@ -147,27 +147,6 @@ esp_err_t epd_display_partial_fast(int x, int y, int w, int h, const uint8_t *da
  * register and the R20 waveform are still written, then PON. Any OTP refresh,
  * partial refresh, waveform rail change or error goes back to a full init.
  */
-/*
- * Refresh schemes for comparing on the device (reading menu 刷新方案).
- * User tests (12-19): the per-page hardware reset is what fades text (and
- * with it the ghosts); BUSY interrupt / frame DMA / early PON, VCOM to GND
- * and a short reset changed nothing. So B–D skip the reset and differ only
- * in the waveform:
- *   A NORMAL       full reset every page (as before PR #60), P16, VSN_1 0x3A
- *   B FAST         no reset, P16, VSN_1 0x3A
- *   C STRONG_WHITE no reset, white erase rail VSN_1 0x3A → 0x44
- *   D LIGHT_BLACK  no reset, black drive P16 → P12 (text easier to erase)
- * B–D use the BUSY interrupt, pipelined frame write and PON while rendering.
- */
-typedef enum {
-    EPD_FAST_SCHEME_NORMAL = 0,
-    EPD_FAST_SCHEME_FAST,
-    EPD_FAST_SCHEME_STRONG_WHITE,
-    EPD_FAST_SCHEME_LIGHT_BLACK,
-    EPD_FAST_SCHEME_COUNT,
-} epd_fast_scheme_t;
-void epd_fast_set_scheme(int scheme);
-int epd_fast_get_scheme(void);
 
 /** Enable / disable the warm path (Kconfig EPD_FAST_KEEP_INIT is the default). */
 void epd_fast_set_keep_init(bool on);
@@ -180,7 +159,7 @@ bool epd_fast_get_keep_init(void);
  */
 void epd_fast_warmup(void);
 /** BUSY interrupt + pipelined frame DMA (on by default); off = old polling and
- *  one SPI transaction per row, for comparison (bench `fastio 0|1`). */
+ *  one SPI transaction per row, for debugging (bench `fastio 0|1`). */
 void epd_set_fast_io(bool on);
 bool epd_get_fast_io(void);
 void epd_fast_cancel_warmup(void);
