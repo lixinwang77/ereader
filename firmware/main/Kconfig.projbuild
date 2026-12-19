@@ -1,0 +1,17 @@
+menu "eReader debug"
+
+    config EREADER_BENCH_CONSOLE
+        bool "Serial bench console"
+        default y
+        help
+            Read one command per line from the console port (USB Serial/JTAG
+            or UART0) in the main loop: inject keys (n / p / ok / okl / pw / nn),
+            tune the fast waveform and OTP refreshes (wave, touch, wakepll,
+            posterpll, rstms, full, white, inv), print the battery (bat), run
+            the low-battery path (lowbat) and switch idle sleep off (sleep 0).
+            See the list above bench_poll() in main.c.
+
+            Turn off for a build that ignores serial input; the log output is
+            unchanged either way.
+
+endmenu
