@@ -163,6 +163,15 @@
     .chap-list { margin: 0; padding: 0; list-style: none; }
     .chap-list li { font-size: 0.9rem; padding: 0.18rem 0; color: var(--ink); }
     .chap-more { margin: 0.35rem 0 0; font-size: 0.8rem; color: var(--muted); }
+    .chap-all summary { cursor: pointer; }
+    .chap-full {
+      margin: 0.45rem 0 0; padding: 0 0 0 2.2rem; max-height: 50vh; overflow-y: auto;
+      font-size: 0.86rem; color: var(--ink); -webkit-overflow-scrolling: touch;
+    }
+    .chap-full li { padding: 0.15rem 0; }
+    .fail-card { background: var(--note); color: var(--note-ink); }
+    .fail-head { margin: 0 0 0.4rem; font-weight: 700; font-size: 0.9rem; }
+    .fail-list { margin: 0; padding-left: 1.1rem; font-size: 0.84rem; line-height: 1.45; }
     .auto-note {
       margin: 0; padding: 0.75rem 0.85rem; border-radius: 10px;
       background: var(--note); color: var(--note-ink); font-size: 0.84rem; line-height: 1.45;
@@ -323,10 +332,10 @@
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
       </span>
       <p class="drop-title">添加小说</p>
-      <p class="drop-sub">支持 .txt 格式</p>
+      <p class="drop-sub">支持 .txt 和 .epub 格式</p>
       <p class="drop-sub">可多选 · 自动转换编码、识别章节</p>
     </label>
-    <input id="file" type="file" accept=".txt,.ebk,text/plain,application/octet-stream" multiple />
+    <input id="file" type="file" accept=".txt,.epub,.ebk,text/plain,application/epub+zip,application/octet-stream" multiple />
     <div id="shelfStatus" aria-live="polite"></div>
 
     <div class="list-head">
@@ -399,7 +408,15 @@
     /* Long web novels run to thousands of chapters. Keep in sync with UI_CHAPTERS_MAX (ui.c)
        and TRANSFER_META_CHAPTERS_MAX (transfer.c). */
     const CHAPTERS_MAX = 10000;
-    const CHAPTER_RE = /(?:^|\n)[ \t\u3000]*(第[零〇一二三四五六七八九十百千万两0-9０-９]+[章节回部卷集]|Chapter\s+\d+|CHAPTER\s+\d+)[^\n]{0,40}/g;
+    /* Special sections (序章, 楔子, 番外二, 后记 …) count only when they open a short line
+       of their own, so a sentence that merely starts with 尾声 is not a chapter. */
+    const CHAPTER_KW = "序章|序幕|序言|前言|楔子|引子|番外篇|番外|外传|外傳|尾声|尾聲|终章|終章|后记|後記|完本感言";
+    const CHAPTER_KW_RE = new RegExp("^(?:" + CHAPTER_KW + ")");
+    const CHAPTER_KW_LINE_MAX = 30;
+    const CHAPTER_RE = new RegExp(
+      "(?:^|\\n)[ \\t\\u3000]*(第[零〇一二三四五六七八九十百千万两0-9０-９]+[章节回部卷集]|Chapter\\s+\\d+|CHAPTER\\s+\\d+|" +
+      "(?:" + CHAPTER_KW + ")[零〇一二三四五六七八九十百千两0-9０-９]*(?=[ \\t\\u3000:：·.．、\\-—(（【「]|\\r?\\n|$))[^\\n]{0,40}",
+      "g");
 
     const shelfStatusEl = document.getElementById("shelfStatus");
     const booksEl = document.getElementById("books");
@@ -597,7 +614,7 @@
     /** Ensure payload EBK title matches job title before begin/chunk/commit. */
     function ensurePayloadTitle(job) {
       if (job.kind === "txt") {
-        job.payload = packEbk(job.title, job.text, job.chapters);
+        job.payload = packEbk(job.title, job.text, job.chapters, job.author);
         job.bytes = job.payload.length;
         return;
       }
@@ -678,7 +695,9 @@
         if (text[start] === "\n") start += 1;
         while (start < text.length && (text[start] === " " || text[start] === "\t" || text[start] === "\u3000")) start++;
         const lineEnd = text.indexOf("\n", start);
-        const title = text.slice(start, lineEnd < 0 ? start + 40 : lineEnd).trim().slice(0, 40);
+        const line = text.slice(start, lineEnd < 0 ? text.length : lineEnd).trim();
+        if (CHAPTER_KW_RE.test(line) && line.length > CHAPTER_KW_LINE_MAX) continue;
+        const title = line.slice(0, 40);
         if (!title) continue;
         if (offsets.length && start <= offsets[offsets.length - 1]) continue;
         offsets.push(start);
@@ -709,9 +728,9 @@
       return { titles, offsets };
     }
 
-    function packEbk(title, text, chapters) {
+    function packEbk(title, text, chapters, authorName) {
       const titleBytes = new TextEncoder().encode(title);
-      const author = new TextEncoder().encode("");
+      const author = new TextEncoder().encode(authorName || "");
       const textBytes = new TextEncoder().encode(text);
       const textCrc = crc32(textBytes);
       const chap = chapters && chapters.titles.length
@@ -739,6 +758,631 @@
         u32(textCrc),
       ]);
       return cat([header, toc, textBytes]);
+    }
+
+    /* ---------- EPUB import ----------
+       Unzips with the browser's own DecompressionStream("deflate-raw") (Safari / iOS 16.4+,
+       Chrome 103+, Firefox 113+), so no zip library ships with the page. Reads the OPF
+       spine and the nav / NCX table of contents, turns each XHTML body into plain
+       paragraphs and packs the result into the same .ebk as a TXT import.
+       Errors thrown as EpubError carry a message meant for the user. */
+    class EpubError extends Error {}
+
+    const EPUB_OLD_BROWSER =
+      "这个浏览器读不了 EPUB。请把手机系统升级到 iOS 16.4 以上，或换用新版 Chrome / Safari。";
+    const EPUB_DRM =
+      "这本 EPUB 有版权保护（DRM），网页没法读取。只能导入没加密的 EPUB，比如公版书或自己制作的书。";
+
+    function zipU64(dv, off) {
+      return dv.getUint32(off, true) + dv.getUint32(off + 4, true) * 4294967296;
+    }
+
+    /** Central directory of a ZIP: Map(name -> entry). Handles ZIP64 and prepended data. */
+    function zipEntries(buf) {
+      const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+      const len = buf.length;
+      let eocd = -1;
+      for (let i = len - 22; i >= 0 && i >= len - 22 - 0xffff; i--) {
+        if (buf[i] === 0x50 && dv.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+      }
+      if (eocd < 0) throw new EpubError("不是有效的 EPUB 文件（不是压缩包，可能只是改了扩展名）");
+      let count = dv.getUint16(eocd + 10, true);
+      let cdSize = dv.getUint32(eocd + 12, true);
+      let cdOff = dv.getUint32(eocd + 16, true);
+      let cdEnd = eocd;
+      if (cdOff === 0xffffffff || cdSize === 0xffffffff || count === 0xffff) {
+        const loc = eocd - 20;
+        if (loc >= 0 && dv.getUint32(loc, true) === 0x07064b50) {
+          const z = zipU64(dv, loc + 8);
+          if (z + 56 <= len && dv.getUint32(z, true) === 0x06064b50) {
+            count = zipU64(dv, z + 32);
+            cdSize = zipU64(dv, z + 40);
+            cdOff = zipU64(dv, z + 48);
+            cdEnd = z;
+          }
+        }
+      }
+      /* bytes prepended to the archive shift every stored offset */
+      const shift = Math.max(0, cdEnd - (cdOff + cdSize));
+      const entries = new Map();
+      let p = cdOff + shift;
+      for (let n = 0; n < count && p + 46 <= len; n++) {
+        if (dv.getUint32(p, true) !== 0x02014b50) break;
+        const flags = dv.getUint16(p + 8, true);
+        const method = dv.getUint16(p + 10, true);
+        let csize = dv.getUint32(p + 20, true);
+        let usize = dv.getUint32(p + 24, true);
+        const nlen = dv.getUint16(p + 28, true);
+        const xlen = dv.getUint16(p + 30, true);
+        const clen = dv.getUint16(p + 32, true);
+        let lho = dv.getUint32(p + 42, true);
+        const nameBytes = buf.subarray(p + 46, p + 46 + nlen);
+        let x = p + 46 + nlen;
+        const xEnd = x + xlen;
+        while (x + 4 <= xEnd) {
+          const id = dv.getUint16(x, true);
+          const sz = dv.getUint16(x + 2, true);
+          if (id === 0x0001) {
+            let q = x + 4;
+            if (usize === 0xffffffff && q + 8 <= x + 4 + sz) { usize = zipU64(dv, q); q += 8; }
+            if (csize === 0xffffffff && q + 8 <= x + 4 + sz) { csize = zipU64(dv, q); q += 8; }
+            if (lho === 0xffffffff && q + 8 <= x + 4 + sz) { lho = zipU64(dv, q); q += 8; }
+          }
+          x += 4 + sz;
+        }
+        let name;
+        if (flags & 0x800) {
+          name = new TextDecoder("utf-8").decode(nameBytes);
+        } else {
+          try {
+            name = new TextDecoder("utf-8", { fatal: true }).decode(nameBytes);
+          } catch (_) {
+            name = new TextDecoder("gb18030").decode(nameBytes);
+          }
+        }
+        name = name.replace(/\\/g, "/").replace(/^\/+/, "");
+        entries.set(name, { name, flags, method, csize, usize, lho: lho + shift });
+        p += 46 + nlen + xlen + clen;
+      }
+      if (!entries.size) throw new EpubError("不是有效的 EPUB 文件（压缩包是空的或已损坏）");
+      return entries;
+    }
+
+    async function inflateRaw(data) {
+      if (typeof DecompressionStream !== "function") throw new EpubError(EPUB_OLD_BROWSER);
+      let ds;
+      try {
+        ds = new DecompressionStream("deflate-raw");
+      } catch (_) {
+        throw new EpubError(EPUB_OLD_BROWSER);
+      }
+      const out = await new Response(new Blob([data]).stream().pipeThrough(ds)).arrayBuffer();
+      return new Uint8Array(out);
+    }
+
+    async function zipRead(buf, e) {
+      const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+      if (e.flags & 1) throw new EpubError(EPUB_DRM);
+      if (e.lho + 30 > buf.length || dv.getUint32(e.lho, true) !== 0x04034b50) {
+        throw new EpubError("EPUB 文件已损坏（" + e.name + "）");
+      }
+      const start = e.lho + 30 + dv.getUint16(e.lho + 26, true) + dv.getUint16(e.lho + 28, true);
+      const data = buf.subarray(start, Math.min(buf.length, start + e.csize));
+      if (e.method === 0) return data;
+      if (e.method !== 8) throw new EpubError("EPUB 用了不支持的压缩方式（" + e.name + "）");
+      try {
+        return await inflateRaw(data);
+      } catch (err) {
+        if (err instanceof EpubError) throw err;
+        throw new EpubError("EPUB 文件已损坏，解压失败（" + e.name + "）");
+      }
+    }
+
+    /** Bytes of an XML / XHTML file to a string: BOM, declared encoding, then UTF-8 / GB18030. */
+    function decodeMarkup(bytes) {
+      if (bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
+        return new TextDecoder("utf-8").decode(bytes.subarray(3));
+      }
+      if (sniffUtf16(bytes)) return decodeText(bytes);
+      let head = "";
+      const n = Math.min(bytes.length, 1024);
+      for (let i = 0; i < n; i++) head += String.fromCharCode(bytes[i]);
+      const m = /<\?xml[^>]*?encoding\s*=\s*["']\s*([A-Za-z0-9._:-]+)/i.exec(head) ||
+        /<meta[^>]+charset\s*=\s*["']?\s*([A-Za-z0-9._:-]+)/i.exec(head);
+      const label = m ? m[1].toLowerCase() : "utf-8";
+      if (label !== "utf-8" && label !== "utf8") {
+        try {
+          return new TextDecoder(label).decode(bytes);
+        } catch (_) { /* unknown label: guess below */ }
+      }
+      return decodeText(bytes);
+    }
+
+    const XML_ENTITIES = {
+      nbsp: 160, ensp: 8194, emsp: 8195, thinsp: 8201, zwnj: 8204, zwj: 8205, shy: 173,
+      mdash: 8212, ndash: 8211, hellip: 8230, ldquo: 8220, rdquo: 8221, lsquo: 8216,
+      rsquo: 8217, laquo: 171, raquo: 187, middot: 183, bull: 8226, copy: 169, reg: 174,
+      trade: 8482, times: 215, divide: 247, deg: 176, para: 182, sect: 167, dagger: 8224,
+      Dagger: 8225, prime: 8242, Prime: 8243, larr: 8592, rarr: 8594, uarr: 8593,
+    };
+
+    function parseMarkup(str, type) {
+      const parser = new DOMParser();
+      /* the string is already decoded; a stale encoding="GBK" would only confuse parsers */
+      const src = str.replace(/^(\uFEFF?\s*<\?xml[^>]*?)\s+encoding\s*=\s*["'][^"']*["']/, "$1");
+      const ok = (d) => d && d.documentElement && !d.getElementsByTagName("parsererror").length;
+      let doc = parser.parseFromString(src, type);
+      if (ok(doc)) return doc;
+      /* the usual breakage: HTML entities (&nbsp;) and bare ampersands */
+      const fixed = src.replace(/&(#\d+;|#x[0-9a-fA-F]+;|[A-Za-z][A-Za-z0-9]*;)?/g, (all, ent) => {
+        if (!ent) return "&amp;";
+        if (ent[0] === "#") return all;
+        const name = ent.slice(0, -1);
+        if (/^(amp|lt|gt|quot|apos)$/.test(name)) return all;
+        return XML_ENTITIES[name] ? "&#" + XML_ENTITIES[name] + ";" : "&amp;" + ent;
+      });
+      doc = parser.parseFromString(fixed, type);
+      if (ok(doc)) return doc;
+      return parser.parseFromString(src, "text/html");
+    }
+
+    /** Local tag name, also for "dc:title" from an HTML-mode parse. */
+    function lname(el) {
+      const n = String(el.localName || el.nodeName || "").toLowerCase();
+      const i = n.lastIndexOf(":");
+      return i >= 0 ? n.slice(i + 1) : n;
+    }
+    function elsByName(root, name) {
+      const out = [];
+      const all = root.getElementsByTagName("*");
+      for (let i = 0; i < all.length; i++) if (lname(all[i]) === name) out.push(all[i]);
+      return out;
+    }
+    function childEls(el, name) {
+      const out = [];
+      for (let c = el.firstElementChild; c; c = c.nextElementSibling) {
+        if (!name || lname(c) === name) out.push(c);
+      }
+      return out;
+    }
+    function attr(el, name) {
+      if (!el) return "";
+      let v = el.getAttribute(name);
+      if (v == null && name.indexOf(":") > 0) v = el.getAttribute(name.split(":")[1]);
+      return v == null ? "" : v;
+    }
+    function cleanLine(s) {
+      return String(s || "").replace(/[\s\u00a0\u3000]+/g, " ").trim();
+    }
+
+    function dirOf(path) {
+      const i = path.lastIndexOf("/");
+      return i >= 0 ? path.slice(0, i + 1) : "";
+    }
+    /** Resolve an href against a directory: { path, frag }. */
+    function resolveHref(base, href) {
+      let h = String(href || "").trim();
+      let frag = "";
+      const hash = h.indexOf("#");
+      if (hash >= 0) {
+        frag = h.slice(hash + 1);
+        h = h.slice(0, hash);
+      }
+      try { frag = decodeURIComponent(frag); } catch (_) {}
+      if (/^[a-z][a-z0-9+.-]*:/i.test(h)) return { path: "", frag, external: true };
+      try { h = decodeURIComponent(h); } catch (_) {}
+      const parts = (h.startsWith("/") ? h.slice(1) : base + h).split("/");
+      const out = [];
+      for (const part of parts) {
+        if (part === "" || part === ".") continue;
+        if (part === "..") out.pop();
+        else out.push(part);
+      }
+      return { path: out.join("/"), frag };
+    }
+
+    function epubFile(entries, path) {
+      if (entries.has(path)) return entries.get(path);
+      const low = path.toLowerCase();
+      for (const [k, v] of entries) if (k.toLowerCase() === low) return v;
+      return null;
+    }
+
+    /**
+     * Paths (lower case) that META-INF/encryption.xml says are really encrypted (Adobe ADEPT,
+     * Apple FairPlay, …). Font obfuscation is skipped: the text stays readable. The caller
+     * refuses the book only if a page of text is in the set, so a book with just its
+     * images or fonts locked still imports.
+     */
+    async function epubEncryptedPaths(buf, entries) {
+      if (epubFile(entries, "META-INF/sinf.xml")) throw new EpubError(EPUB_DRM); /* Apple FairPlay */
+      const out = new Set();
+      const enc = epubFile(entries, "META-INF/encryption.xml");
+      if (!enc) return out;
+      const doc = parseMarkup(decodeMarkup(await zipRead(buf, enc)), "application/xml");
+      for (const ed of elsByName(doc, "encrypteddata")) {
+        const method = elsByName(ed, "encryptionmethod")[0];
+        const alg = attr(method, "Algorithm");
+        if (/idpf\.org\/2008\/embedding|ns\.adobe\.com\/pdf\/enc#RC/i.test(alg)) continue;
+        for (const ref of elsByName(ed, "cipherreference")) {
+          out.add(resolveHref("", attr(ref, "URI")).path.toLowerCase());
+        }
+      }
+      return out;
+    }
+
+    /** Table of contents from an EPUB 3 nav document: [{ title, path, frag }]. */
+    function epubNavToc(doc, base) {
+      const navs = elsByName(doc, "nav");
+      let nav = navs.find((n) => /\btoc\b/.test(attr(n, "epub:type")) || attr(n, "role") === "doc-toc");
+      if (!nav) nav = navs[0];
+      if (!nav) return [];
+      const out = [];
+      const walkOl = (ol) => {
+        for (const li of childEls(ol, "li")) {
+          let a = null;
+          let label = null;
+          for (const c of childEls(li)) {
+            const t = lname(c);
+            if (t === "a") { a = c; break; }
+            if (t === "span" && !label) label = c;
+          }
+          if (a) {
+            const r = resolveHref(base, attr(a, "href"));
+            if (!r.external && r.path) out.push({ title: cleanLine(a.textContent), path: r.path, frag: r.frag });
+          } else if (label) {
+            /* heading without a link: it titles the first child entry */
+            out.push({ title: cleanLine(label.textContent), path: null, frag: "" });
+          }
+          for (const sub of childEls(li, "ol")) walkOl(sub);
+        }
+      };
+      const lists = elsByName(nav, "ol");
+      const top = lists.filter((ol) => ol.parentNode === nav);
+      for (const ol of top.length ? top : lists.slice(0, 1)) walkOl(ol);
+      return out;
+    }
+
+    /** Table of contents from an EPUB 2 NCX. */
+    function epubNcxToc(doc, base) {
+      const out = [];
+      const map = elsByName(doc, "navmap")[0];
+      if (!map) return out;
+      const walk = (el) => {
+        for (const np of childEls(el, "navpoint")) {
+          const label = elsByName(np, "navlabel")[0];
+          const text = label ? elsByName(label, "text")[0] : null;
+          const content = childEls(np, "content")[0];
+          const r = resolveHref(base, attr(content, "src"));
+          if (!r.external && r.path) {
+            out.push({ title: cleanLine(text ? text.textContent : ""), path: r.path, frag: r.frag });
+          }
+          walk(np);
+        }
+      };
+      walk(map);
+      return out;
+    }
+
+    const EPUB_BLOCK = new Set([
+      "p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "li", "dt", "dd", "blockquote", "section",
+      "article", "aside", "header", "footer", "nav", "pre", "table", "tr", "caption", "figure",
+      "hr", "ul", "ol", "dl", "main", "address", "center", "tbody", "thead", "tfoot", "body",
+    ]);
+    const EPUB_SKIP = new Set([
+      "head", "script", "style", "noscript", "svg", "math", "img", "image", "figcaption",
+      "template", "object", "video", "audio", "iframe", "button", "input", "select",
+      "textarea", "rt", "rp", "title", "link", "meta",
+    ]);
+    const CJK_CHAR = "[\\u2e80-\\u9fff\\uf900-\\ufaff\\ufe30-\\ufe4f\\uff00-\\uffef\\u3000-\\u303f]";
+    const CJK_WRAP_RE = new RegExp("(" + CJK_CHAR + ")[ \\t]*[\\r\\n]+[ \\t]*(?=" + CJK_CHAR + ")", "g");
+
+    function epubTypeOf(el) {
+      return (attr(el, "epub:type") + " " + attr(el, "role")).toLowerCase();
+    }
+    function isNoteBody(el) {
+      const t = epubTypeOf(el);
+      if (/\b(footnote|endnote|rearnote|note)\b|doc-footnote|doc-endnote/.test(t) && !/noteref/.test(t)) return true;
+      return /\bduokan-footnote-(content|item)\b/.test(attr(el, "class"));
+    }
+    function isNoteRef(el) {
+      if (/noteref/.test(epubTypeOf(el))) return true;
+      return lname(el) === "a" && /\bduokan-footnote\b/.test(attr(el, "class"));
+    }
+    function isHidden(el) {
+      if (el.hasAttribute && el.hasAttribute("hidden")) return true;
+      const st = attr(el, "style");
+      if (st && /display\s*:\s*none/i.test(st)) return true;
+      return /pagebreak|backlink/.test(epubTypeOf(el));
+    }
+
+    /**
+     * Collects paragraphs for the whole book. pos is the character offset where the next
+     * paragraph will start in the final text (paragraphs joined by "\n").
+     */
+    /* a <br>: becomes a paragraph break once whitespace is collapsed */
+    const EPUB_BR = "\u2028";
+    function makeTextSink() {
+      return { paras: [], pos: 0, buf: "" };
+    }
+    function sinkFlush(sink) {
+      if (!sink.buf) return;
+      /* source line wraps: dropped between two CJK characters, a space elsewhere */
+      const raw = sink.buf.replace(CJK_WRAP_RE, "$1").replace(/[ \t\r\n\f\u00a0]+/g, " ");
+      sink.buf = "";
+      for (const line of raw.split(EPUB_BR)) {
+        const s = line.replace(/^[\s\u3000\u00a0]+|[\s\u3000\u00a0]+$/g, "");
+        if (!s) continue;
+        sink.paras.push(s);
+        sink.pos += s.length + 1;
+      }
+    }
+
+    /** Append one content document. Returns { start, end, anchors, heading, notes }. */
+    function epubExtractDoc(doc, sink, wantIds) {
+      const body = doc.body || elsByName(doc, "body")[0] || doc.documentElement;
+      const info = { start: sink.pos, end: sink.pos, anchors: new Map(), heading: "", title: "" };
+      const t = elsByName(doc, "title")[0];
+      info.title = t ? cleanLine(t.textContent) : "";
+      const notes = [];
+      const markers = new Map();
+      let noteNo = 0;
+
+      const markAnchor = (el) => {
+        const id = el.getAttribute && (el.getAttribute("id") || el.getAttribute("name"));
+        if (id && wantIds && wantIds.has(id) && !info.anchors.has(id)) {
+          info.anchors.set(id, sink.pos);
+        }
+      };
+      const walk = (node, inNote) => {
+        for (let c = node.firstChild; c; c = c.nextSibling) {
+          if (c.nodeType === 3 || c.nodeType === 4) {
+            sink.buf += c.nodeValue;
+            continue;
+          }
+          if (c.nodeType !== 1) continue;
+          const tag = lname(c);
+          if (EPUB_SKIP.has(tag) || isHidden(c)) {
+            markAnchor(c);
+            continue;
+          }
+          if (!inNote && isNoteBody(c)) {
+            notes.push(c);
+            continue;
+          }
+          if (tag === "br") {
+            sink.buf += EPUB_BR;
+            continue;
+          }
+          if (isNoteRef(c)) {
+            noteNo++;
+            const txt = cleanLine(c.textContent);
+            let mark = "[" + noteNo + "]";
+            if (txt && !/^\d+$/.test(txt)) mark = /^[\[［(（【]/.test(txt) ? txt : "[" + txt + "]";
+            else if (txt) mark = "[" + txt + "]";
+            sink.buf += mark;
+            const r = resolveHref("", attr(c, "href"));
+            if (r.frag) markers.set(r.frag, mark);
+            continue;
+          }
+          const block = EPUB_BLOCK.has(tag);
+          if (block) sinkFlush(sink);
+          markAnchor(c);
+          if (!info.heading && /^h[1-3]$/.test(tag)) info.heading = cleanLine(c.textContent);
+          if (tag === "td" || tag === "th") sink.buf += " ";
+          walk(c, inNote);
+          if (block) sinkFlush(sink);
+        }
+      };
+      walk(body, false);
+      sinkFlush(sink);
+      /* footnotes go after the text of their document, tagged with their marker */
+      for (let ni = 0; ni < notes.length; ni++) {
+        const n = notes[ni];
+        /* a notes page with no references of its own (endnotes file): number them in order */
+        let mark = markers.size ? "" : "[" + (ni + 1) + "]";
+        const ids = [n].concat(Array.prototype.slice.call(n.querySelectorAll ? n.querySelectorAll("[id]") : []));
+        for (const el of ids) {
+          const id = el.getAttribute && el.getAttribute("id");
+          if (id && markers.has(id)) { mark = markers.get(id); break; }
+        }
+        markAnchor(n);
+        const before = sink.paras.length;
+        walk(n, true);
+        sinkFlush(sink);
+        if (mark && sink.paras.length > before && !sink.paras[before].startsWith(mark)) {
+          sink.paras[before] = mark + " " + sink.paras[before];
+          sink.pos += mark.length + 1;
+        }
+      }
+      info.end = sink.pos;
+      return info;
+    }
+
+    /** Parse an EPUB: { title, author, text, chapters, chapterSource, autoSplit }. */
+    async function epubToBook(buf, fileName) {
+      const entries = zipEntries(buf);
+      const encrypted = await epubEncryptedPaths(buf, entries);
+
+      let opfPath = "";
+      const container = epubFile(entries, "META-INF/container.xml");
+      if (container) {
+        const cdoc = parseMarkup(decodeMarkup(await zipRead(buf, container)), "application/xml");
+        const rf = elsByName(cdoc, "rootfile").find((r) => /\.opf$/i.test(attr(r, "full-path"))) ||
+          elsByName(cdoc, "rootfile")[0];
+        if (rf) opfPath = resolveHref("", attr(rf, "full-path")).path;
+      }
+      if (!opfPath || !epubFile(entries, opfPath)) {
+        for (const k of entries.keys()) if (/\.opf$/i.test(k)) { opfPath = k; break; }
+      }
+      const opfEntry = opfPath && epubFile(entries, opfPath);
+      if (!opfEntry) throw new EpubError("不是有效的 EPUB 文件（找不到书的目录信息 .opf）");
+      if (encrypted.has(opfEntry.name.toLowerCase())) throw new EpubError(EPUB_DRM);
+      const opf = parseMarkup(decodeMarkup(await zipRead(buf, opfEntry)), "application/xml");
+      const opfDir = dirOf(opfEntry.name);
+
+      const meta = elsByName(opf, "metadata")[0] || opf;
+      const titleEl = elsByName(meta, "title")[0];
+      const creatorEl = elsByName(meta, "creator")[0];
+      const title = cleanLine(titleEl && titleEl.textContent).slice(0, 80);
+      const author = cleanLine(creatorEl && creatorEl.textContent).slice(0, 80);
+
+      const manifest = new Map();
+      for (const it of elsByName(opf, "item")) {
+        const id = attr(it, "id");
+        if (!id) continue;
+        manifest.set(id, {
+          path: resolveHref(opfDir, attr(it, "href")).path,
+          type: attr(it, "media-type").toLowerCase(),
+          props: attr(it, "properties"),
+        });
+      }
+      const spineEl = elsByName(opf, "spine")[0];
+      const linear = [];
+      const nonLinear = [];
+      for (const ref of spineEl ? childEls(spineEl, "itemref") : []) {
+        const it = manifest.get(attr(ref, "idref"));
+        if (!it || !it.path) continue;
+        if (!/html|xml|dtbook/.test(it.type || "application/xhtml+xml") || /svg|ncx/.test(it.type)) continue;
+        (attr(ref, "linear").toLowerCase() === "no" ? nonLinear : linear).push(it.path);
+      }
+      let spine = linear.concat(nonLinear);
+      if (!spine.length) {
+        /* no usable spine: take the manifest's XHTML files in order */
+        for (const it of manifest.values()) {
+          if (/xhtml|html/.test(it.type) && !/\bnav\b/.test(it.props)) spine.push(it.path);
+        }
+      }
+      spine = spine.filter((p, i) => spine.indexOf(p) === i && epubFile(entries, p));
+      if (!spine.length) throw new EpubError("这本 EPUB 里没有找到正文");
+      if (spine.some((p) => encrypted.has(epubFile(entries, p).name.toLowerCase()))) {
+        throw new EpubError(EPUB_DRM);
+      }
+
+      /* table of contents: EPUB 3 nav first, then the EPUB 2 NCX */
+      let toc = [];
+      const navItem = Array.from(manifest.values()).find((it) => /\bnav\b/.test(it.props));
+      const ncxId = spineEl ? attr(spineEl, "toc") : "";
+      const ncxItem = (ncxId && manifest.get(ncxId)) ||
+        Array.from(manifest.values()).find((it) => /ncx/.test(it.type));
+      for (const [item, kind] of [[navItem, "nav"], [ncxItem, "ncx"]]) {
+        if (toc.length || !item) continue;
+        const e = epubFile(entries, item.path);
+        if (!e) continue;
+        try {
+          const str = decodeMarkup(await zipRead(buf, e));
+          const doc = parseMarkup(str, kind === "nav" ? "application/xhtml+xml" : "application/xml");
+          toc = kind === "nav" ? epubNavToc(doc, dirOf(e.name)) : epubNcxToc(doc, dirOf(e.name));
+        } catch (err) {
+          if (err instanceof EpubError && err.message === EPUB_OLD_BROWSER) throw err;
+          toc = [];
+        }
+      }
+      /* fold label-only nav headings into the entry they introduce */
+      const tocLinked = [];
+      let carry = "";
+      for (const t of toc) {
+        if (!t.path) { carry = carry ? carry + " " + t.title : t.title; continue; }
+        tocLinked.push(carry ? { title: (carry + " " + t.title).trim(), path: t.path, frag: t.frag } : t);
+        carry = "";
+      }
+      const wanted = new Map();
+      for (const t of tocLinked) {
+        const key = epubFile(entries, t.path) ? epubFile(entries, t.path).name : t.path;
+        t.path = key;
+        if (!t.frag) continue;
+        if (!wanted.has(key)) wanted.set(key, new Set());
+        wanted.get(key).add(t.frag);
+      }
+
+      const sink = makeTextSink();
+      const files = new Map();
+      for (let i = 0; i < spine.length; i++) {
+        const e = epubFile(entries, spine[i]);
+        const str = decodeMarkup(await zipRead(buf, e));
+        /* encrypted without an encryption.xml entry: binary noise, not markup */
+        if (str.length && str.slice(0, 4096).indexOf("<") < 0) {
+          throw new EpubError(EPUB_DRM);
+        }
+        const type = /\.html?$/i.test(e.name) ? "text/html" : "application/xhtml+xml";
+        const doc = parseMarkup(str, type);
+        const info = epubExtractDoc(doc, sink, wanted.get(e.name));
+        files.set(e.name, info);
+        if (i % 16 === 15) await yieldUI();
+      }
+      const text = sink.paras.join("\n");
+      if (!text.trim()) {
+        throw new EpubError("这本 EPUB 里没有可显示的文字（可能整本都是图片，比如漫画）");
+      }
+
+      const finish = (list) => {
+        const titles = [];
+        const offsets = [];
+        for (const c of list) {
+          const off = Math.min(c.offset, text.length);
+          const t = cleanLine(c.title).slice(0, 40);
+          if (off >= text.length) continue;
+          if (offsets.length && off < offsets[offsets.length - 1]) continue;
+          if (offsets.length && off === offsets[offsets.length - 1]) {
+            const last = titles[titles.length - 1];
+            if (t && last.indexOf(t) < 0) titles[titles.length - 1] = cleanLine(last + " " + t).slice(0, 40);
+            continue;
+          }
+          titles.push(t || ("第" + (titles.length + 1) + "章"));
+          offsets.push(off);
+          if (titles.length >= CHAPTERS_MAX) break;
+        }
+        return { titles, offsets };
+      };
+
+      /* 1) the book's own table of contents */
+      const fromToc = [];
+      for (const t of tocLinked) {
+        const info = files.get(t.path);
+        if (!info || info.end <= info.start) continue; /* image-only page, or not in the spine */
+        let off = info.start;
+        if (t.frag && info.anchors.has(t.frag)) off = info.anchors.get(t.frag);
+        if (off >= info.end) continue;
+        fromToc.push({ title: t.title || info.heading || info.title, offset: off });
+      }
+      let chapters = finish(fromToc);
+      let source = "toc";
+      const textFiles = Array.from(files.values()).filter((f) => f.end > f.start);
+
+      /* 2) no usable TOC: one chapter per file that has a heading */
+      if (chapters.titles.length < 2 && textFiles.length >= 2) {
+        const fromHead = textFiles
+          .filter((f) => f.heading)
+          .map((f) => ({ title: f.heading, offset: f.start }));
+        const byHead = finish(fromHead);
+        if (byHead.titles.length >= 2) {
+          chapters = byHead;
+          source = "heading";
+        }
+      }
+      /* 3) chapter titles in the text itself (第X章 …), as for TXT */
+      if (chapters.titles.length < 2) {
+        const found = detectChapters(text);
+        if (found.titles.length >= Math.max(1, chapters.titles.length + 1) ||
+            (!chapters.titles.length && found.titles.length)) {
+          chapters = found;
+          source = "text";
+        }
+      }
+      let autoSplit = false;
+      if (!chapters.titles.length) {
+        chapters = autoSplitChapters(text);
+        autoSplit = true;
+        source = "auto";
+      }
+      return {
+        title: title || (fileName || "").replace(/\.[^.]+$/, "") || "未命名",
+        author,
+        text,
+        chapters,
+        chapterSource: source,
+        autoSplit,
+      };
     }
 
     async function api(path, opts) {
@@ -933,14 +1577,41 @@
     async function prepareDrafts(fileList) {
       const files = Array.prototype.slice.call(fileList || [], 0);
       const drafts = [];
+      /* files that could not be read: [{ name, reason }]; the rest still import */
+      drafts.failed = [];
       for (const file of files) {
         const ext = extOf(file.name);
-        if (ext && ext !== "txt" && ext !== "ebk") {
-          throw new Error("请选择 .txt 或 .ebk 文件（跳过 " + file.name + "）");
+        if (ext && ext !== "txt" && ext !== "ebk" && ext !== "epub") {
+          throw new Error("请选择 .txt、.epub 或 .ebk 文件（跳过 " + file.name + "）");
         }
         const buf = new Uint8Array(await file.arrayBuffer());
         const defaultTitle = file.name.replace(/\.[^.]+$/, "") || "未命名";
-        if (ext === "ebk" || isEbkMagic(buf)) {
+        if (ext === "epub") {
+          if (files.length > 1) setShelfStatus("正在读取 " + file.name + "…");
+          let book;
+          try {
+            book = await epubToBook(buf, file.name);
+          } catch (e) {
+            const reason = e instanceof EpubError ? e.message : "读取失败（" + ((e && e.message) || e) + "）";
+            drafts.failed.push({ name: file.name, reason });
+            continue;
+          }
+          drafts.push({
+            kind: "txt",
+            format: "epub",
+            fileName: file.name,
+            title: book.title || defaultTitle,
+            author: book.author,
+            size: buf.length,
+            text: book.text,
+            chapters: book.chapters,
+            chapterSource: book.chapterSource,
+            autoSplit: book.autoSplit,
+            payload: null,
+            conflictMode: null,
+            conflict: null,
+          });
+        } else if (ext === "ebk" || isEbkMagic(buf)) {
           if (ext === "ebk" && !isEbkMagic(buf)) throw new Error("不是有效的 .ebk 文件：" + file.name);
           const meta = parseEbkMeta(buf);
           const chapters = meta && meta.chapters && meta.chapters.titles.length
@@ -967,6 +1638,7 @@
           }
           drafts.push({
             kind: "txt",
+            format: "txt",
             fileName: file.name,
             title: defaultTitle,
             size: buf.length,
@@ -978,6 +1650,9 @@
             conflict: null,
           });
         }
+      }
+      if (!drafts.length && drafts.failed.length) {
+        throw new Error(drafts.failed.map((f) => f.name + "：" + f.reason).join("\n"));
       }
       return drafts;
     }
@@ -1040,6 +1715,17 @@
 
     function renderConfirm() {
       confirmList.innerHTML = "";
+      const failed = pending.failed || [];
+      if (failed.length) {
+        const note = document.createElement("section");
+        note.className = "card fail-card";
+        note.innerHTML =
+          '<p class="fail-head">' + failed.length + " 个文件没法导入，其余照常上传：</p>" +
+          '<ul class="fail-list">' +
+          failed.map((f) => "<li><b>" + escapeHtml(f.name) + "</b>：" + escapeHtml(f.reason) + "</li>").join("") +
+          "</ul>";
+        confirmList.appendChild(note);
+      }
       pending.forEach((d, idx) => {
         if (d.conflictMode === "skip") {
           /* still show card so user can change mind via re-select — keep visible */
@@ -1049,9 +1735,12 @@
         card.dataset.idx = String(idx);
         const chapTitles = (d.chapters && d.chapters.titles) || [];
         let badges = '<div class="badges">';
+        if (d.format === "epub") badges += '<span class="badge">EPUB</span>';
+        if (d.author) badges += '<span class="badge">' + escapeHtml(d.author.slice(0, 20)) + "</span>";
         if (!d.autoSplit && chapTitles.length) {
           const unit = /回/.test(chapTitles[0] || "") ? "回" : "章";
-          badges += '<span class="badge">识别到 ' + chapTitles.length + " " + unit + "</span>";
+          const verb = d.chapterSource === "toc" ? "按书中目录分为 " : "识别到 ";
+          badges += '<span class="badge">' + verb + chapTitles.length + " " + unit + "</span>";
         }
         badges += '<span class="badge">' + escapeHtml(formatSize(d.size)) + "</span></div>";
 
@@ -1068,7 +1757,10 @@
             '<div class="chap-block"><span class="field-label">章节预览</span><ul class="chap-list">' +
             preview.map((t) => "<li>" + escapeHtml(t) + "</li>").join("") +
             "</ul>" +
-            (rest ? '<p class="chap-more">还有 ' + rest + " " + unit + "</p>" : "") +
+            (rest
+              ? '<details class="chap-all"><summary class="chap-more">还有 ' + rest + " " + unit +
+                "，点开查看全部</summary><ol class=\"chap-full\"></ol></details>"
+              : "") +
             "</div>";
         }
 
@@ -1080,6 +1772,16 @@
           escapeHtml(d.title) + '" />' +
           '<div class="dup-slot">' + dup + "</div>" + badges + body;
         confirmList.appendChild(card);
+
+        const all = card.querySelector(".chap-all");
+        if (all) {
+          /* thousands of chapters: build the full list only when it is opened */
+          all.addEventListener("toggle", () => {
+            const ol = all.querySelector(".chap-full");
+            if (!all.open || ol.childElementCount) return;
+            ol.innerHTML = chapTitles.map((t) => "<li>" + escapeHtml(t) + "</li>").join("");
+          });
+        }
 
         const input = card.querySelector(".title-input");
         /*
@@ -1452,6 +2154,7 @@
           title,
           id: makeId(title || d.fileName),
           text: d.text || null,
+          author: d.author || "",
           chapters: d.chapters,
           payload: d.payload,
           bytes: d.payload ? d.payload.length : d.size,
