@@ -39,37 +39,20 @@ static const char *TAG = "epd";
 /* Soft-wait / wall-time pad after early BUSY release is forbidden — real OTP
  * must hold BUSY ~15 s after factory waveform reload (otp-vs-fast ~15565 ms). */
 
-/* Physical COG max / MoInk border model — only experimental cands 3/6/9/12. */
-#define EPD_A1_GATES 600
 #define ROW_BYTES    (EPD_VISIBLE_W / 4)
 
 /*
- * Software init candidates (flash one at a time). Hardware assumed OK.
- * 1 = FrameFilm/Natsuki CS framing (cmd CS frame, then data CS frame) + 2 us CS setup
- * 2 = datasheet R01H 6-byte PWR (07 00 00 00 00 00) instead of community 0x3F
- * 3 = TRES 800x600 (Natsuki/FrameFilm physical) instead of 768x552
- * 4 = SPI 1 MHz + HALFDUPLEX|3WIRE device flags (FrameFilm)
- * 5 = FrameFilm RST timing (20 / ~10 / 20 ms)
- * 6 = combo of 1+3+4+5 (FrameFilm-like stack; still community R01 0x3F)
- * 7 = SPI mode 3 (CPOL=1 CPHA=1)
- * 8 = DC polarity invert (cmd=1, data=0)
- * 9 = Natsuki Pico-faithful unused stack: RST 20/2/20, CS-split + 1 us,
- *     SPI 500 kHz (E_paper A0) + HALFDUPLEX|3WIRE, TRES 800x600,
- *     no 0x83 before PON, DC idle-high after cmd (Natsuki/FrameFilm order)
- * 10 = InkSight/Natsuki CS-per-byte (each cmd/data byte its own CS frame) + 1 us
- * 11 = BLE EPD_3in98g hybrid: A1 unlock + TRES 768x552 + 0x83 before PON
- * 12 = log locked pin map; one-shot CS/DC/RST software swap matrix (6 perms)
- * 13 = GPIO bit-bang SPI (mode 0 MSB) + MoInk A1 path (framing hail-mary)
+ * Panel init: InkSight/Natsuki CS-per-byte framing (each command and data byte
+ * in its own CS frame, 1 us CS setup). Verified saw_active_low=1 after PON with
+ * ~15.5 s OTP-scale refresh on SE0398 A1 (2026-12-03). The other bring-up
+ * candidates (CS framing, TRES 800×600, SPI modes, DC polarity, bit-bang SPI,
+ * CS/DC/RST swap probe) were removed once this one was confirmed; they are
+ * in git history if one is ever needed again.
  */
-/* Default: InkSight-faithful CS-per-byte (cand 10). Verified saw_active_low=1
- * after PON with ~15.5 s OTP-scale refresh on SE0398 A1 (2026-12-03). */
-#ifndef EPD_INIT_CANDIDATE
-#define EPD_INIT_CANDIDATE 10
-#endif
 
 static epd_config_t s_cfg;
 static spi_device_handle_t s_spi;
-static bool s_spi_hw; /* false when candidate 13 bit-bangs MOSI/SCK */
+static bool s_spi_hw; /* SPI device added (epd_init) */
 static bool s_ready;
 /* When set, A1 refresh skips the soft 14 s false-BUSY fallback (custom LUT). */
 static bool s_fast_lut_active;
@@ -364,30 +347,8 @@ const epd_info_t *epd_get_info(void)
     return &s_info;
 }
 
-#if EPD_INIT_CANDIDATE == 13
-/* Mode-0 MSB-first bit-bang (~100 kHz). Used by candidate 13. */
-static esp_err_t spi_tx_bitbang(const uint8_t *data, size_t len)
-{
-    for (size_t i = 0; i < len; i++) {
-        uint8_t b = data[i];
-        for (int bit = 7; bit >= 0; bit--) {
-            gpio_set_level(s_cfg.mosi, (b >> bit) & 1);
-            esp_rom_delay_us(2);
-            gpio_set_level(s_cfg.sck, 1);
-            esp_rom_delay_us(2);
-            gpio_set_level(s_cfg.sck, 0);
-            esp_rom_delay_us(2);
-        }
-    }
-    return ESP_OK;
-}
-#endif
-
 static esp_err_t spi_tx(const uint8_t *data, size_t len)
 {
-#if EPD_INIT_CANDIDATE == 13
-    return spi_tx_bitbang(data, len);
-#else
     if (!s_spi_hw) {
         return ESP_ERR_INVALID_STATE;
     }
@@ -396,35 +357,24 @@ static esp_err_t spi_tx(const uint8_t *data, size_t len)
         .tx_buffer = data,
     };
     return spi_device_polling_transmit(s_spi, &t);
-#endif
 }
 
 static void cs_setup_delay(void)
 {
-#if (EPD_INIT_CANDIDATE == 9) || (EPD_INIT_CANDIDATE == 10)
     esp_rom_delay_us(1); /* Natsuki / InkSight sleep_us(1) around CS */
-#elif (EPD_INIT_CANDIDATE == 1) || (EPD_INIT_CANDIDATE == 6)
-    esp_rom_delay_us(2);
-#endif
 }
 
 static esp_err_t epd_cmd(uint8_t cmd, const uint8_t *data, size_t len)
 {
     esp_err_t err;
     if (cmd == 0x04 || cmd == 0x12 || cmd == 0x02 || cmd == 0x01) {
-        ESP_LOGI(TAG, "SPI cmd=0x%02X len=%u BUSY_before=%d cand=%d",
-                 cmd, (unsigned)len, gpio_get_level(s_cfg.busy), EPD_INIT_CANDIDATE);
+        ESP_LOGI(TAG, "SPI cmd=0x%02X len=%u BUSY_before=%d",
+                 cmd, (unsigned)len, gpio_get_level(s_cfg.busy));
     }
 
-#if EPD_INIT_CANDIDATE == 8
-    const int dc_cmd = 1;
-    const int dc_data = 0;
-#else
     const int dc_cmd = 0;
     const int dc_data = 1;
-#endif
 
-#if EPD_INIT_CANDIDATE == 10
     /* InkSight / Natsuki EPD_CS_PER_BYTE: each byte gets its own CS frame. */
     gpio_set_level(s_cfg.dc, dc_cmd);
     gpio_set_level(s_cfg.cs, 0);
@@ -443,37 +393,6 @@ static esp_err_t epd_cmd(uint8_t cmd, const uint8_t *data, size_t len)
         }
     }
     gpio_set_level(s_cfg.dc, 1);
-#elif (EPD_INIT_CANDIDATE == 1) || (EPD_INIT_CANDIDATE == 6) || (EPD_INIT_CANDIDATE == 9)
-    /* FrameFilm/Natsuki: separate CS frames for command and data. */
-    gpio_set_level(s_cfg.dc, dc_cmd);
-    gpio_set_level(s_cfg.cs, 0);
-    cs_setup_delay();
-    err = spi_tx(&cmd, 1);
-    gpio_set_level(s_cfg.cs, 1);
-    cs_setup_delay();
-    if (err == ESP_OK && len > 0 && data) {
-        gpio_set_level(s_cfg.dc, dc_data);
-        gpio_set_level(s_cfg.cs, 0);
-        cs_setup_delay();
-        err = spi_tx(data, len);
-        gpio_set_level(s_cfg.cs, 1);
-        cs_setup_delay();
-    }
-#if EPD_INIT_CANDIDATE == 9
-    /* Natsuki leaves DC high after every command frame. */
-    gpio_set_level(s_cfg.dc, 1);
-#endif
-#else
-    /* MoInk style: one CS envelope for cmd (+ optional data). */
-    gpio_set_level(s_cfg.dc, dc_cmd);
-    gpio_set_level(s_cfg.cs, 0);
-    err = spi_tx(&cmd, 1);
-    if (err == ESP_OK && len > 0 && data) {
-        gpio_set_level(s_cfg.dc, dc_data);
-        err = spi_tx(data, len);
-    }
-    gpio_set_level(s_cfg.cs, 1);
-#endif
     return err;
 }
 
@@ -481,23 +400,6 @@ static void epd_reset(void)
 {
     /* CS idle-high during RST — avoid glitching the COG command interface. */
     gpio_set_level(s_cfg.cs, 1);
-#if EPD_INIT_CANDIDATE == 9
-    /* Natsuki Pico: high 20 ms, low 2 ms, high 20 ms. */
-    gpio_set_level(s_cfg.rst, 1);
-    vTaskDelay(pdMS_TO_TICKS(20));
-    gpio_set_level(s_cfg.rst, 0);
-    vTaskDelay(pdMS_TO_TICKS(2));
-    gpio_set_level(s_cfg.rst, 1);
-    vTaskDelay(pdMS_TO_TICKS(20));
-#elif (EPD_INIT_CANDIDATE == 5) || (EPD_INIT_CANDIDATE == 6)
-    /* FrameFilm: high 20 ms, low >=2 ms, high 20 ms. */
-    gpio_set_level(s_cfg.rst, 1);
-    vTaskDelay(pdMS_TO_TICKS(20));
-    gpio_set_level(s_cfg.rst, 0);
-    vTaskDelay(pdMS_TO_TICKS(10));
-    gpio_set_level(s_cfg.rst, 1);
-    vTaskDelay(pdMS_TO_TICKS(20));
-#else
     /* Drive RST high first — floating-low leaves COG half-reset. */
     gpio_set_level(s_cfg.rst, 1);
     vTaskDelay(pdMS_TO_TICKS(20));
@@ -505,7 +407,6 @@ static void epd_reset(void)
     vTaskDelay(pdMS_TO_TICKS(40));
     gpio_set_level(s_cfg.rst, 1);
     vTaskDelay(pdMS_TO_TICKS(50));
-#endif
 }
 
 /*
@@ -623,119 +524,14 @@ static void epd_set_window(int width, int ys, int ye)
 #define C4(c, a, b, e, f) do { uint8_t _d[4] = {(a), (b), (e), (f)}; epd_cmd((c), _d, 4); } while (0)
 #define C6(c, a, b, e, f, g, i) do { uint8_t _d[6] = {(a),(b),(e),(f),(g),(i)}; epd_cmd((c), _d, 6); } while (0)
 
-#if EPD_INIT_CANDIDATE == 12
-/* Reconfigure CS/DC/RST as outputs after a software pin remap (cand 12). */
-static void epd_reconfig_ctrl_gpios(void)
-{
-    gpio_config_t out = {
-        .pin_bit_mask = (1ULL << s_cfg.cs) | (1ULL << s_cfg.dc) | (1ULL << s_cfg.rst),
-        .mode = GPIO_MODE_OUTPUT,
-        .pull_up_en = GPIO_PULLUP_DISABLE,
-        .pull_down_en = GPIO_PULLDOWN_DISABLE,
-        .intr_type = GPIO_INTR_DISABLE,
-    };
-    gpio_config(&out);
-    gpio_set_level(s_cfg.rst, 1);
-    gpio_set_level(s_cfg.cs, 1);
-    gpio_set_level(s_cfg.dc, 0);
-}
-
-/*
- * Candidate 12: try all 6 permutations of {CS,DC,RST} among the locked GPIO
- * numbers. MOSI/SCK/BUSY stay fixed. Logs each saw_active_low after minimal
- * A1 → 0x04. Restores locked map afterward (or keeps a PASS map if any).
- * This is a software-only miswire check — not a solder ask.
- */
-static void epd_probe_cs_dc_rst_swaps(void)
-{
-    const int locked_cs = CONFIG_EPD_PIN_CS;
-    const int locked_dc = CONFIG_EPD_PIN_DC;
-    const int locked_rst = CONFIG_EPD_PIN_RST;
-    const int pool[3] = {locked_cs, locked_dc, locked_rst};
-    /* role assignment: [cs_idx, dc_idx, rst_idx] into pool[] */
-    static const int perms[6][3] = {
-        {0, 1, 2}, /* locked: CS, DC, RST */
-        {0, 2, 1}, /* CS, RST, DC */
-        {1, 0, 2}, /* DC, CS, RST */
-        {1, 2, 0}, /* DC, RST, CS */
-        {2, 0, 1}, /* RST, CS, DC */
-        {2, 1, 0}, /* RST, DC, CS */
-    };
-
-    ESP_LOGW(TAG,
-             "PINMAP locked MOSI=%d SCK=%d CS=%d DC=%d RST=%d BUSY=%d (cand=12 swap matrix)",
-             CONFIG_EPD_PIN_MOSI, CONFIG_EPD_PIN_SCK, locked_cs, locked_dc, locked_rst,
-             CONFIG_EPD_PIN_BUSY);
-
-    int best = -1;
-    for (int i = 0; i < 6; i++) {
-        s_cfg.cs = pool[perms[i][0]];
-        s_cfg.dc = pool[perms[i][1]];
-        s_cfg.rst = pool[perms[i][2]];
-        epd_reconfig_ctrl_gpios();
-
-        epd_reset();
-        (void)epd_wait_busy(BUSY_TIMEOUT_INIT_MS);
-        vTaskDelay(pdMS_TO_TICKS(30));
-
-        /* Minimal A1 that still ends in PON — enough to see BUSY if COG hears us. */
-        C6(0xAA, 0x49, 0x55, 0x20, 0x08, 0x09, 0x18);
-        C1(0x01, 0x3F);
-        C2(0x00, 0x4B, 0x69);
-        {
-            uint8_t tres[4] = {
-                (uint8_t)(EPD_VISIBLE_W >> 8), (uint8_t)(EPD_VISIBLE_W & 0xFF),
-                (uint8_t)(EPD_VISIBLE_H >> 8), (uint8_t)(EPD_VISIBLE_H & 0xFF),
-            };
-            epd_cmd(0x61, tres, 4);
-        }
-        epd_set_window(EPD_VISIBLE_W, 0, EPD_VISIBLE_H - 1);
-        (void)epd_cmd_when_idle(0x04, NULL, 0);
-        int saw = epd_busy_poll_low(1000);
-        ESP_LOGW(TAG,
-                 "PINSWAP i=%d CS=%d DC=%d RST=%d BUSY=%d saw_active_low=%d%s",
-                 i, s_cfg.cs, s_cfg.dc, s_cfg.rst, gpio_get_level(s_cfg.busy), saw,
-                 (i == 0) ? " (locked map)" : "");
-        if (saw && best < 0) {
-            best = i;
-        }
-        /* Hold RST low briefly so next perm starts from a clean COG. */
-        gpio_set_level(s_cfg.rst, 0);
-        vTaskDelay(pdMS_TO_TICKS(20));
-        gpio_set_level(s_cfg.rst, 1);
-        vTaskDelay(pdMS_TO_TICKS(20));
-    }
-
-    if (best >= 0) {
-        s_cfg.cs = pool[perms[best][0]];
-        s_cfg.dc = pool[perms[best][1]];
-        s_cfg.rst = pool[perms[best][2]];
-        ESP_LOGW(TAG, "PINSWAP PASS best=i=%d CS=%d DC=%d RST=%d — keeping for rest of boot",
-                 best, s_cfg.cs, s_cfg.dc, s_cfg.rst);
-    } else {
-        s_cfg.cs = locked_cs;
-        s_cfg.dc = locked_dc;
-        s_cfg.rst = locked_rst;
-        ESP_LOGW(TAG, "PINSWAP all FAIL; restoring locked CS=%d DC=%d RST=%d",
-                 locked_cs, locked_dc, locked_rst);
-    }
-    epd_reconfig_ctrl_gpios();
-}
-#endif /* EPD_INIT_CANDIDATE == 12 */
-
 /* Write a full 2048 B R20 image (caller provides buffer). */
 static esp_err_t epd_write_r20_raw(const uint8_t *lut, size_t len)
 {
     if (!lut || len != 2048) {
         return ESP_ERR_INVALID_ARG;
     }
-#if EPD_INIT_CANDIDATE == 8
-    const int dc_cmd = 1;
-    const int dc_data = 0;
-#else
     const int dc_cmd = 0;
     const int dc_data = 1;
-#endif
     const uint8_t cmd = 0x20;
     esp_err_t err;
 
@@ -757,9 +553,7 @@ static esp_err_t epd_write_r20_raw(const uint8_t *lut, size_t len)
     }
     gpio_set_level(s_cfg.cs, 1);
     cs_setup_delay();
-#if (EPD_INIT_CANDIDATE == 9) || (EPD_INIT_CANDIDATE == 10)
     gpio_set_level(s_cfg.dc, 1);
-#endif
     return err;
 }
 
@@ -788,11 +582,7 @@ static esp_err_t epd_write_r20(const epd_lut_patch_t *patches, size_t npatches)
  */
 static esp_err_t panel_init_a1(bool fast_lut)
 {
-    ESP_LOGW(TAG, "=== INIT CANDIDATE %d fast_lut=%d ===",
-             EPD_INIT_CANDIDATE, (int)fast_lut);
-#if EPD_INIT_CANDIDATE == 12
-    epd_probe_cs_dc_rst_swaps();
-#endif
+    ESP_LOGW(TAG, "=== INIT fast_lut=%d ===", (int)fast_lut);
     /*
      * After R20 custom LUT, PSR→OTP alone does NOT restore factory waveform
      * (Natsuki docs/06 §1). Cold RST + normal init + PON reloads OTP timing.
@@ -815,13 +605,6 @@ static esp_err_t panel_init_a1(bool fast_lut)
 
     /* Unlock + PSR / power / TCON / PLL / VCOM / TRES / cascade — A1 order. */
     C6(0xAA, 0x49, 0x55, 0x20, 0x08, 0x09, 0x18);
-#if EPD_INIT_CANDIDATE == 2
-    /* Datasheet R01H: 6 parameters, defaults enable internal DCDC (VDG/VDS/VSC). */
-    {
-        uint8_t pwr[6] = {0x07, 0x00, 0x00, 0x00, 0x00, 0x00};
-        epd_cmd(0x01, pwr, sizeof(pwr));
-    }
-#else
     if (fast_lut) {
         /* Natsuki short-wave R01: Mode0/Mode1 rails for custom DU. */
         uint8_t pwr[6] = {0x3F, 0x00, 0x14, 0x00, s_wave_vsn1, 0x14};
@@ -829,7 +612,6 @@ static esp_err_t panel_init_a1(bool fast_lut)
     } else {
         C1(0x01, 0x3F); /* community MoInk/FrameFilm/Natsuki OTP path */
     }
-#endif
     if (fast_lut) {
         /* Register LUT + VCMZ (docs/04-lut.md / 06-refresh-experiments.md). */
         C2(0x00, 0x4B, 0xF9);
@@ -848,14 +630,8 @@ static esp_err_t panel_init_a1(bool fast_lut)
     }
     C1(0x50, 0x3F);
 
-#if (EPD_INIT_CANDIDATE == 3) || (EPD_INIT_CANDIDATE == 6) || (EPD_INIT_CANDIDATE == 9)
-    /* Physical 800x600 like FrameFilm/Natsuki (visible 768x552 inset). */
-    uint8_t tres[4] = {0x03, 0x20, 0x02, 0x58}; /* 800 x 600 */
-    int win_w = 800;
-    int win_ye = 599;
-#else
     /*
-     * Default (+ cand 11): TRES = visible glass 768×552.
+     * TRES = visible glass 768×552.
      * MoInk 768×600 kept H-stripes on blank; 600-gate white pad@818add7
      * made bottom H-noise / V smear worse (blank-stripes-after-818add7.jpg).
      */
@@ -865,32 +641,19 @@ static esp_err_t panel_init_a1(bool fast_lut)
     };
     int win_w = EPD_VISIBLE_W;
     int win_ye = EPD_VISIBLE_H - 1;
-#endif
     epd_cmd(0x61, tres, 4);
 
     C4(0x65, 0x10, 0x00, 0x20, 0x00);
     C1(0xE3, 0x2F);
     C1(0x84, 0x01);
-#if EPD_INIT_CANDIDATE == 9
-    /* Natsuki/FrameFilm/openepaper: registers → (settle) → PON; R83 only later. */
-    vTaskDelay(pdMS_TO_TICKS(10));
-#else
     /* MoInk / EPD_3in98g autoSequence: window before PON. */
     epd_set_window(win_w, 0, win_ye);
-#endif
-    ESP_LOGI(TAG, "A1 Power On 0x04; BUSY=%d cand=%d win_before_pon=%d tres=%02X%02X%02X%02X",
-             gpio_get_level(s_cfg.busy), EPD_INIT_CANDIDATE,
-             EPD_INIT_CANDIDATE == 9 ? 0 : 1,
-             tres[0], tres[1], tres[2], tres[3]);
+    ESP_LOGI(TAG, "A1 Power On 0x04; BUSY=%d tres=%02X%02X%02X%02X",
+             gpio_get_level(s_cfg.busy), tres[0], tres[1], tres[2], tres[3]);
     ESP_RETURN_ON_ERROR(epd_cmd_when_idle(0x04, NULL, 0), TAG, "pon");
     int saw = epd_busy_poll_low(1000);
-    ESP_LOGW(TAG, "CANDIDATE %d PON result: BUSY=%d saw_active_low=%d",
-             EPD_INIT_CANDIDATE, gpio_get_level(s_cfg.busy), saw);
+    ESP_LOGW(TAG, "PON result: BUSY=%d saw_active_low=%d", gpio_get_level(s_cfg.busy), saw);
     ESP_RETURN_ON_ERROR(epd_wait_busy(BUSY_TIMEOUT_A1_MS), TAG, "pwr on busy");
-#if EPD_INIT_CANDIDATE == 9
-    (void)win_w;
-    (void)win_ye;
-#endif
     return ESP_OK;
 }
 
@@ -1063,17 +826,6 @@ esp_err_t epd_init(const epd_config_t *cfg)
     s_info.height = EPD_VISIBLE_H;
     s_info.frame_bytes = EPD_FRAME_BYTES;
 
-#if EPD_INIT_CANDIDATE == 13
-    /* Bit-bang: MOSI/SCK are GPIOs too (no SPI peripheral). */
-    gpio_config_t out = {
-        .pin_bit_mask = (1ULL << s_cfg.cs) | (1ULL << s_cfg.dc) | (1ULL << s_cfg.rst) |
-                        (1ULL << s_cfg.mosi) | (1ULL << s_cfg.sck),
-        .mode = GPIO_MODE_OUTPUT,
-        .pull_up_en = GPIO_PULLUP_DISABLE,
-        .pull_down_en = GPIO_PULLDOWN_DISABLE,
-        .intr_type = GPIO_INTR_DISABLE,
-    };
-#else
     gpio_config_t out = {
         .pin_bit_mask = (1ULL << s_cfg.cs) | (1ULL << s_cfg.dc) | (1ULL << s_cfg.rst),
         .mode = GPIO_MODE_OUTPUT,
@@ -1081,7 +833,6 @@ esp_err_t epd_init(const epd_config_t *cfg)
         .pull_down_en = GPIO_PULLDOWN_DISABLE,
         .intr_type = GPIO_INTR_DISABLE,
     };
-#endif
     ESP_RETURN_ON_ERROR(gpio_config(&out), TAG, "gpio out");
     /*
      * Hold RST low through the rest of boot (storage/UI). otp-vs-fast ready
@@ -1091,10 +842,6 @@ esp_err_t epd_init(const epd_config_t *cfg)
     gpio_set_level(s_cfg.rst, 0);
     gpio_set_level(s_cfg.cs, 1);
     gpio_set_level(s_cfg.dc, 0);
-#if EPD_INIT_CANDIDATE == 13
-    gpio_set_level(s_cfg.mosi, 0);
-    gpio_set_level(s_cfg.sck, 0);
-#endif
 
     /* BUSY_N is open-drain on JD79665; board has no discrete pull-up on EPD_BUSY. */
     gpio_config_t in = {
@@ -1109,10 +856,6 @@ esp_err_t epd_init(const epd_config_t *cfg)
     int spi_hz = s_cfg.spi_hz;
     uint32_t spi_flags = 0;
     s_spi_hw = false;
-#if EPD_INIT_CANDIDATE == 13
-    spi_hz = 100000; /* nominal bit-bang rate */
-    ESP_LOGW(TAG, "cand=13 GPIO bit-bang SPI mode0 MSB (no HW SPI)");
-#else
     spi_bus_config_t bus = {
         .mosi_io_num = s_cfg.mosi,
         .miso_io_num = -1,
@@ -1123,17 +866,7 @@ esp_err_t epd_init(const epd_config_t *cfg)
     };
     ESP_RETURN_ON_ERROR(spi_bus_initialize(SPI2_HOST, &bus, SPI_DMA_CH_AUTO), TAG, "spi bus");
 
-#if EPD_INIT_CANDIDATE == 9
-    spi_hz = 500000; /* E_paper_3.98 A0 measured bring-up clock */
-    spi_flags = SPI_DEVICE_HALFDUPLEX | SPI_DEVICE_3WIRE;
-#elif (EPD_INIT_CANDIDATE == 4) || (EPD_INIT_CANDIDATE == 6)
-    spi_hz = 1000000; /* FrameFilm recommendation */
-    spi_flags = SPI_DEVICE_HALFDUPLEX | SPI_DEVICE_3WIRE;
-#endif
     int spi_mode = 0; /* CPOL=0 CPHA=0; MSB first is ESP-IDF default */
-#if EPD_INIT_CANDIDATE == 7
-    spi_mode = 3; /* CPOL=1 CPHA=1 */
-#endif
     spi_device_interface_config_t dev = {
         .clock_speed_hz = spi_hz,
         .mode = spi_mode,
@@ -1143,17 +876,14 @@ esp_err_t epd_init(const epd_config_t *cfg)
     };
     ESP_RETURN_ON_ERROR(spi_bus_add_device(SPI2_HOST, &dev, &s_spi), TAG, "spi dev");
     s_spi_hw = true;
-#endif
 
-#if (EPD_INIT_CANDIDATE == 9) || (EPD_INIT_CANDIDATE == 10)
     /* FrameFilm/Natsuki/InkSight: idle DC high after GPIO bring-up. */
     gpio_set_level(s_cfg.dc, 1);
-#endif
 
     s_ready = true;
     ESP_LOGI(TAG,
-             "ready variant=%s SPI=%dHz flags=0x%lx cand=%d MOSI=%d SCK=%d CS=%d DC=%d RST=%d BUSY=%d (level=%d) locked_map=MOSI11/SCK12/CS10/DC9/RST8/BUSY13",
-             s_info.name, spi_hz, (unsigned long)spi_flags, EPD_INIT_CANDIDATE,
+             "ready variant=%s SPI=%dHz flags=0x%lx MOSI=%d SCK=%d CS=%d DC=%d RST=%d BUSY=%d (level=%d) locked_map=MOSI11/SCK12/CS10/DC9/RST8/BUSY13",
+             s_info.name, spi_hz, (unsigned long)spi_flags,
              s_cfg.mosi, s_cfg.sck, s_cfg.cs, s_cfg.dc, s_cfg.rst, s_cfg.busy,
              gpio_get_level(s_cfg.busy));
     return ESP_OK;
