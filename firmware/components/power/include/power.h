@@ -69,6 +69,49 @@ uint32_t power_idle_sleep_ms(void);
  */
 esp_err_t power_deep_sleep(uint64_t wake_gpio_mask, bool active_low);
 
+/*
+ * Battery monitor (main board v0.2, Kconfig "Battery monitor"):
+ *   GPIO1  VBAT / 2 through R17/R18 (ADC1, curve-fitting calibration)
+ *   GPIO2  TP4056 CHRG through D13, internal pull-up, low = charging
+ *   GPIO38 VBUS through R19/R20, high = USB 5 V present
+ * power_init() configures the pins and takes a first reading; the app calls
+ * power_battery_poll() from its main loop to keep the smoothed value fresh.
+ */
+typedef struct {
+    bool valid;    /* battery voltage read and in range (ADC wired, cell present) */
+    int mv;        /* smoothed battery voltage, mV (0 when !valid) */
+    int percent;   /* 0..100 from mv; on battery it only goes down (no bounce) */
+    bool usb;      /* USB 5 V present */
+    bool charging; /* USB present and TP4056 reports charging */
+} power_battery_t;
+
+void power_battery_get(power_battery_t *out);
+
+/** Sample the battery if the last sample is older than ~2 s. Cheap; call often. */
+void power_battery_poll(void);
+
+/**
+ * True once the battery has stayed under EREADER_BAT_LOW_MV for several samples
+ * with no USB power (a first reading at boot counts on its own). Always false
+ * without EREADER_BAT_LOW_PROTECT or a valid reading.
+ */
+bool power_battery_low(void);
+
+/**
+ * After a low-battery sleep: true if the reader may wake up properly (USB
+ * present, battery back above EREADER_BAT_RESUME_MV, or no valid reading).
+ */
+bool power_battery_can_resume(void);
+
+/** This boot is a wake from power_low_battery_sleep() (panel shows that screen). */
+bool power_woke_from_low_battery(void);
+
+/** Log raw ADC, pin levels and the derived values (serial console `bat`). */
+void power_battery_log(void);
+
+/** Like power_deep_sleep(), but marks the sleep as low-battery for the next boot. */
+esp_err_t power_low_battery_sleep(uint64_t wake_gpio_mask, bool active_low);
+
 #ifdef __cplusplus
 }
 #endif

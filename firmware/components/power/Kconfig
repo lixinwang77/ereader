@@ -41,4 +41,77 @@ config EREADER_EPD_POWER_IN_SLEEP
         Turn off to save the panel's standby current; the first refresh after
         wake should then be a full one.
 
+menu "Battery monitor"
+
+config EREADER_BAT_ADC_GPIO
+    int "Battery voltage ADC GPIO (-1 = none)"
+    default 1
+    range -1 20
+    help
+        Main board v0.2: VBAT through R17/R18 (1 MΩ / 1 MΩ, C25 100 nF) to GPIO1
+        (ADC1 channel 0). -1 hides the battery mark and turns off low-battery
+        protection, e.g. on the validation board, which has no divider.
+
+config EREADER_BAT_DIV_TOP_KOHM
+    int "Divider resistor from VBAT to the ADC pin (kΩ)"
+    default 1000
+    range 1 10000
+
+config EREADER_BAT_DIV_BOTTOM_KOHM
+    int "Divider resistor from the ADC pin to GND (kΩ)"
+    default 1000
+    range 1 10000
+
+config EREADER_BAT_CAL_PERMILLE
+    int "Battery voltage trim (‰)"
+    default 1000
+    range 900 1100
+    help
+        Multiplies the measured battery voltage. Compare the serial console's
+        `bat` reading with a multimeter on BAT+/BAT- and set
+        1000 × multimeter / reading (resistor tolerance, ADC offset).
+
+config EREADER_BAT_CHRG_GPIO
+    int "TP4056 CHRG input GPIO (low = charging, -1 = none)"
+    default 2
+    range -1 48
+    help
+        Main board v0.2: TP4056 CHRG through D13 (BAT54) to GPIO2, read with the
+        internal pull-up; low while charging.
+
+config EREADER_USB_DET_GPIO
+    int "USB 5 V detect GPIO (high = USB present, -1 = none)"
+    default 38
+    range -1 48
+    help
+        Main board v0.2: VBUS through R19/R20 (100 kΩ / 150 kΩ) to GPIO38, ~3 V
+        with USB plugged in.
+
+config EREADER_BAT_LOW_PROTECT
+    bool "Save progress and sleep when the battery is low"
+    default y
+    help
+        Independent of the idle sleep above. When the battery stays under the
+        low threshold without USB power, the reader saves progress, shows a
+        low-battery screen and deep sleeps; POWER wakes it once the battery is
+        charged (or USB is plugged in). Needs EREADER_BAT_ADC_GPIO.
+
+config EREADER_BAT_LOW_MV
+    int "Low-battery threshold (mV)"
+    depends on EREADER_BAT_LOW_PROTECT
+    default 3450
+    range 3000 3800
+
+config EREADER_BAT_RESUME_MV
+    int "Battery voltage needed to wake from the low-battery screen (mV)"
+    depends on EREADER_BAT_LOW_PROTECT
+    default 3600
+    range 3000 4200
+    help
+        Without USB, POWER only wakes the reader from the low-battery screen
+        once the battery is back above this. Keep it 100–200 mV above the
+        low threshold: a resting cell reads higher than one under load.
+
+endmenu
+
 endmenu
