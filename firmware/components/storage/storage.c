@@ -457,6 +457,163 @@ esp_err_t storage_book_info(const char *id, storage_book_info_t *out)
 }
 
 /*
+ * ---- Small state files: crash-safe replace ----
+ *
+ * Progress, bookmarks, read settings and the last-read book are rewritten often. Writing
+ * them with fopen("wb") truncated the file first, so a power cut mid-write (FAT on the SD
+ * card in particular) left an empty file and the book went back to the start. Now every
+ * save writes `{path}.tmp`, flushes and fsyncs it, and only then swaps it in:
+ *
+ *  - LittleFS (and POSIX) rename() replaces the target atomically: one step.
+ *  - FatFs refuses to rename onto an existing name, so: drop any stale `{path}.bak`,
+ *    rename the current file to `.bak`, rename `.tmp` to the real name, drop `.bak`.
+ *
+ * At every point of that sequence one complete copy is on storage. Readers go through
+ * read_state_file(), which accepts a copy only when the caller's check passes (the right
+ * length, a valid id) and takes the real file first. Only when the real name is missing
+ * and a `.bak` exists (a cut between the two renames) does it look at the others: `.tmp`
+ * is then known to be complete, because the old file is moved aside only after the new
+ * one was written and synced, so `.tmp` wins and `.bak` is the last resort. A `.tmp` with
+ * no `.bak` may have been cut mid-write and is never read. The next save first puts the
+ * surviving copy back under the real name, so it never truncates the only good copy.
+ */
+#define STATE_TMP_EXT ".tmp"
+#define STATE_BAK_EXT ".bak"
+#define STATE_PATH_MAX 192
+
+typedef bool (*state_check_fn)(const void *buf, size_t len);
+
+static void state_sibling(const char *path, const char *ext, char *out, size_t len)
+{
+    snprintf(out, len, "%s%s", path, ext);
+}
+
+static bool state_exists(const char *path)
+{
+    struct stat st;
+    return stat(path, &st) == 0;
+}
+
+/* Unlink a state file and its leftovers, so a later read cannot fall back to them. */
+static void remove_state_file(const char *path)
+{
+    char side[STATE_PATH_MAX];
+    unlink(path);
+    state_sibling(path, STATE_TMP_EXT, side, sizeof(side));
+    unlink(side);
+    state_sibling(path, STATE_BAK_EXT, side, sizeof(side));
+    unlink(side);
+}
+
+static esp_err_t write_state_file(const char *path, const void *data, size_t len)
+{
+    char tmp[STATE_PATH_MAX], bak[STATE_PATH_MAX];
+    state_sibling(path, STATE_TMP_EXT, tmp, sizeof(tmp));
+    state_sibling(path, STATE_BAK_EXT, bak, sizeof(bak));
+
+    if (!state_exists(path) && state_exists(bak)) {
+        /* A save was cut between its two renames: the complete `.tmp` (or else `.bak`)
+         * is the only good copy, and fopen(tmp, "wb") below would truncate it. */
+        if (rename(tmp, path) != 0) {
+            (void)rename(bak, path);
+        }
+        unlink(bak);
+    }
+
+    FILE *f = fopen(tmp, "wb");
+    if (!f) {
+        return ESP_FAIL;
+    }
+    bool ok = fwrite(data, 1, len, f) == len;
+    ok = fflush(f) == 0 && ok;
+    /* fclose() syncs on both FatFs and LittleFS too; fsync() makes it explicit and its
+     * result is not trusted alone (a VFS without it answers ENOSYS). */
+    (void)fsync(fileno(f));
+    ok = fclose(f) == 0 && ok;
+    if (ok) {
+        struct stat st;
+        ok = stat(tmp, &st) == 0 && (size_t)st.st_size == len;
+    }
+    if (!ok) {
+        unlink(tmp);
+        return ESP_FAIL;
+    }
+
+    if (rename(tmp, path) == 0) {
+        return ESP_OK; /* LittleFS / POSIX: replaced atomically, or there was no file yet */
+    }
+    /* FatFs: the target exists. Keep it as .bak until the new copy has its name. */
+    unlink(bak);
+    if (rename(path, bak) != 0) {
+        ESP_LOGW(TAG, "state: rename %s -> .bak failed", path);
+        unlink(tmp);
+        return ESP_FAIL;
+    }
+    if (rename(tmp, path) != 0) {
+        ESP_LOGW(TAG, "state: rename .tmp -> %s failed", path);
+        if (rename(bak, path) != 0) {
+            /* Both copies stay on storage; read_state_file() still finds one. */
+            ESP_LOGE(TAG, "state: could not restore %s", path);
+        }
+        return ESP_FAIL;
+    }
+    unlink(bak);
+    return ESP_OK;
+}
+
+/* Read one copy into buf (at most cap bytes); false when missing, too long or rejected. */
+static bool read_state_copy(const char *path, void *buf, size_t cap, size_t *len,
+                            state_check_fn check, bool *exists)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        return false;
+    }
+    *exists = true;
+    size_t n = fread(buf, 1, cap, f);
+    bool too_long = n == cap && fgetc(f) != EOF;
+    bool err = ferror(f) != 0;
+    fclose(f);
+    if (too_long || err || !check(buf, n)) {
+        return false;
+    }
+    *len = n;
+    return true;
+}
+
+/* ESP_ERR_NOT_FOUND when no copy exists, ESP_FAIL when copies exist but none is valid. */
+static esp_err_t read_state_file(const char *path, void *buf, size_t cap, size_t *len,
+                                 state_check_fn check)
+{
+    char tmp[STATE_PATH_MAX], bak[STATE_PATH_MAX];
+    bool exists = false;
+    *len = 0;
+    if (read_state_copy(path, buf, cap, len, check, &exists)) {
+        return ESP_OK;
+    }
+    bool real_exists = exists;
+    state_sibling(path, STATE_TMP_EXT, tmp, sizeof(tmp));
+    state_sibling(path, STATE_BAK_EXT, bak, sizeof(bak));
+    if (state_exists(bak)) {
+        /* `.tmp` counts only when the real name is gone, i.e. the cut came between the two
+         * renames; next to a real file it may be a half-written save. */
+        if (!real_exists && read_state_copy(tmp, buf, cap, len, check, &exists)) {
+            ESP_LOGW(TAG, "state: %s missing, using the new copy", path);
+            return ESP_OK;
+        }
+        if (read_state_copy(bak, buf, cap, len, check, &exists)) {
+            ESP_LOGW(TAG, "state: %s unreadable, using the previous copy", path);
+            return ESP_OK;
+        }
+    }
+    if (exists) {
+        ESP_LOGW(TAG, "state: %s has no valid copy", path);
+        return ESP_FAIL;
+    }
+    return ESP_ERR_NOT_FOUND;
+}
+
+/*
  * ---- Reading order ----
  *
  * `{id}.progress` is the text offset (uint32, little-endian) followed by an optional
@@ -478,6 +635,13 @@ static void progress_path(const char *id, char *path, size_t len)
     snprintf(path, len, "%s/%s.progress", s_books_dir, id);
 }
 
+/* 4 bytes (older firmware) or 8 bytes; an empty or cut file is not progress. */
+static bool progress_check(const void *buf, size_t len)
+{
+    (void)buf;
+    return len == sizeof(uint32_t) || len == 2 * sizeof(uint32_t);
+}
+
 /* ESP_ERR_NOT_FOUND when the file is missing; seq 0 for the old 4-byte layout. */
 static esp_err_t read_progress_rec(const char *id, progress_rec_t *rec)
 {
@@ -485,18 +649,14 @@ static esp_err_t read_progress_rec(const char *id, progress_rec_t *rec)
     rec->seq = 0;
     char path[176];
     progress_path(id, path, sizeof(path));
-    FILE *f = fopen(path, "rb");
-    if (!f) {
-        return ESP_ERR_NOT_FOUND;
-    }
     uint32_t v[2] = {0, 0};
-    size_t n = fread(v, sizeof(uint32_t), 2, f);
-    fclose(f);
-    if (n < 1) {
-        return ESP_FAIL;
+    size_t len = 0;
+    esp_err_t err = read_state_file(path, v, sizeof(v), &len, progress_check);
+    if (err != ESP_OK) {
+        return err;
     }
     rec->offset = v[0];
-    rec->seq = n >= 2 ? v[1] : 0;
+    rec->seq = len >= sizeof(v) ? v[1] : 0;
     return ESP_OK;
 }
 
@@ -504,14 +664,8 @@ static esp_err_t write_progress_rec(const char *id, const progress_rec_t *rec)
 {
     char path[176];
     progress_path(id, path, sizeof(path));
-    FILE *f = fopen(path, "wb");
-    if (!f) {
-        return ESP_FAIL;
-    }
     uint32_t v[2] = {rec->offset, rec->seq};
-    bool ok = fwrite(v, sizeof(uint32_t), 2, f) == 2;
-    fclose(f);
-    return ok ? ESP_OK : ESP_FAIL;
+    return write_state_file(path, v, sizeof(v));
 }
 
 /* Largest read sequence over all `*.progress` files (cheap: no .ebk is opened). */
@@ -701,6 +855,19 @@ esp_err_t storage_save_progress(const char *id, uint32_t offset)
     return write_progress_rec(id, &rec);
 }
 
+static void bookmarks_path(const char *id, char *path, size_t len)
+{
+    snprintf(path, len, "%s/%s.bm", s_books_dir, id);
+}
+
+/* Whole offsets only; an empty list is stored as no file. */
+static bool bookmarks_check(const void *buf, size_t len)
+{
+    (void)buf;
+    return len > 0 && len % sizeof(uint32_t) == 0 &&
+           len <= STORAGE_BOOKMARKS_MAX * sizeof(uint32_t);
+}
+
 static int cmp_u32(const void *a, const void *b)
 {
     uint32_t x = *(const uint32_t *)a;
@@ -715,20 +882,18 @@ esp_err_t storage_load_bookmarks(const char *id, uint32_t *offsets, size_t max, 
     }
     *count = 0;
     char path[176];
-    snprintf(path, sizeof(path), "%s/%s.bm", s_books_dir, id);
-    FILE *f = fopen(path, "rb");
-    if (!f) {
-        return ESP_ERR_NOT_FOUND;
+    bookmarks_path(id, path, sizeof(path));
+    uint32_t buf[STORAGE_BOOKMARKS_MAX];
+    size_t len = 0;
+    esp_err_t err = read_state_file(path, buf, sizeof(buf), &len, bookmarks_check);
+    if (err != ESP_OK) {
+        return err;
     }
-    size_t n = 0;
-    while (n < max && n < STORAGE_BOOKMARKS_MAX) {
-        uint32_t off = 0;
-        if (fread(&off, sizeof(off), 1, f) != 1) {
-            break;
-        }
-        offsets[n++] = off;
+    size_t n = len / sizeof(uint32_t);
+    if (n > max) {
+        n = max;
     }
-    fclose(f);
+    memcpy(offsets, buf, n * sizeof(uint32_t));
     *count = n;
     return ESP_OK;
 }
@@ -753,18 +918,18 @@ esp_err_t storage_save_bookmarks(const char *id, const uint32_t *offsets, size_t
         }
     }
     char path[176];
-    snprintf(path, sizeof(path), "%s/%s.bm", s_books_dir, id);
+    bookmarks_path(id, path, sizeof(path));
     if (n == 0) {
-        unlink(path);
+        remove_state_file(path);
         return ESP_OK;
     }
-    FILE *f = fopen(path, "wb");
-    if (!f) {
-        return ESP_FAIL;
-    }
-    bool ok = fwrite(tmp, sizeof(uint32_t), n, f) == n;
-    fclose(f);
-    return ok ? ESP_OK : ESP_FAIL;
+    return write_state_file(path, tmp, n * sizeof(uint32_t));
+}
+
+static bool read_settings_check(const void *buf, size_t len)
+{
+    (void)buf;
+    return len == sizeof(storage_read_settings_t);
 }
 
 esp_err_t storage_load_read_settings(storage_read_settings_t *out)
@@ -776,15 +941,11 @@ esp_err_t storage_load_read_settings(storage_read_settings_t *out)
     out->line_extra = 0;
     char path[96];
     snprintf(path, sizeof(path), "%s/read_settings.bin", s_books_dir);
-    FILE *f = fopen(path, "rb");
-    if (!f) {
-        return ESP_ERR_NOT_FOUND;
-    }
     storage_read_settings_t s;
-    bool ok = fread(&s, sizeof(s), 1, f) == 1;
-    fclose(f);
-    if (!ok) {
-        return ESP_FAIL;
+    size_t len = 0;
+    esp_err_t err = read_state_file(path, &s, sizeof(s), &len, read_settings_check);
+    if (err != ESP_OK) {
+        return err;
     }
     /* 1..3: built-in 16 px font × scale; 8..64: native px font file. */
     if (s.font_scale < 1 || (s.font_scale > 3 && s.font_scale < 8) || s.font_scale > 64) {
@@ -812,18 +973,33 @@ esp_err_t storage_save_read_settings(const storage_read_settings_t *in)
     }
     char path[96];
     snprintf(path, sizeof(path), "%s/read_settings.bin", s_books_dir);
-    FILE *f = fopen(path, "wb");
-    if (!f) {
-        return ESP_FAIL;
-    }
-    bool ok = fwrite(&s, sizeof(s), 1, f) == 1;
-    fclose(f);
-    return ok ? ESP_OK : ESP_FAIL;
+    return write_state_file(path, &s, sizeof(s));
 }
 
 static void last_book_path(char *path, size_t len)
 {
     snprintf(path, len, "%s/last_book.txt", s_books_dir);
+}
+
+/* NUL-terminate buf[0..n) without trailing CR/LF; returns the id length. */
+static size_t last_book_trim(char *buf, size_t n)
+{
+    buf[n] = '\0';
+    while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == '\r')) {
+        buf[--n] = '\0';
+    }
+    return n;
+}
+
+static bool last_book_check(const void *buf, size_t len)
+{
+    char id[STORAGE_BOOK_ID_MAX + 2];
+    if (len == 0 || len >= sizeof(id)) {
+        return false;
+    }
+    memcpy(id, buf, len);
+    size_t n = last_book_trim(id, len);
+    return n > 0 && storage_valid_id(id);
 }
 
 esp_err_t storage_load_last_book(char *id_out, size_t len)
@@ -834,18 +1010,13 @@ esp_err_t storage_load_last_book(char *id_out, size_t len)
     id_out[0] = '\0';
     char path[96];
     last_book_path(path, sizeof(path));
-    FILE *f = fopen(path, "rb");
-    if (!f) {
+    char buf[STORAGE_BOOK_ID_MAX + 2]; /* id + optional CR/LF from a hand-edited file */
+    size_t n = 0;
+    if (read_state_file(path, buf, sizeof(buf) - 1, &n, last_book_check) != ESP_OK) {
         return ESP_ERR_NOT_FOUND;
     }
-    char buf[STORAGE_BOOK_ID_MAX];
-    size_t n = fread(buf, 1, sizeof(buf) - 1, f);
-    fclose(f);
-    buf[n] = '\0';
-    while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == '\r')) {
-        buf[--n] = '\0';
-    }
-    if (n == 0 || !storage_valid_id(buf) || n >= len) {
+    n = last_book_trim(buf, n);
+    if (n >= len) {
         return ESP_ERR_NOT_FOUND;
     }
     memcpy(id_out, buf, n + 1);
@@ -857,7 +1028,7 @@ esp_err_t storage_save_last_book(const char *id)
     char path[96];
     last_book_path(path, sizeof(path));
     if (!id || !id[0]) {
-        unlink(path);
+        remove_state_file(path);
         return ESP_OK;
     }
     if (!storage_valid_id(id)) {
@@ -867,14 +1038,7 @@ esp_err_t storage_save_last_book(const char *id)
     if (storage_load_last_book(cur, sizeof(cur)) == ESP_OK && strcmp(cur, id) == 0) {
         return ESP_OK; /* unchanged — spare SD / flash */
     }
-    FILE *f = fopen(path, "wb");
-    if (!f) {
-        return ESP_FAIL;
-    }
-    size_t n = strlen(id);
-    bool ok = fwrite(id, 1, n, f) == n;
-    fclose(f);
-    return ok ? ESP_OK : ESP_FAIL;
+    return write_state_file(path, id, strlen(id));
 }
 
 esp_err_t storage_delete_book(const char *id)
@@ -889,11 +1053,11 @@ esp_err_t storage_delete_book(const char *id)
     /* page-cache / progress / bookmarks */
     char cache[176], prog[176], bm[176];
     snprintf(cache, sizeof(cache), "%s/%s.pages", s_books_dir, id);
-    snprintf(prog, sizeof(prog), "%s/%s.progress", s_books_dir, id);
-    snprintf(bm, sizeof(bm), "%s/%s.bm", s_books_dir, id);
+    progress_path(id, prog, sizeof(prog));
+    bookmarks_path(id, bm, sizeof(bm));
     unlink(cache);
-    unlink(prog);
-    unlink(bm);
+    remove_state_file(prog);
+    remove_state_file(bm);
     char last[STORAGE_BOOK_ID_MAX];
     if (storage_load_last_book(last, sizeof(last)) == ESP_OK && strcmp(last, id) == 0) {
         (void)storage_save_last_book(NULL);
