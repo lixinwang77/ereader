@@ -76,6 +76,15 @@ jobs:
       - name: microSD hot-plug (card pulled / put back)
         run: make -C firmware/components/storage/test_host
 
+  ui-tests:
+    name: Transfer screen layout (host)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Text stays inside the margins, with and without font files
+        run: make -C firmware/components/ui/test_host
+
   web:
     name: Transfer page checks
     runs-on: ubuntu-latest
