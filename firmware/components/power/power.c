@@ -6,12 +6,16 @@
 #include "driver/rtc_io.h"
 #include "esp_rom_sys.h"
 #include "esp_idf_version.h"
+#include "esp_adc/adc_cali.h"
+#include "esp_adc/adc_cali_scheme.h"
+#include "esp_adc/adc_oneshot.h"
 #include "esp_attr.h"
 #include "esp_log.h"
 #include "esp_bit_defs.h"
 #include "esp_system.h"
 #include "esp_rom_crc.h"
 #include "esp_sleep.h"
+#include "esp_timer.h"
 #include "sdkconfig.h"
 
 static const char *TAG = "power";
@@ -27,6 +31,13 @@ typedef struct {
 
 /* RTC slow memory: zeroed on cold boot, kept across deep sleep. */
 static RTC_DATA_ATTR power_rtc_blob_t s_rtc;
+
+#define POWER_LOWBAT_MAGIC 0x4C4F5742u /* 'LOWB' */
+/* Set just before a low-battery sleep; read and cleared by power_init(). */
+static RTC_DATA_ATTR uint32_t s_rtc_lowbat;
+static bool s_woke_lowbat;
+
+static void battery_init(void);
 
 static power_wake_t s_wake = POWER_WAKE_COLD;
 static uint64_t s_wake_mask;
@@ -83,6 +94,7 @@ void power_init(void)
     esp_rom_delay_us(20 * 1000);
 
     if (esp_reset_reason() == ESP_RST_DEEPSLEEP) {
+        s_woke_lowbat = (s_rtc_lowbat == POWER_LOWBAT_MAGIC);
         uint32_t causes = esp_sleep_get_wakeup_causes();
         if (causes & BIT(ESP_SLEEP_WAKEUP_EXT1)) {
             s_wake = POWER_WAKE_KEY;
@@ -96,14 +108,18 @@ void power_init(void)
         s_wake_mask = 0;
         /* RTC_DATA_ATTR is zeroed on power-on, but a panic / SW reset keeps it. */
         power_rtc_clear();
+        s_woke_lowbat = false;
     }
+    s_rtc_lowbat = 0;
     /* Wake pins are still RTC IO here; input_init()'s gpio_config() hands them
      * back to the digital GPIO matrix (rtc_gpio_deinit). */
 
-    ESP_LOGI(TAG, "wake=%s ext1_mask=0x%llx rtc=%s",
+    ESP_LOGI(TAG, "wake=%s ext1_mask=0x%llx rtc=%s%s",
              s_wake == POWER_WAKE_KEY ? "key" : (s_wake == POWER_WAKE_OTHER ? "other" : "cold"),
              (unsigned long long)s_wake_mask,
-             s_rtc.magic == POWER_RTC_MAGIC ? "yes" : "no");
+             s_rtc.magic == POWER_RTC_MAGIC ? "yes" : "no", s_woke_lowbat ? " (low battery)" : "");
+
+    battery_init();
 }
 
 power_wake_t power_wake_cause(void)
@@ -208,4 +224,282 @@ esp_err_t power_deep_sleep(uint64_t wake_gpio_mask, bool active_low)
              active_low ? "any-low" : "any-high");
     esp_deep_sleep_start();
     return ESP_OK; /* not reached */
+}
+
+esp_err_t power_low_battery_sleep(uint64_t wake_gpio_mask, bool active_low)
+{
+    s_rtc_lowbat = POWER_LOWBAT_MAGIC;
+    esp_err_t err = power_deep_sleep(wake_gpio_mask, active_low);
+    s_rtc_lowbat = 0; /* only reached on failure */
+    return err;
+}
+
+bool power_woke_from_low_battery(void)
+{
+    return s_woke_lowbat;
+}
+
+/* ---- Battery monitor ---- */
+
+#define BAT_SAMPLE_MS     2000 /* main-loop sampling period */
+#define BAT_READS         16   /* ADC reads averaged per sample */
+#define BAT_FILT_SHIFT    2    /* EMA weight 1/4: ~8 s to settle at 2 s samples */
+#define BAT_LOW_SAMPLES   3    /* consecutive low samples before acting (~6 s) */
+#define BAT_VALID_MIN_MV  2500 /* below: divider not fitted / pin floating */
+#define BAT_VALID_MAX_MV  4500
+#define BAT_PCT_RISE_STEP 5    /* on battery, the shown % only rises by this much */
+
+#if CONFIG_EREADER_BAT_ADC_GPIO >= 0
+static adc_oneshot_unit_handle_t s_adc;
+static adc_channel_t s_adc_chan;
+static adc_cali_handle_t s_cali;
+static bool s_adc_ok;
+#endif
+static int s_bat_filt_x16; /* smoothed battery mV × 16; 0 = no valid sample yet */
+static int s_bat_pct = -1; /* shown percentage, -1 = none yet */
+static int s_low_count;
+static int64_t s_last_sample_us;
+static int s_last_raw = -1;
+static int s_last_adc_mv = -1;
+
+/* Resting Li-ion (LiCoO2 / NMC) voltage → charge, rough. 0 % at the default
+ * low-battery threshold. */
+static const struct {
+    int mv;
+    int pct;
+} k_bat_curve[] = {
+    {4180, 100}, {4100, 92}, {4000, 82}, {3900, 68}, {3800, 52}, {3750, 40},
+    {3700, 27},  {3650, 15}, {3600, 8},  {3500, 3},  {3450, 0},
+};
+
+static int bat_pct_from_mv(int mv)
+{
+    const size_t n = sizeof(k_bat_curve) / sizeof(k_bat_curve[0]);
+    if (mv >= k_bat_curve[0].mv) {
+        return 100;
+    }
+    for (size_t i = 1; i < n; i++) {
+        if (mv >= k_bat_curve[i].mv) {
+            int hi_mv = k_bat_curve[i - 1].mv, lo_mv = k_bat_curve[i].mv;
+            int hi_p = k_bat_curve[i - 1].pct, lo_p = k_bat_curve[i].pct;
+            return lo_p + (mv - lo_mv) * (hi_p - lo_p) / (hi_mv - lo_mv);
+        }
+    }
+    return 0;
+}
+
+static bool pin_level(int gpio, int *level)
+{
+    if (gpio < 0) {
+        return false;
+    }
+    *level = gpio_get_level((gpio_num_t)gpio);
+    return true;
+}
+
+static bool usb_present(void)
+{
+    int lv;
+    return pin_level(CONFIG_EREADER_USB_DET_GPIO, &lv) && lv;
+}
+
+static bool chrg_active(void)
+{
+    /* Without 5 V the TP4056 is unpowered and CHRG means nothing (it can read
+     * low through the red LED to a dead VBUS), so only trust it on USB. */
+    int lv;
+    return usb_present() && pin_level(CONFIG_EREADER_BAT_CHRG_GPIO, &lv) && lv == 0;
+}
+
+/* One averaged reading in battery mV, or -1. */
+static int bat_read_mv(void)
+{
+#if CONFIG_EREADER_BAT_ADC_GPIO >= 0
+    if (!s_adc_ok) {
+        return -1;
+    }
+    int sum = 0, lo = 4096, hi = -1, got = 0;
+    for (int i = 0; i < BAT_READS; i++) {
+        int raw;
+        if (adc_oneshot_read(s_adc, s_adc_chan, &raw) != ESP_OK) {
+            continue;
+        }
+        sum += raw;
+        lo = raw < lo ? raw : lo;
+        hi = raw > hi ? raw : hi;
+        got++;
+    }
+    if (got < 3) {
+        return -1;
+    }
+    int raw = (sum - lo - hi + (got - 2) / 2) / (got - 2); /* drop the extremes */
+    int adc_mv = 0;
+    if (!s_cali || adc_cali_raw_to_voltage(s_cali, raw, &adc_mv) != ESP_OK) {
+        adc_mv = raw * 3100 / 4095; /* uncalibrated chip: nominal 12 dB span */
+    }
+    s_last_raw = raw;
+    s_last_adc_mv = adc_mv;
+    int64_t mv = (int64_t)adc_mv *
+                 (CONFIG_EREADER_BAT_DIV_TOP_KOHM + CONFIG_EREADER_BAT_DIV_BOTTOM_KOHM) /
+                 CONFIG_EREADER_BAT_DIV_BOTTOM_KOHM;
+    return (int)(mv * CONFIG_EREADER_BAT_CAL_PERMILLE / 1000);
+#else
+    return -1;
+#endif
+}
+
+static void bat_sample(void)
+{
+    s_last_sample_us = esp_timer_get_time();
+    int mv = bat_read_mv();
+    bool usb = usb_present();
+    if (mv < BAT_VALID_MIN_MV || mv > BAT_VALID_MAX_MV) {
+        s_bat_filt_x16 = 0;
+        s_bat_pct = -1;
+        s_low_count = 0;
+        return;
+    }
+    if (s_bat_filt_x16 == 0) {
+        s_bat_filt_x16 = mv * 16;
+    } else {
+        s_bat_filt_x16 += (mv * 16 - s_bat_filt_x16) >> BAT_FILT_SHIFT;
+    }
+    int filt = s_bat_filt_x16 / 16;
+
+    /* On battery the voltage recovers after a refresh or rest; don't let the
+     * number climb back up unless it really did (charged off-device, new cell). */
+    int pct = bat_pct_from_mv(filt);
+    if (usb || s_bat_pct < 0 || pct < s_bat_pct || pct >= s_bat_pct + BAT_PCT_RISE_STEP) {
+        s_bat_pct = pct;
+    }
+
+#if CONFIG_EREADER_BAT_LOW_PROTECT
+    if (!usb && filt < CONFIG_EREADER_BAT_LOW_MV) {
+        if (s_low_count < BAT_LOW_SAMPLES) {
+            s_low_count++;
+        }
+    } else {
+        s_low_count = 0;
+    }
+#endif
+}
+
+static void battery_init(void)
+{
+    if (CONFIG_EREADER_BAT_CHRG_GPIO >= 0) {
+        gpio_config_t cfg = {
+            .pin_bit_mask = 1ULL << CONFIG_EREADER_BAT_CHRG_GPIO,
+            .mode = GPIO_MODE_INPUT,
+            .pull_up_en = GPIO_PULLUP_ENABLE,
+        };
+        gpio_config(&cfg);
+    }
+    if (CONFIG_EREADER_USB_DET_GPIO >= 0) {
+        gpio_config_t cfg = {
+            .pin_bit_mask = 1ULL << CONFIG_EREADER_USB_DET_GPIO,
+            .mode = GPIO_MODE_INPUT, /* R20 pulls it down without USB */
+        };
+        gpio_config(&cfg);
+    }
+
+#if CONFIG_EREADER_BAT_ADC_GPIO >= 0
+    adc_unit_t unit;
+    esp_err_t err = adc_oneshot_io_to_channel(CONFIG_EREADER_BAT_ADC_GPIO, &unit, &s_adc_chan);
+    if (err != ESP_OK || unit != ADC_UNIT_1) {
+        /* ADC2 is shared with Wi-Fi (传书), so only ADC1 pins are accepted. */
+        ESP_LOGE(TAG, "battery: GPIO%d is not an ADC1 pin", CONFIG_EREADER_BAT_ADC_GPIO);
+        return;
+    }
+    adc_oneshot_unit_init_cfg_t ucfg = {
+        .unit_id = ADC_UNIT_1,
+        .ulp_mode = ADC_ULP_MODE_DISABLE,
+    };
+    err = adc_oneshot_new_unit(&ucfg, &s_adc);
+    if (err == ESP_OK) {
+        /* VBAT / 2 ≤ 2.1 V: 12 dB attenuation (up to ~3.1 V). */
+        adc_oneshot_chan_cfg_t ccfg = {
+            .atten = ADC_ATTEN_DB_12,
+            .bitwidth = ADC_BITWIDTH_12,
+        };
+        err = adc_oneshot_config_channel(s_adc, s_adc_chan, &ccfg);
+    }
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "battery ADC: %s", esp_err_to_name(err));
+        return;
+    }
+    adc_cali_curve_fitting_config_t cal = {
+        .unit_id = ADC_UNIT_1,
+        .chan = s_adc_chan,
+        .atten = ADC_ATTEN_DB_12,
+        .bitwidth = ADC_BITWIDTH_12,
+    };
+    if (adc_cali_create_scheme_curve_fitting(&cal, &s_cali) != ESP_OK) {
+        s_cali = NULL;
+        ESP_LOGW(TAG, "battery ADC: no eFuse calibration, using nominal scale");
+    }
+    s_adc_ok = true;
+#endif
+
+    bat_sample();
+    /* The first reading is taken at rest with nothing drawing much current, so
+     * it is trusted on its own: a flat cell at boot sleeps straight away. */
+#if CONFIG_EREADER_BAT_LOW_PROTECT
+    if (s_low_count > 0) {
+        s_low_count = BAT_LOW_SAMPLES;
+    }
+#endif
+    power_battery_log();
+}
+
+void power_battery_poll(void)
+{
+    if (esp_timer_get_time() - s_last_sample_us >= (int64_t)BAT_SAMPLE_MS * 1000) {
+        bat_sample();
+    }
+}
+
+void power_battery_get(power_battery_t *out)
+{
+    if (!out) {
+        return;
+    }
+    memset(out, 0, sizeof(*out));
+    out->valid = s_bat_filt_x16 > 0;
+    out->mv = s_bat_filt_x16 / 16;
+    out->percent = s_bat_pct < 0 ? 0 : s_bat_pct;
+    out->usb = usb_present();
+    out->charging = chrg_active();
+}
+
+bool power_battery_low(void)
+{
+#if CONFIG_EREADER_BAT_LOW_PROTECT
+    return s_bat_filt_x16 > 0 && s_low_count >= BAT_LOW_SAMPLES && !usb_present();
+#else
+    return false;
+#endif
+}
+
+bool power_battery_can_resume(void)
+{
+#if CONFIG_EREADER_BAT_LOW_PROTECT
+    if (usb_present() || s_bat_filt_x16 == 0) {
+        return true;
+    }
+    return s_bat_filt_x16 / 16 >= CONFIG_EREADER_BAT_RESUME_MV;
+#else
+    return true;
+#endif
+}
+
+void power_battery_log(void)
+{
+    power_battery_t b;
+    power_battery_get(&b);
+    int chrg = -1, usb = -1;
+    (void)pin_level(CONFIG_EREADER_BAT_CHRG_GPIO, &chrg);
+    (void)pin_level(CONFIG_EREADER_USB_DET_GPIO, &usb);
+    ESP_LOGI(TAG, "battery: raw=%d adc=%d mV → %s%d mV %d%% | CHRG pin=%d USB pin=%d → %s",
+             s_last_raw, s_last_adc_mv, b.valid ? "" : "(invalid) ", b.mv, b.percent, chrg, usb,
+             b.charging ? "charging" : (b.usb ? "USB, not charging" : "on battery"));
 }

@@ -35,3 +35,6 @@ app/pubspec.lock
 # Secrets / local
 .env
 *.pem
+
+# Node (CI installs playwright here)
+node_modules/

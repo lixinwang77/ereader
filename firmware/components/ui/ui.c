@@ -15,6 +15,7 @@
 #include "freertos/task.h"
 #include "font.h"
 #include "font_data.h"
+#include "power.h"
 #include "transfer.h"
 
 static const char *TAG = "ui";
@@ -209,6 +210,104 @@ static void draw_wifi_icon(gfx_t *g, int x, int y, uint8_t color)
         }
     }
     gfx_fill_rect(g, cx - 3, cy - 3, 6, 6, color);
+}
+
+/* Charging bolt filling the box (x, y, w, h), point-in-polygon per pixel.
+ * Drawn beside the battery at near text height: inside the outline it would
+ * be too small to survive e-ink at footer size. */
+static void draw_bolt(gfx_t *g, int x, int y, int w, int h, uint8_t color)
+{
+    /* Outline in 1/16ths of the box: flat top, down-left stroke, notch, tip. */
+    static const int8_t px[] = {8, 2, 7, 5, 14, 9, 13};
+    static const int8_t py[] = {0, 9, 9, 16, 7, 7, 0};
+    const int n = (int)sizeof(px);
+    for (int j = 0; j < h; j++) {
+        for (int i = 0; i < w; i++) {
+            /* Pixel centre in the same 1/16 units (×2 to stay integer). */
+            int qx = (2 * i + 1) * 16, qy = (2 * j + 1) * 16;
+            bool in = false;
+            for (int a = 0, b = n - 1; a < n; b = a++) {
+                int ax = px[a] * 2 * w, ay = py[a] * 2 * h;
+                int bx = px[b] * 2 * w, by = py[b] * 2 * h;
+                if ((ay > qy) == (by > qy)) {
+                    continue; /* edge does not cross this row */
+                }
+                /* Crossing x = ax + (bx - ax)(qy - ay) / (by - ay); count it if right of qx. */
+                int64_t lhs = (int64_t)(qx - ax) * (by - ay);
+                int64_t rhs = (int64_t)(bx - ax) * (qy - ay);
+                if (by > ay ? lhs < rhs : lhs > rhs) {
+                    in = !in;
+                }
+            }
+            if (in) {
+                gfx_set_pixel(g, x + i, y + j, color);
+            }
+        }
+    }
+}
+
+/* Battery outline (2 px) with its terminal nub, filled to `pct`. Outline box
+ * is w × h at (x, y), the nub sticks out 3 px on the right. */
+static void draw_battery_icon(gfx_t *g, int x, int y, int w, int h, int pct, uint8_t fg,
+                              uint8_t bg)
+{
+    const int t = 2;
+    gfx_fill_rect(g, x, y, w, h, fg);
+    gfx_fill_rect(g, x + t, y + t, w - 2 * t, h - 2 * t, bg);
+    int nub_h = h / 2;
+    gfx_fill_rect(g, x + w, y + (h - nub_h) / 2, 3, nub_h, fg);
+    /* 1 px gap between outline and charge so a full cell still reads as a cell. */
+    int ix = x + t + 1, iy = y + t + 1, iw = w - 2 * t - 2, ih = h - 2 * t - 2;
+    if (pct > 0) {
+        int fw = (iw * pct + 50) / 100;
+        gfx_fill_rect(g, ix, iy, fw < 2 ? 2 : fw, ih, fg);
+    }
+}
+
+/*
+ * Battery status ending at `right_x`, text top at `y` in style `st`:
+ * [icon] 73%  on battery,  ⚡[icon] 充电 / 已充满  on USB.
+ * Returns the left edge, or right_x when there is nothing to show (no
+ * battery reading and no USB). Only drawn with the screen it belongs to:
+ * the mark is current as of the last refresh, never refreshed on its own.
+ */
+static int draw_battery_status(gfx_t *g, int right_x, int y, const font_style_t *st)
+{
+    power_battery_t b;
+    power_battery_get(&b);
+    if (!b.valid && !b.usb) {
+        return right_x;
+    }
+    char txt[16];
+    if (b.usb) {
+        snprintf(txt, sizeof(txt), "%s", b.charging ? "充电" : (b.valid ? "已充满" : ""));
+    } else {
+        snprintf(txt, sizeof(txt), "%d%%", b.percent);
+    }
+    int cell = font_cell_px(st->scale);
+    int ih = cell * 9 / 16;
+    if (ih < 11) {
+        ih = 11;
+    }
+    int iw = ih * 2;
+    int x = right_x;
+    if (txt[0]) {
+        x = right_x - font_text_width(txt, st->scale);
+        font_draw_text(g, x, y, txt, st, 0);
+        x -= cell / 4;
+    }
+    x -= iw + 3; /* + nub */
+    /* Charging (or full) on USB: show the cell full rather than a voltage guess. */
+    int pct = b.usb && (!b.charging || !b.valid) ? 100 : b.percent;
+    draw_battery_icon(g, x, y + (cell - ih) / 2, iw, ih, pct, st->fg,
+                      st->opaque ? st->bg : EPD_COLOR_WHITE);
+    if (b.usb) {
+        int bh = cell * 13 / 16;
+        int bw = bh * 11 / 16;
+        x -= bw + 2;
+        draw_bolt(g, x, y + (cell - bh) / 2, bw, bh, st->fg);
+    }
+    return x;
 }
 
 static int total_rows(const ui_state_t *ui)
@@ -2028,9 +2127,12 @@ static void render_bookshelf(ui_state_t *ui)
     font_draw_text(g, UI_MARGIN_X, title_y, "书架", &title_st, 0);
     char count_buf[32];
     snprintf(count_buf, sizeof(count_buf), "共 %u 本", (unsigned)ui->book_count);
-    font_draw_text_right(g, GFX_W - UI_MARGIN_X,
-                         title_y + font_cell_px(title_st.scale) - font_cell_px(meta_st.scale),
-                         count_buf, &meta_st);
+    int meta_y = title_y + font_cell_px(title_st.scale) - font_cell_px(meta_st.scale);
+    int count_right = draw_battery_status(g, GFX_W - UI_MARGIN_X, meta_y, &meta_st);
+    if (count_right < GFX_W - UI_MARGIN_X) {
+        count_right -= font_cell_px(meta_st.scale) / 2;
+    }
+    font_draw_text_right(g, count_right, meta_y, count_buf, &meta_st);
     gfx_draw_hline(g, UI_MARGIN_X, UI_HEADER_H - 2, GFX_W - 2 * UI_MARGIN_X, EPD_COLOR_BLACK);
     gfx_draw_hline(g, UI_MARGIN_X, UI_HEADER_H - 1, GFX_W - 2 * UI_MARGIN_X, EPD_COLOR_BLACK);
 
@@ -2244,9 +2346,6 @@ static void render_reading_footer(ui_state_t *ui)
     int fpx = font_ext_available(READ_FOOTER_PX) ? READ_FOOTER_PX : 1;
     reading_style_bw(&foot, fpx);
     int fy = GFX_H - UI_FOOTER_H + (UI_FOOTER_H - font_cell_px(fpx)) / 2 + 1;
-    font_draw_text(g, UI_MARGIN_X, fy,
-                   ui->reading_title[0] ? ui->reading_title : ui->reading_id, &foot,
-                   GFX_W * 3 / 5);
     char pg[32];
     if (lz_active(ui)) {
         lz_footer_label(ui, pg, sizeof(pg));
@@ -2258,6 +2357,18 @@ static void render_reading_footer(ui_state_t *ui)
                  (unsigned)(ui->page_count ? ui->page_count : 1));
     }
     font_draw_text_right(g, GFX_W - UI_MARGIN_X, fy, pg, &foot);
+    /* Battery left of the page number; drawn with every page, so it updates
+     * as you turn pages and costs no refresh of its own. */
+    int gap = font_cell_px(fpx);
+    int bat_left = draw_battery_status(g, GFX_W - UI_MARGIN_X - font_text_width(pg, fpx) - gap,
+                                       fy, &foot);
+    int title_max = GFX_W * 3 / 5;
+    if (bat_left - gap / 2 < title_max) {
+        title_max = bat_left - gap / 2;
+    }
+    font_draw_text(g, UI_MARGIN_X, fy,
+                   ui->reading_title[0] ? ui->reading_title : ui->reading_id, &foot,
+                   title_max);
 }
 
 static void render_reading(ui_state_t *ui)
@@ -2627,8 +2738,48 @@ static void render_blank(ui_state_t *ui)
     }
 }
 
+/* Shown before a low-battery deep sleep; stays on the e-ink while asleep. */
+static void render_low_battery(ui_state_t *ui)
+{
+    gfx_t *g = &ui->gfx;
+    gfx_clear(g, EPD_COLOR_WHITE);
+
+    const int bw = 200, bh = 100, t = 8;
+    int bx = (GFX_W - bw) / 2 - 6, by = GFX_H / 2 - 170;
+    gfx_fill_rect(g, bx, by, bw, bh, EPD_COLOR_BLACK);
+    gfx_fill_rect(g, bx + t, by + t, bw - 2 * t, bh - 2 * t, EPD_COLOR_WHITE);
+    gfx_fill_rect(g, bx + bw, by + bh / 2 - 22, 12, 44, EPD_COLOR_BLACK);
+    gfx_fill_rect(g, bx + t + 6, by + t + 6, 18, bh - 2 * t - 12, EPD_COLOR_BLACK);
+
+    font_style_t title, body, small;
+    font_style_default(&title);
+    title.scale = ui_font(UI_PX_TITLE, 3);
+    font_style_default(&body);
+    body.scale = ui_font(UI_PX_META, 2);
+    font_style_default(&small);
+    small.scale = ui_font(UI_PX_SMALL, 1);
+
+    int y = by + bh + 48;
+    const char *l1 = "电量低";
+    font_draw_text(g, (GFX_W - font_text_width(l1, title.scale)) / 2, y, l1, &title, 0);
+    y += font_cell_px(title.scale) + 28;
+    const char *l2 = "请充电后按电源键继续";
+    font_draw_text(g, (GFX_W - font_text_width(l2, body.scale)) / 2, y, l2, &body, 0);
+    y += font_cell_px(body.scale) + 20;
+    const char *l3 = ui->reading_id[0] ? "阅读进度已保存" : "";
+    if (l3[0]) {
+        font_draw_text(g, (GFX_W - font_text_width(l3, small.scale)) / 2, y, l3, &small, 0);
+    }
+}
+
+static bool s_low_battery_screen; /* render_current draws the low-battery screen */
+
 static void render_current(ui_state_t *ui)
 {
+    if (s_low_battery_screen) {
+        render_low_battery(ui);
+        return;
+    }
     switch (ui->screen) {
     case UI_SCREEN_BOOKSHELF:
         render_bookshelf(ui);
@@ -2665,6 +2816,12 @@ static uint8_t s_wake_pll = 0x07; /* 0 = old fast-LUT wash on wake */
 static bool s_force_otp;          /* next flushes use the OTP refresh */
 static bool s_otp_once;           /* next flush: OTP at s_wake_pll (cold boot) */
 static uint8_t s_poster_pll = 0x07; /* 120 Hz: same colours as dynamic in photos, 15 s → 6.4 s */
+static bool s_clean_once;         /* next flush washes first (after the low-battery screen) */
+
+void ui_flush_next_clean(void)
+{
+    s_clean_once = true;
+}
 
 void ui_flush_next_otp(void)
 {
@@ -2693,12 +2850,13 @@ static esp_err_t flush_screen_mode(ui_state_t *ui, flush_mode_t mode)
         mode = FLUSH_OTP_FULL;
     } else if (s_force_otp) {
         mode = FLUSH_OTP_FULL;
-    } else if (s_clean_cycles > 1 && mode != FLUSH_OTP_FULL) {
+    } else if ((s_clean_cycles > 1 || s_clean_once) && mode != FLUSH_OTP_FULL) {
         mode = FLUSH_CLEAN_FAST; /* leaving the poster: wash whatever screen comes back */
     }
+    s_clean_once = false;
     render_current(ui);
     esp_err_t err = ESP_OK;
-    if (ui->screen == UI_SCREEN_BLANK) {
+    if (ui->screen == UI_SCREEN_BLANK && !s_low_battery_screen) {
         err = gfx_flush_full(&ui->gfx); /* the four-colour poster */
         ui->ghost_turns = 0;
         if (err != ESP_OK) {
@@ -3129,6 +3287,36 @@ esp_err_t ui_enter_blank(ui_state_t *ui)
     epd_set_full_pll(s_poster_pll);
     esp_err_t err = flush_screen_mode(ui, FLUSH_OTP_FULL);
     epd_set_full_pll(0);
+    return err;
+}
+
+esp_err_t ui_show_low_battery(ui_state_t *ui)
+{
+    if (!ui) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (ui->reading_id[0]) {
+        persist_progress(ui);
+    }
+    if (ui->transfer_active) {
+        (void)transfer_stop();
+        ui->transfer_active = false;
+    }
+    /*
+     * Fast LUT only: the OTP refresh runs for seconds at a high current, which
+     * a flat cell may not hold. Over the colour poster (息屏, or a cold boot
+     * that may still show it) use the extra wash passes instead.
+     */
+    bool over_poster = ui->screen == UI_SCREEN_BLANK || s_otp_once;
+    s_otp_once = false;
+    s_force_otp = false;
+    s_clean_once = false;
+    s_clean_cycles = over_poster ? UI_CLEAN_PASSES_AFTER_POSTER : 1;
+    s_low_battery_screen = true;
+    esp_err_t err = flush_screen_mode(ui, FLUSH_CLEAN_FAST);
+    s_low_battery_screen = false;
+    s_clean_cycles = 1;
+    ESP_LOGW(TAG, "low-battery screen shown (%s)", esp_err_to_name(err));
     return err;
 }
 
