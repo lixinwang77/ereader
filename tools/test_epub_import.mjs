@@ -197,6 +197,8 @@ async function checkConfirmScreen(rt) {
     "badges: " + info.badges.join(" | "));
   check(/上传 1 本/.test(info.upload), "upload button counts the one good book");
   await page.click(".chap-all summary");
+  /* the details "toggle" event fires asynchronously after the click */
+  await page.waitForSelector(".chap-full li", { timeout: 5000 }).catch(() => {});
   const n = await page.evaluate(() => document.querySelectorAll(".chap-full li").length);
   check(n === 20, "full chapter list opens with all 20 chapters, got " + n);
 }
