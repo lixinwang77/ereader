@@ -38,7 +38,6 @@ static const char *TAG = "ui";
 static const int k_clean_steps[] = {0, 5, 10, 20, 30, 50, 100}; /* menu cycle; 0 = 关 */
 
 
-
 /* Progress write coalescing (docs §5 睡眠与状态保存 / §9 频繁写进度 → 合并写入).
  * Page turns only update RAM; the .progress file is written after N unsaved turns,
  * after a short idle with no key, and always before leaving the book / blank / sleep. */
@@ -132,7 +131,7 @@ static void on_toc_scan_progress(void *ctx, uint32_t done, uint32_t total)
     shelf_stream_index_progress(ctx, done, total);
 }
 
-#define UI_MENU_ROWS  8
+#define UI_MENU_ROWS  7
 #define UI_LIST_ROWS  10
 
 static int64_t now_ms(void)
@@ -581,7 +580,6 @@ static void persist_settings(ui_state_t *ui)
         .font_scale = (uint8_t)ui->font_scale,
         .line_extra = (uint8_t)ui->line_extra,
         .clean_every = (uint8_t)ui->clean_every,
-        .flags = (uint8_t)(ui->show_turn_ms ? STORAGE_READ_FLAG_SHOW_TIME : 0),
     };
     (void)storage_save_read_settings(&s);
 }
@@ -844,17 +842,6 @@ static void render_reading_footer(ui_state_t *ui)
         snprintf(pg, sizeof(pg), "%u / %u", (unsigned)(ui->rd.page_index + 1),
                  (unsigned)(ui->rd.page_count ? ui->rd.page_count : 1));
     }
-    int last_ms = ui->show_turn_ms ? epd_perf_last_ms() : 0;
-    if (last_ms > 0) {
-        /* Time of the previous page turn (key to end of refresh). */
-        char ms[12];
-        int n = snprintf(ms, sizeof(ms), "%dms ", last_ms > 9999 ? 9999 : last_ms);
-        size_t plen = strnlen(pg, sizeof(pg) - 1);
-        if (n > 0 && (size_t)n + plen < sizeof(pg)) {
-            memmove(pg + n, pg, plen + 1);
-            memcpy(pg, ms, (size_t)n);
-        }
-    }
     font_draw_text_right(g, GFX_W - UI_MARGIN_X, fy, pg, &foot);
     /* Battery left of the page number; drawn with every page, so it updates
      * as you turn pages and costs no refresh of its own. */
@@ -918,7 +905,7 @@ static void render_read_menu(ui_state_t *ui)
     font_draw_text(g, UI_MARGIN_X, panel_top + 8, "阅读菜单", &hdr, 0);
 
     const char *labels[UI_MENU_ROWS] = {"目录", "书签", "跳转进度", "字号", "行距", "清屏",
-                                        "显示翻页耗时", "返回阅读"};
+                                        "返回阅读"};
     char right[24];
     for (int i = 0; i < UI_MENU_ROWS; i++) {
         int y = panel_top + 28 + i * UI_ROW_H;
@@ -929,8 +916,6 @@ static void render_read_menu(ui_state_t *ui)
             snprintf(right, sizeof(right), "%s", spacing_label(ui->line_extra));
         } else if (i == 5) {
             clean_label(ui->clean_every, right, sizeof(right));
-        } else if (i == 6) {
-            snprintf(right, sizeof(right), "%s", ui->show_turn_ms ? "开" : "关");
         }
         draw_menu_row(g, y, labels[i], right, ui->menu_cursor == i);
     }
@@ -1469,7 +1454,6 @@ esp_err_t ui_init(ui_state_t *ui)
         ui->font_scale = s.font_scale;
         ui->line_extra = s.line_extra;
         ui->clean_every = s.clean_every;
-        ui->show_turn_ms = (s.flags & STORAGE_READ_FLAG_SHOW_TIME) != 0;
     }
     /* Native fonts replace the scaled 16 px font for the reading body:
      * map old ×1/×2/×3 settings onto 32/36/40 px when the files exist. */
@@ -2248,12 +2232,7 @@ static void handle_event(ui_state_t *ui, const input_event_t *ev)
                 cycle_clean_every(ui);
                 (void)flush_screen_mode(ui, FLUSH_PARTIAL_FAST);
                 break;
-            case 6: /* 显示翻页耗时: footer shows the last turn's ms */
-                ui->show_turn_ms = !ui->show_turn_ms;
-                persist_settings(ui);
-                (void)flush_screen_mode(ui, FLUSH_PARTIAL_FAST);
-                break;
-            case 7:
+            case 6:
             default:
                 return_to_reading(ui);
                 break;

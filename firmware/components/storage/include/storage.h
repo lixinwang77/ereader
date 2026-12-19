@@ -98,10 +98,7 @@ typedef struct {
     uint8_t line_extra;   /* 0..24 px added to line height; default 0 */
     uint8_t clean_every;  /* page turns between black/white washes, 0 = off; missing in
                            * 2-byte files from older firmware (→ STORAGE_CLEAN_EVERY_DEFAULT) */
-    uint8_t flags;        /* STORAGE_READ_FLAG_*; missing in older 2/3-byte files (→ 0) */
 } storage_read_settings_t;
-
-#define STORAGE_READ_FLAG_SHOW_TIME 0x02 /* footer shows the last page-turn time */
 
 /** Global reading prefs: typography and wash interval (LittleFS/SD under books dir). */
 esp_err_t storage_load_read_settings(storage_read_settings_t *out);

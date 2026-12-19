@@ -52,7 +52,6 @@ typedef struct {
     int line_extra;  /* 0..24 px */
     int clean_every; /* page turns between black/white washes, 0 = off (saved setting) */
     int ghost_turns; /* fast page turns since the last wash / OTP refresh */
-    bool show_turn_ms; /* 翻页耗时 (saved): footer shows the last page-turn time */
 
     /* Coalesced progress writes (see UI_PROGRESS_* in ui.c). */
     size_t progress_saved_offset; /* text_offset last written to storage */

@@ -927,14 +927,13 @@ esp_err_t storage_save_bookmarks(const char *id, const uint32_t *offsets, size_t
     return write_state_file(path, tmp, n * sizeof(uint32_t));
 }
 
-/* 2 bytes (older firmware: font + spacing), 3 bytes (+ wash interval) or
- * 4 bytes (+ flags). */
+/* 2 bytes (older firmware: font + spacing) or 3 bytes (+ wash interval). Test
+ * builds of the page-turn work wrote a 4th byte (display flags); it is ignored. */
 static bool read_settings_check(const void *buf, size_t len)
 {
     (void)buf;
     return len == offsetof(storage_read_settings_t, clean_every) ||
-           len == offsetof(storage_read_settings_t, flags) ||
-           len == sizeof(storage_read_settings_t);
+           len == sizeof(storage_read_settings_t) || len == sizeof(storage_read_settings_t) + 1;
 }
 
 esp_err_t storage_load_read_settings(storage_read_settings_t *out)
@@ -945,15 +944,19 @@ esp_err_t storage_load_read_settings(storage_read_settings_t *out)
     out->font_scale = 2;
     out->line_extra = 0;
     out->clean_every = STORAGE_CLEAN_EVERY_DEFAULT;
-    out->flags = 0;
     char path[96];
     snprintf(path, sizeof(path), "%s/read_settings.bin", s_books_dir);
-    storage_read_settings_t s = *out; /* a short file leaves the later fields at default */
+    /* Room for the ignored 4th byte; a short file leaves the later fields at default. */
+    union {
+        storage_read_settings_t s;
+        uint8_t raw[sizeof(storage_read_settings_t) + 1];
+    } u = {.s = *out};
     size_t len = 0;
-    esp_err_t err = read_state_file(path, &s, sizeof(s), &len, read_settings_check);
+    esp_err_t err = read_state_file(path, u.raw, sizeof(u.raw), &len, read_settings_check);
     if (err != ESP_OK) {
         return err;
     }
+    storage_read_settings_t s = u.s;
     /* 1..3: built-in 16 px font × scale; 8..64: native px font file. */
     if (s.font_scale < 1 || (s.font_scale > 3 && s.font_scale < 8) || s.font_scale > 64) {
         s.font_scale = 2;

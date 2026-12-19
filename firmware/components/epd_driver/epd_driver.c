@@ -189,12 +189,7 @@ static bool s_perf_on = false;
 #endif
 static int64_t s_perf_t0_us;
 static int64_t s_perf_stage_us[EPD_PERF_STAGE_COUNT];
-static int64_t s_perf_last_total_us; /* key → end of the last fast refresh of an update */
 
-int epd_perf_last_ms(void)
-{
-    return (int)(s_perf_last_total_us / 1000);
-}
 
 void epd_perf_set_enabled(bool on)
 {
@@ -1512,9 +1507,6 @@ esp_err_t epd_display_fast(const uint8_t *frame)
         pof_us = esp_timer_get_time() - t;
         s_warm_refreshes++;
 
-        if (s_perf_t0_us) {
-            s_perf_last_total_us = esp_timer_get_time() - s_perf_t0_us;
-        }
         if (s_perf_on) {
             const int64_t now = esp_timer_get_time();
             const int64_t total = s_perf_t0_us ? now - s_perf_t0_us : -1000;

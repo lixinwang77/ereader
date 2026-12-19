@@ -184,8 +184,6 @@ bool epd_perf_enabled(void);
  */
 bool epd_perf_begin(void);
 void epd_perf_end(void);
-/** Key → end of refresh of the last fast refresh inside a begin/end window, ms (0 = none yet). */
-int epd_perf_last_ms(void);
 /** Add `us` microseconds to a caller-side stage of the current update. */
 void epd_perf_note(epd_perf_stage_t stage, int64_t us);
 
