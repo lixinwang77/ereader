@@ -92,7 +92,7 @@ Portrait **552×768** bookshelf matching the uploaded UI design (restacked on fa
 
 - Header `书架` + `共 N 本`; sticky **传书**; books with `%` / `未读`; inverted selection; footer `p / P`
 - SoftAP starts **only** from 传书 (SSID `EReader-DBG`). Do **not** join that SoftAP from ubuntu-for-ai host Wi-Fi
-- Empty shelf seeds embedded `demo.ebk` once
+- No built-in book: with no microSD card the shelf lists books uploaded to the internal `storage` partition (empty until you upload one) and shows 「未检测到存储卡，插入后自动刷新」. A `demo.ebk` (演示小说) left by older firmware is deleted at boot or when its card is inserted
 - Power blank/lock shows `/storage/lockscreen.bin` (user image uploaded from the 传书 page, 「锁屏图片」) when present with the right size, else the embedded DBG poster (`assets/lockscreen_dbg.bin`, portrait 552×768 BWRY; regen via `tools/quantize_bwry.py`). The page converts in the browser with a port of the same quantizer; `tools/check_web_quantize.py` checks both match byte for byte
 
 ### Refresh policy

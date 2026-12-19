@@ -266,34 +266,7 @@ static void sd_cd_init(void)
 #endif
 #endif
 
-/* Linked from EMBED_FILES demo.ebk */
-extern const uint8_t demo_ebk_start[] asm("_binary_demo_ebk_start");
-extern const uint8_t demo_ebk_end[] asm("_binary_demo_ebk_end");
-
-static void seed_demo_book_if_empty(void)
-{
-    storage_book_info_t tmp[4];
-    size_t n = 0;
-    if (storage_list_books(tmp, 4, &n) != ESP_OK || n > 0) {
-        return;
-    }
-    char path[160];
-    snprintf(path, sizeof(path), "%s/demo.ebk", s_books_dir);
-    FILE *f = fopen(path, "wb");
-    if (!f) {
-        ESP_LOGW(TAG, "seed demo open failed");
-        return;
-    }
-    size_t len = (size_t)(demo_ebk_end - demo_ebk_start);
-    size_t w = fwrite(demo_ebk_start, 1, len, f);
-    fclose(f);
-    if (w == len) {
-        ESP_LOGI(TAG, "seeded demo.ebk (%u bytes)", (unsigned)len);
-    } else {
-        unlink(path);
-        ESP_LOGW(TAG, "seed demo write failed");
-    }
-}
+static void remove_old_demo_book(void);
 
 esp_err_t storage_init(void)
 {
@@ -321,7 +294,7 @@ esp_err_t storage_init(void)
 #else
     use_littlefs_for_books();
 #endif
-    seed_demo_book_if_empty();
+    remove_old_demo_book();
     return ESP_OK;
 }
 
@@ -409,6 +382,7 @@ void storage_sd_commit(void)
         use_littlefs_for_books();
     } else if (ev == STORAGE_SD_INSERTED) {
         use_sd_for_books();
+        remove_old_demo_book();
     }
 }
 #else
@@ -1216,6 +1190,38 @@ esp_err_t storage_delete_book(const char *id)
         return ESP_FAIL;
     }
     return ESP_OK;
+}
+
+/*
+ * Older firmware copied a built-in sample book, demo.ebk titled 演示小说, onto any
+ * empty shelf (SD card or the internal storage partition). The sample is gone from the
+ * firmware; delete the copy it left behind, with its progress and bookmarks. Book ids
+ * from the transfer page always end in "-xxxxxx", so the id "demo" plus the exact old
+ * title and size only ever match that copy.
+ */
+#define OLD_DEMO_ID    "demo"
+#define OLD_DEMO_TITLE "演示小说"
+#define OLD_DEMO_SIZE  2734
+
+static void remove_old_demo_book(void)
+{
+    char path[160];
+    snprintf(path, sizeof(path), "%s/%s%s", s_books_dir, OLD_DEMO_ID, EBK_EXT);
+    struct stat st;
+    if (stat(path, &st) != 0 || st.st_size != OLD_DEMO_SIZE) {
+        return;
+    }
+    char title[32];
+    if (read_title_from_ebk(path, title, sizeof(title), NULL) != ESP_OK ||
+        strcmp(title, OLD_DEMO_TITLE) != 0) {
+        return;
+    }
+    esp_err_t err = storage_delete_book(OLD_DEMO_ID);
+    if (err == ESP_OK) {
+        ESP_LOGI(TAG, "removed old sample book %s", path);
+    } else {
+        ESP_LOGW(TAG, "remove old sample book %s: %s", path, esp_err_to_name(err));
+    }
 }
 
 static esp_err_t write_meta(const char *path, const upload_meta_t *m)

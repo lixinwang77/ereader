@@ -1,7 +1,6 @@
 idf_component_register(
     SRCS "storage.c" "sd_hotplug.c"
     INCLUDE_DIRS "include"
-    EMBED_FILES "demo.ebk"
     REQUIRES
         fatfs
         sdmmc
