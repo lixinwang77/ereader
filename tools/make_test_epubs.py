@@ -6,7 +6,8 @@
 Text comes from the public-domain books in tools/sample_books. Each file exercises a
 different EPUB shape: EPUB 3 nav with nested headings, EPUB 2 NCX with anchors inside
 one file, GBK / UTF-16 content, stored (uncompressed) entries, no table of contents,
-Duokan-style and EPUB 3 footnotes, DRM, font obfuscation, image-only books.
+Duokan-style and EPUB 3 footnotes, a Project Gutenberg plain-text conversion whose
+TOC lists only the licence, DRM, font obfuscation, image-only books.
 """
 import re
 import sys
@@ -274,12 +275,70 @@ def images_only(out):
     write_epub(out / "images-only.epub", files, "p.opf")
 
 
+def gutenberg_like(out):
+    """Mimics Project Gutenberg's EPUB of a plain-text book (ebook 23962, 西遊記): the text
+    cut into ~200 KB files at arbitrary paragraphs, hard-wrapped <p> lines, chapter lines
+    as plain <p>, a <pre> poem, and an NCX / nav that lists only the licence."""
+    text = (BOOKS / "xiyouji.txt").read_text("utf-8")
+    blocks = [b for b in re.split(r"\n\s*\n", text) if b.strip()]
+    ps = ['<h1>The Project Gutenberg eBook of 西遊記</h1>',
+          "<p>Title: 西遊記</p><p>*** START OF THE PROJECT GUTENBERG EBOOK 西遊記 ***</p>"]
+    for i, b in enumerate(blocks):
+        b = b.strip("\n")
+        if i == 2 and b.startswith("\u3000"):  # the opening poem, as preformatted text
+            ps.append(f"<pre>{escape(b)}</pre>")
+        elif re.match(r"^第.{1,4}回", b):
+            ps.append(f'<p id="id{i:05d}" style="margin-top: 5em">{escape(b)}</p>')
+        else:
+            ps.append(f'<p id="id{i:05d}">{escape(b)}</p>')
+    ps.append("<p>*** END OF THE PROJECT GUTENBERG EBOOK 西遊記 ***</p>")
+    ps.append('<h2 id="pg-footer-heading">THE FULL PROJECT GUTENBERG™ LICENSE</h2>'
+              "<p>To protect the Project Gutenberg™ mission of promoting the free distribution "
+              "of electronic works, by using or distributing this work you agree to comply with "
+              "all the terms of the Full Project Gutenberg™ License.</p>")
+    chunks, cur, size = [], [], 0
+    for p in ps:
+        cur.append(p)
+        size += len(p.encode("utf-8"))
+        if size > 200_000:
+            chunks.append(cur)
+            cur, size = [], 0
+    chunks.append(cur)
+    files, items, spine = [], [], []
+    files.append(("OEBPS/wrap0000.xhtml", xhtml("Cover", '<div><img src="cover.png" alt=""/></div>')))
+    files.append(("OEBPS/cover.png", PNG))
+    items += [("cover", "cover.png", "image/png", "cover-image"),
+              ("wrap", "wrap0000.xhtml", "application/xhtml+xml", None)]
+    spine.append(("wrap", False))
+    last = ""
+    for n, c in enumerate(chunks):
+        name = f"6073477240045244516_23962-0-{n}.txt.xhtml"
+        files.append(("OEBPS/" + name, xhtml("The Project Gutenberg eBook of 西遊記", "\n".join(c))))
+        items.append((f"item{n}", name, "application/xhtml+xml", None))
+        spine.append((f"item{n}", True))
+        last = name
+    ncx = f"""<?xml version='1.0' encoding='UTF-8'?>
+<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1" xml:lang="zh">
+<head><meta name="dtb:uid" content="http://www.gutenberg.org/23962"/></head>
+<docTitle><text>西遊記</text></docTitle>
+<navMap><navPoint id="np-1" playOrder="1"><navLabel><text>THE FULL PROJECT GUTENBERG™ LICENSE</text></navLabel>
+<content src="{last}#pg-footer-heading"/></navPoint></navMap></ncx>"""
+    nav = xhtml("目录", f'<nav epub:type="toc"><ol><li><a href="{last}#pg-footer-heading">'
+                "THE FULL PROJECT GUTENBERG™ LICENSE</a></li></ol></nav>")
+    files += [("OEBPS/toc.ncx", ncx), ("OEBPS/toc.xhtml", nav)]
+    items += [("ncx", "toc.ncx", "application/x-dtbncx+xml", None),
+              ("nav", "toc.xhtml", "application/xhtml+xml", "nav")]
+    files.append(("OEBPS/content.opf", opf("西遊記", "吳承恩", items, spine, toc_id="ncx")))
+    write_epub(out / "xiyouji-gutenberg-like.epub", files, "OEBPS/content.opf")
+
+
 def main():
     if len(sys.argv) != 2:
         sys.exit(__doc__)
     out = Path(sys.argv[1])
     out.mkdir(parents=True, exist_ok=True)
-    for fn in (hongloumeng, kuangren, doupeng, special_sections, drm, font_obfuscated, images_only):
+    for fn in (hongloumeng, kuangren, doupeng, special_sections, gutenberg_like, drm, font_obfuscated,
+               images_only):
         fn(out)
     (out / "not-a-zip.epub").write_text("这不是压缩包", "utf-8")
     print("wrote", len(list(out.glob("*.epub"))), "EPUBs to", out)

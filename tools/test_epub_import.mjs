@@ -162,6 +162,20 @@ const EXPECT = {
     check(r.text.includes("Alice was beginning to get very tired"), "Latin line wrap becomes a space");
     check(r.text.includes("床前明月光，\n疑是地上霜。"), "<br> starts a new line");
   },
+  "xiyouji-gutenberg-like.epub": (r) => {
+    check(r.ok, "Gutenberg-style 西遊記 imports: " + r.message);
+    if (!r.ok) return;
+    const hui = r.titles.filter((t) => /^第[一二三四五六七八九十〇]+回/.test(t));
+    check(r.source === "text", "chapters from 第X回 lines, not the licence-only NCX, got " + r.source);
+    check(hui.length >= 95, "about 100 回 found, got " + hui.length);
+    check(r.titles[0] === "The Project Gutenberg eBook of 西遊記", "front matter heading kept: " + r.titles[0]);
+    check(/^第一回 靈根育孕源流出/.test(r.titles[1]), "first 回: " + r.titles[1]);
+    check(r.titles[r.titles.length - 1] === "THE FULL PROJECT GUTENBERG™ LICENSE", "licence entry kept once, last: " +
+      r.titles.slice(-2).join(" | "));
+    check(r.titles.filter((t) => /LICENSE/.test(t)).length === 1, "licence not listed twice");
+    check(r.starts.every((s, i) => i === 0 || s.startsWith(r.titles[i].split(" ")[0])), "every entry starts at its line");
+    check(r.text.includes("混沌未分天地亂，茫茫渺渺無人見。\n自從盤古破鴻濛"), "<pre> poem keeps its lines");
+  },
   "font-obfuscated.epub": (r) => {
     check(r.ok, "font obfuscation is not DRM: " + r.message);
     if (r.ok) check(r.titles[0] === "第一章 开始", "single-file chapter: " + r.titles.join(","));

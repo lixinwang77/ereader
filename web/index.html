@@ -1134,10 +1134,11 @@
           info.anchors.set(id, sink.pos);
         }
       };
-      const walk = (node, inNote) => {
+      const walk = (node, inNote, inPre) => {
         for (let c = node.firstChild; c; c = c.nextSibling) {
           if (c.nodeType === 3 || c.nodeType === 4) {
-            sink.buf += c.nodeValue;
+            /* <pre> (plain-text conversions): every source line is a line */
+            sink.buf += inPre ? c.nodeValue.replace(/\r?\n/g, EPUB_BR) : c.nodeValue;
             continue;
           }
           if (c.nodeType !== 1) continue;
@@ -1168,9 +1169,12 @@
           const block = EPUB_BLOCK.has(tag);
           if (block) sinkFlush(sink);
           markAnchor(c);
-          if (!info.heading && /^h[1-3]$/.test(tag)) info.heading = cleanLine(c.textContent);
+          if (!info.heading && /^h[1-3]$/.test(tag)) {
+            info.heading = cleanLine(c.textContent);
+            info.headingPos = sink.pos;
+          }
           if (tag === "td" || tag === "th") sink.buf += " ";
-          walk(c, inNote);
+          walk(c, inNote, inPre || tag === "pre");
           if (block) sinkFlush(sink);
         }
       };
@@ -1325,7 +1329,9 @@
           if (offsets.length && off < offsets[offsets.length - 1]) continue;
           if (offsets.length && off === offsets[offsets.length - 1]) {
             const last = titles[titles.length - 1];
-            if (t && last.indexOf(t) < 0) titles[titles.length - 1] = cleanLine(last + " " + t).slice(0, 40);
+            const a = last.toLowerCase();
+            const b = t.toLowerCase();
+            if (b && a.indexOf(b) < 0) titles[titles.length - 1] = b.indexOf(a) >= 0 ? t : cleanLine(last + " " + t).slice(0, 40);
             continue;
           }
           titles.push(t || ("第" + (titles.length + 1) + "章"));
@@ -1345,30 +1351,35 @@
         if (off >= info.end) continue;
         fromToc.push({ title: t.title || info.heading || info.title, offset: off });
       }
-      let chapters = finish(fromToc);
-      let source = "toc";
       const textFiles = Array.from(files.values()).filter((f) => f.end > f.start);
+      /* 2) each file's first heading */
+      const fromHead = textFiles
+        .filter((f) => f.heading)
+        .map((f) => ({ title: f.heading, offset: f.headingPos }));
+      /* 3) chapter lines in the text itself (第X回, 第X章, 楔子 …), as for TXT */
+      const found = detectChapters(text);
+      const fromText = found.titles.map((t, i) => ({ title: t, offset: found.offsets[i] }));
 
-      /* 2) no usable TOC: one chapter per file that has a heading */
-      if (chapters.titles.length < 2 && textFiles.length >= 2) {
-        const fromHead = textFiles
-          .filter((f) => f.heading)
-          .map((f) => ({ title: f.heading, offset: f.start }));
-        const byHead = finish(fromHead);
-        if (byHead.titles.length >= 2) {
-          chapters = byHead;
-          source = "heading";
-        }
+      /*
+       * Prefer the book's TOC, but a fallback wins when it finds clearly more chapters:
+       * Project Gutenberg's plain-text conversions list only the licence in the NCX and cut
+       * the text into ~200 KB files, while the text has 100 第X回 lines. Web novels whose
+       * nav lists only volumes behave the same way.
+       */
+      const clearlyMore = (a, b) => a.length >= Math.max(2, b.length * 2, b.length + 3);
+      let win = fromToc;
+      let source = "toc";
+      if (clearlyMore(fromHead, win)) { win = fromHead; source = "heading"; }
+      if (clearlyMore(fromText, win)) { win = fromText; source = "text"; }
+      if (!win.length && fromText.length) { win = fromText; source = "text"; }
+      if (!win.length && fromHead.length) { win = fromHead; source = "heading"; }
+      let list = win;
+      if (source !== "toc") {
+        /* the short lists that lost still mark front matter, volumes or an appendix */
+        const extra = [fromToc, fromHead, fromText].filter((l) => l !== win && l.length * 2 <= win.length);
+        list = [].concat(...extra, win).sort((a, b) => a.offset - b.offset);
       }
-      /* 3) chapter titles in the text itself (第X章 …), as for TXT */
-      if (chapters.titles.length < 2) {
-        const found = detectChapters(text);
-        if (found.titles.length >= Math.max(1, chapters.titles.length + 1) ||
-            (!chapters.titles.length && found.titles.length)) {
-          chapters = found;
-          source = "text";
-        }
-      }
+      let chapters = finish(list);
       let autoSplit = false;
       if (!chapters.titles.length) {
         chapters = autoSplitChapters(text);
