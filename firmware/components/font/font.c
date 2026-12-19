@@ -299,14 +299,7 @@ static void draw_ext_glyph(gfx_t *g, int x, int y, uint32_t cp, const font_style
         gfx_draw_rect(g, x + 2, y + 2, px - 4, px - 4, st->fg);
         return;
     }
-    for (int row = 0; row < px; row++) {
-        const uint8_t *r = bits + row * s_ext.row_bytes;
-        for (int col = 0; col < px; col++) {
-            if (r[col >> 3] & (0x80 >> (col & 7))) {
-                gfx_set_pixel(g, x + col, y + row, st->fg);
-            }
-        }
-    }
+    gfx_draw_bitmap1(g, x, y, bits, px, px, s_ext.row_bytes, st->fg);
 }
 
 static void draw_glyph(gfx_t *g, int x, int y, uint32_t cp, const font_style_t *st)
@@ -329,15 +322,15 @@ static void draw_glyph(gfx_t *g, int x, int y, uint32_t cp, const font_style_t *
         gfx_draw_rect(g, x + 1, y + 1, cell - 2, cell - 2, st->fg);
         return;
     }
+    if (scale == 1) {
+        gfx_draw_bitmap1(g, x, y, gl->bits, FONT_GLYPH_PX, FONT_GLYPH_PX, 2, st->fg);
+        return;
+    }
     for (int row = 0; row < FONT_GLYPH_PX; row++) {
         for (int col = 0; col < FONT_GLYPH_PX; col++) {
             uint8_t byte = gl->bits[row * 2 + (col / 8)];
             if (byte & (0x80 >> (col % 8))) {
-                for (int dy = 0; dy < scale; dy++) {
-                    for (int dx = 0; dx < scale; dx++) {
-                        gfx_set_pixel(g, x + col * scale + dx, y + row * scale + dy, st->fg);
-                    }
-                }
+                gfx_fill_rect(g, x + col * scale, y + row * scale, scale, scale, st->fg);
             }
         }
     }

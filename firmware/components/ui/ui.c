@@ -2840,6 +2840,13 @@ void ui_set_wake_pll(int pll)
     ESP_LOGW(TAG, "wake refresh: %s pll=0x%02X", s_wake_pll ? "OTP" : "wash", s_wake_pll);
 }
 
+static void render_current_timed(ui_state_t *ui)
+{
+    int64_t t0 = esp_timer_get_time();
+    render_current(ui);
+    epd_perf_note(EPD_PERF_RENDER, esp_timer_get_time() - t0);
+}
+
 static esp_err_t flush_screen_mode(ui_state_t *ui, flush_mode_t mode)
 {
     bool otp_once = s_otp_once && s_wake_pll;
@@ -2854,9 +2861,23 @@ static esp_err_t flush_screen_mode(ui_state_t *ui, flush_mode_t mode)
         mode = FLUSH_CLEAN_FAST; /* leaving the poster: wash whatever screen comes back */
     }
     s_clean_once = false;
-    render_current(ui);
+    const bool perf = epd_perf_begin(); /* no-op inside a key event */
+    const bool blank = ui->screen == UI_SCREEN_BLANK && !s_low_battery_screen;
+    /* OTP and wash modes render after their wipe passes; only a plain fast
+     * update (and the poster) needs the page now. Rendering it up front too
+     * was wasted work on chapter jumps and wakes. */
+    const bool render_now = blank || (mode != FLUSH_OTP_FULL && mode != FLUSH_CLEAN_FAST);
+    if (render_now) {
+        /* Panel charge pumps start while the page renders and rotates. Not
+         * on the transfer page (Wi-Fi bring-up) or the low-battery screen,
+         * where the render may take long or the refresh may not follow. */
+        if (!blank && !s_low_battery_screen && ui->screen != UI_SCREEN_TRANSFER) {
+            epd_fast_warmup();
+        }
+        render_current_timed(ui);
+    }
     esp_err_t err = ESP_OK;
-    if (ui->screen == UI_SCREEN_BLANK && !s_low_battery_screen) {
+    if (blank) {
         err = gfx_flush_full(&ui->gfx); /* the four-colour poster */
         ui->ghost_turns = 0;
         if (err != ESP_OK) {
@@ -2872,7 +2893,7 @@ static esp_err_t flush_screen_mode(ui_state_t *ui, flush_mode_t mode)
          */
         gfx_clear(&ui->gfx, EPD_COLOR_WHITE);
         err = gfx_flush_full(&ui->gfx);
-        render_current(ui);
+        render_current_timed(ui);
         esp_err_t e2 = gfx_flush_fast(&ui->gfx);
         if (err == ESP_OK) {
             err = e2;
@@ -2889,7 +2910,7 @@ static esp_err_t flush_screen_mode(ui_state_t *ui, flush_mode_t mode)
                 err = gfx_flush_fast(&ui->gfx);
             }
         }
-        render_current(ui);
+        render_current_timed(ui);
         esp_err_t e2 = gfx_flush_fast(&ui->gfx);
         if (err == ESP_OK) {
             err = e2;
@@ -2906,6 +2927,9 @@ static esp_err_t flush_screen_mode(ui_state_t *ui, flush_mode_t mode)
     }
     if (otp_once) {
         epd_set_full_pll(0);
+    }
+    if (perf) {
+        epd_perf_end();
     }
     ui->dirty = false;
     ui->flush_pending = false;
@@ -3694,11 +3718,24 @@ esp_err_t ui_resume(ui_state_t *ui, const ui_resume_state_t *st, bool redraw)
     return ESP_OK;
 }
 
+static void handle_event(ui_state_t *ui, const input_event_t *ev);
+
 void ui_handle_event(ui_state_t *ui, const input_event_t *ev)
 {
     if (!ui || !ev || ev->type == INPUT_EVT_NONE) {
         return;
     }
+    /* pagetime "total" counts from here: page lookup and progress saving
+     * before the refresh are part of what you wait for. */
+    bool perf = epd_perf_begin();
+    handle_event(ui, ev);
+    if (perf) {
+        epd_perf_end();
+    }
+}
+
+static void handle_event(ui_state_t *ui, const input_event_t *ev)
+{
     s_last_key_ms = now_ms();
 
     /* A held POWER (e.g. the wake press still down when polling starts) reports

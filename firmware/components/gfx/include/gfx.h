@@ -35,6 +35,12 @@ esp_err_t gfx_blit_frame(gfx_t *g, const uint8_t *src, size_t len);
 void gfx_fill_rect(gfx_t *g, int x, int y, int w, int h, uint8_t color);
 void gfx_draw_hline(gfx_t *g, int x, int y, int w, uint8_t color);
 void gfx_draw_vline(gfx_t *g, int x, int y, int h, uint8_t color);
+/**
+ * Draw the set bits of a 1bpp bitmap (MSB = leftmost pixel, `row_bytes` per
+ * row) in `color`; clear bits are left untouched. Clipped to the canvas.
+ */
+void gfx_draw_bitmap1(gfx_t *g, int x, int y, const uint8_t *bits, int w, int h, int row_bytes,
+                      uint8_t color);
 void gfx_draw_rect(gfx_t *g, int x, int y, int w, int h, uint8_t color);
 void gfx_draw_dashed_rect(gfx_t *g, int x, int y, int w, int h, uint8_t color, int dash,
                           int gap);
@@ -57,6 +63,8 @@ int gfx_draw_qrcode(gfx_t *g, int x, int y, int module_px, const char *text);
  * epd_display_partial_fast (w aligned to 4 on the panel axis).
  */
 esp_err_t gfx_flush(const gfx_t *g);
+/** Rotate a portrait GFX_FRAME_BYTES buffer into a panel EPD_FRAME_BYTES buffer. */
+void gfx_rotate_to_panel(const uint8_t *src, uint8_t *panel);
 esp_err_t gfx_flush_fast(const gfx_t *g);
 esp_err_t gfx_flush_full(const gfx_t *g);
 esp_err_t gfx_flush_region_fast(const gfx_t *g, int x, int y, int w, int h);
