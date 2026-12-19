@@ -160,9 +160,10 @@ static uint32_t cache_fw_key(void)
 
 static uint32_t cache_layout_key(const reader_t *rd)
 {
-    /* Last entry: layout rules version (2 = reflow of hard-wrapped lines, 3 = last line without bottom spacing). */
+    /* Last entry: layout rules version (2 = reflow of hard-wrapped lines, 3 = last line without
+     * bottom spacing, 4 = the book's first line can join the next). */
     const reader_layout_t *l = &rd->layout;
-    int32_t v[6] = {l->font_scale, l->line_extra, l->lines, l->width, l->margin_x, 3};
+    int32_t v[6] = {l->font_scale, l->line_extra, l->lines, l->width, l->margin_x, 4};
     return fnv1a(2166136261u, v, sizeof(v));
 }
 

@@ -146,6 +146,7 @@ typedef struct {
     int16_t width;
     bool indent;
     bool cjk;
+    bool valid; /* filled in (a reset cache is all zeros, start_off 0 included) */
 } line_info_t;
 
 static line_info_t s_line_cache[16];
@@ -263,7 +264,7 @@ static bool cp_is_indent(uint32_t cp)
 static line_info_t line_info_at(reader_t *rd, uint32_t off)
 {
     for (int i = 0; i < 16; i++) {
-        if (s_line_cache[i].start_off == off) {
+        if (s_line_cache[i].valid && s_line_cache[i].start_off == off) {
             return s_line_cache[i];
         }
     }
@@ -336,6 +337,7 @@ static line_info_t line_info_at(reader_t *rd, uint32_t off)
         li.stop_off = scan;
     }
     li.cjk = cjk && (scan < line_end || line_end == rd->text_len);
+    li.valid = true;
     s_line_cache[s_line_next++ & 15] = li;
     return li;
 }
@@ -399,7 +401,7 @@ uint32_t reader_soft_break(reader_t *rd, uint32_t nl_off)
     }
     uint32_t ps_off = 0;
     for (int i = 0; i < 16; i++) {
-        if (s_line_cache[i].start_off && s_line_cache[i].stop_off == nl_off) {
+        if (s_line_cache[i].valid && s_line_cache[i].stop_off == nl_off) {
             ps_off = s_line_cache[i].start_off;
             break;
         }
@@ -413,7 +415,7 @@ uint32_t reader_soft_break(reader_t *rd, uint32_t nl_off)
     }
     line_info_t nx = line_info_at(rd, next);
     for (int i = 0; i < 16; i++) {
-        if (s_line_cache[i].start_off == next) {
+        if (s_line_cache[i].valid && s_line_cache[i].start_off == next) {
             s_line_cache[i].before_off = ps_off;
         }
     }

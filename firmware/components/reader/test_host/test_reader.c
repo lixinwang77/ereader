@@ -495,6 +495,48 @@ static void test_crlf_wrapped_lines_join(void)
     free(b.s);
 }
 
+static void test_first_line_joins(void)
+{
+    /* The book's first line (offset 0) follows the same rules as any other. */
+    buf_t b = {0};
+    rep(&b, CJK, 25);
+    puts_(&b, "\n");
+    rep(&b, CJK, 25);
+    puts_(&b, "\n");
+    rep(&b, CJK, 25);
+    uint32_t nl;
+    CHECK_EQ(soft_break_at(b.s, 0, &nl), nl + 1);
+    free(b.s);
+
+    buf_t c = {0};
+    for (int i = 0; i < 3; i++) {
+        puts_(&c, "　　");
+        rep(&c, CJK, 24);
+        puts_(&c, "\n");
+    }
+    CHECK_EQ(soft_break_at(c.s, 0, &nl), nl + 1 + 2 * CJK_BYTES);
+    free(c.s);
+
+    /* A short first line (a title) still stands alone. */
+    buf_t d = {0};
+    puts_(&d, "书名\n");
+    rep(&d, CJK, 25);
+    puts_(&d, "\n");
+    rep(&d, CJK, 25);
+    CHECK_EQ(soft_break_at(d.s, 0, NULL), READER_NO_BREAK);
+    free(d.s);
+
+    /* First page: 2 source lines × 20 CJK join into 3 displayed lines (14 + 14 + 12). */
+    buf_t e = {0};
+    rep(&e, CJK, 20);
+    puts_(&e, "\n");
+    rep(&e, CJK, 20);
+    puts_(&e, "\n\n");
+    rep(&e, CJK, 20);
+    CHECK_EQ(first_page_end(e.s, 3), 2 * 20 * CJK_BYTES + 2);
+    free(e.s);
+}
+
 static void test_page_uses_joined_lines(void)
 {
     /* 5 source lines × 20 CJK = 100 CJK. Joined: 8 displayed lines (7 × 14 + 2).
@@ -840,6 +882,7 @@ int main(void)
     RUN(test_indented_block_joins_without_indent);
     RUN(test_non_cjk_lines_break);
     RUN(test_crlf_wrapped_lines_join);
+    RUN(test_first_line_joins);
     RUN(test_page_uses_joined_lines);
 
     RUN(test_stream_window_matches_ram);
