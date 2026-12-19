@@ -1,6 +1,6 @@
 /*
  * SoftAP transfer — docs §6 M6 device side.
- * SSID EReader-DBG, http://192.168.7.1/, LittleFS static page + /api/ routes.
+ * SSID EReader-DBG, http://192.168.7.1/, static page (web/index.html, gzipped and embedded at build) + /api/ routes.
  */
 #include "transfer.h"
 
@@ -27,8 +27,9 @@
 
 static const char *TAG = "transfer";
 
-extern const char index_html_start[] asm("_binary_index_html_start");
-extern const char index_html_end[] asm("_binary_index_html_end");
+/* web/index.html, gzipped at build time (see CMakeLists.txt). */
+extern const uint8_t index_gz_start[] asm("_binary_index_html_gz_start");
+extern const uint8_t index_gz_end[] asm("_binary_index_html_gz_end");
 
 static httpd_handle_t s_httpd;
 static transfer_config_t s_cfg;
@@ -371,91 +372,67 @@ static uint32_t parse_hex_u32(const char *s, bool *ok)
     return (uint32_t)v;
 }
 
-/* ---- Static page (LittleFS, seed from embed) ---- */
+/* ---- Static page (embedded, gzip) ---- */
 
-/* EMBED_TXTFILES appends a NUL; do not seed/serve that trailing byte. */
-static size_t embed_index_len(void)
+/* Older firmware seeded an uncompressed copy of the page into LittleFS /www. The page
+ * is always served from the firmware embed now, so drop those copies. */
+static void remove_stale_index_copies(void)
 {
-    size_t len = (size_t)(index_html_end - index_html_start);
-    if (len > 0 && index_html_start[len - 1] == '\0') {
-        len--;
+    static const char *const names[] = {"index.html", "index.html.gz"};
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+        char path[72];
+        snprintf(path, sizeof(path), "%s/%s", storage_web_dir(), names[i]);
+        struct stat st;
+        if (stat(path, &st) == 0) {
+            ESP_LOGI(TAG, "removing stale %s (%ld bytes); page is served from firmware",
+                     path, (long)st.st_size);
+            unlink(path);
+        }
     }
-    return len;
 }
 
-static bool index_file_matches_embed(const char *path, size_t embed_len)
+/* Quoted ETag for the embedded page (FNV-1a of the gzip bytes, computed once), so a
+ * phone that opened the page before gets a 304 and a firmware update gets a new tag. */
+static const char *index_etag(void)
 {
-    struct stat st;
-    if (stat(path, &st) != 0 || st.st_size <= 0 || (size_t)st.st_size != embed_len) {
-        return false;
-    }
-    FILE *f = fopen(path, "rb");
-    if (!f) {
-        return false;
-    }
-    uint8_t buf[512];
-    size_t off = 0;
-    while (off < embed_len) {
-        size_t want = embed_len - off;
-        if (want > sizeof(buf)) {
-            want = sizeof(buf);
+    static char etag[16];
+    if (!etag[0]) {
+        uint32_t h = 2166136261u;
+        for (const uint8_t *p = index_gz_start; p < index_gz_end; p++) {
+            h ^= *p;
+            h *= 16777619u;
         }
-        size_t n = fread(buf, 1, want, f);
-        if (n != want || memcmp(buf, index_html_start + off, n) != 0) {
-            fclose(f);
-            return false;
-        }
-        off += n;
+        snprintf(etag, sizeof(etag), "\"%08lx\"", (unsigned long)h);
     }
-    fclose(f);
-    return true;
-}
-
-static esp_err_t seed_index_html(void)
-{
-    char path[64];
-    snprintf(path, sizeof(path), "%s/index.html", storage_web_dir());
-    const size_t len = embed_index_len();
-    struct stat st;
-    char gzpath[72];
-    snprintf(gzpath, sizeof(gzpath), "%s.gz", path);
-    if (stat(gzpath, &st) == 0) {
-        ESP_LOGW(TAG, "removing stale %s (%ld bytes)", gzpath, (long)st.st_size);
-        unlink(gzpath);
-    }
-    if (index_file_matches_embed(path, len)) {
-        ESP_LOGI(TAG, "index.html already present at %s (%u bytes, content match)", path,
-                 (unsigned)len);
-        return ESP_OK;
-    }
-    if (stat(path, &st) == 0) {
-        ESP_LOGW(TAG, "index.html size %ld (embed %u) — reseeding content", (long)st.st_size,
-                 (unsigned)len);
-        unlink(path);
-    }
-    FILE *f = fopen(path, "wb");
-    if (!f) {
-        ESP_LOGE(TAG, "seed fopen(%s) failed — will serve embed fallback", path);
-        return ESP_FAIL;
-    }
-    size_t n = fwrite(index_html_start, 1, len, f);
-    fclose(f);
-    if (n != len) {
-        ESP_LOGE(TAG, "seed fwrite short %u/%u", (unsigned)n, (unsigned)len);
-        return ESP_FAIL;
-    }
-    ESP_LOGI(TAG, "seeded %s (%u bytes) from embed; canonical source web/index.html",
-             path, (unsigned)n);
-    return ESP_OK;
+    return etag;
 }
 
 static esp_err_t send_embedded_index(httpd_req_t *req)
 {
-    const size_t len = embed_index_len();
-    ESP_LOGI(TAG, "GET %s -> embed index.html (%u bytes)", req->uri, (unsigned)len);
+    const size_t len = (size_t)(index_gz_end - index_gz_start);
+    const char *etag = index_etag();
+    /* no-cache = the browser may keep it but must revalidate, which costs one 304. */
+    httpd_resp_set_hdr(req, "Cache-Control", "no-cache");
+    httpd_resp_set_hdr(req, "ETag", etag);
+
+    char inm[64] = {0};
+    if (httpd_req_get_hdr_value_str(req, "If-None-Match", inm, sizeof(inm)) == ESP_OK &&
+        strstr(inm, etag)) {
+        ESP_LOGI(TAG, "GET %s -> 304 (etag %s)", req->uri, etag);
+        httpd_resp_set_status(req, "304 Not Modified");
+        return httpd_resp_send(req, NULL, 0);
+    }
+
+    char accept[64] = {0};
+    if (httpd_req_get_hdr_value_str(req, "Accept-Encoding", accept, sizeof(accept)) != ESP_OK ||
+        !strstr(accept, "gzip")) {
+        /* Every phone browser sends gzip; the page only exists compressed. */
+        ESP_LOGW(TAG, "GET %s without Accept-Encoding: gzip; sending gzip anyway", req->uri);
+    }
+    ESP_LOGI(TAG, "GET %s -> embed index.html.gz (%u bytes)", req->uri, (unsigned)len);
     httpd_resp_set_type(req, "text/html; charset=utf-8");
-    httpd_resp_set_hdr(req, "Cache-Control", "no-store, no-cache, must-revalidate");
-    return httpd_resp_send(req, index_html_start, len);
+    httpd_resp_set_hdr(req, "Content-Encoding", "gzip");
+    return httpd_resp_send(req, (const char *)index_gz_start, len);
 }
 
 static const char *mime_for(const char *path)
@@ -508,9 +485,8 @@ static esp_err_t handle_static(httpd_req_t *req)
         return send_err(req, 400, "bad_path", NULL);
     }
 
-    /* Always serve the firmware embed for the 传书 SPA. LittleFS /www can lag an
-     * app-only flash (seed runs only on transfer_start; a leftover index.html.gz
-     * would also beat a reseeded index.html). */
+    /* Always serve the firmware embed for the 传书 SPA, so an app-only flash
+     * updates the page together with the API it talks to. */
     if (want_index) {
         return send_embedded_index(req);
     }
@@ -1171,11 +1147,7 @@ esp_err_t transfer_start(const transfer_config_t *cfg)
     /* Drop partials left by cancelled / abandoned uploads from earlier sessions. A new
      * session's page starts fresh uploads anyway (a job's resume state lives in the page). */
     (void)storage_cleanup_uploads();
-    esp_err_t seed_err = seed_index_html();
-    if (seed_err != ESP_OK) {
-        ESP_LOGW(TAG, "index.html seed failed (%s); embed fallback enabled for GET /",
-                 esp_err_to_name(seed_err));
-    }
+    remove_stale_index_copies();
     esp_err_t err = wifi_softap_start();
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "softap start failed: %s", esp_err_to_name(err));

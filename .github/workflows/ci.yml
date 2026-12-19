@@ -1,0 +1,104 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  firmware:
+    name: Build firmware (ESP-IDF)
+    runs-on: ubuntu-latest
+    container: espressif/idf:v6.1.1
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build firmware
+        run: |
+          git config --global --add safe.directory '*'
+          . "$IDF_PATH/export.sh"
+          cd firmware
+          idf.py build
+          idf.py size
+
+      - name: Build self-test firmware
+        run: |
+          . "$IDF_PATH/export.sh"
+          cd firmware-selftest
+          idf.py build
+
+      - name: Upload firmware images
+        uses: actions/upload-artifact@v4
+        with:
+          name: ereader-firmware
+          retention-days: 14
+          path: |
+            firmware/build/ereader.bin
+            firmware/build/bootloader/bootloader.bin
+            firmware/build/partition_table/partition-table.bin
+            firmware/build/flash_args
+
+  web:
+    name: Transfer page checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install Pillow and Playwright
+        run: |
+          python -m pip install --upgrade pillow
+          npm install --no-save --no-package-lock playwright@1
+          npx playwright install --with-deps chromium
+
+      - name: Make test images
+        run: |
+          mkdir -p "$RUNNER_TEMP/img"
+          python - "$RUNNER_TEMP/img" <<'PY'
+          import sys
+          from PIL import Image, ImageDraw
+          out = sys.argv[1]
+          # Smooth gradients plus flat red / yellow / white areas: exercises dithering
+          # and every palette colour.
+          w, h = 640, 900
+          im = Image.new("RGB", (w, h))
+          px = im.load()
+          for y in range(h):
+              for x in range(w):
+                  px[x, y] = (x * 255 // (w - 1), y * 255 // (h - 1),
+                              (x + y) * 255 // (w + h - 2))
+          d = ImageDraw.Draw(im)
+          d.ellipse((120, 160, 520, 560), fill=(220, 30, 30))
+          d.rectangle((60, 620, 580, 760), fill=(240, 210, 20))
+          d.rectangle((200, 300, 440, 420), fill=(250, 250, 250))
+          im.save(f"{out}/gradient.png")
+          # Already 552x768 and landscape, to cover both resize paths.
+          im.resize((552, 768)).save(f"{out}/exact.png")
+          im.resize((1200, 800)).save(f"{out}/landscape.png")
+          PY
+
+      - name: Web quantizer matches tools/quantize_bwry.py
+        run: |
+          python tools/check_web_quantize.py "$RUNNER_TEMP"/img/*.png
+          python tools/check_web_quantize.py --no-dither "$RUNNER_TEMP"/img/*.png
+
+      - name: Lock-screen preview stays put on scroll
+        run: node tools/test_lock_preview_scroll.mjs "$RUNNER_TEMP/img/gradient.png"
