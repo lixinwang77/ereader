@@ -67,6 +67,15 @@ jobs:
       - name: Debounce, long press, repeat and presses during a refresh
         run: make -C firmware/components/input/test_host
 
+  storage-tests:
+    name: Storage unit tests (host)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: microSD hot-plug (card pulled / put back)
+        run: make -C firmware/components/storage/test_host
+
   web:
     name: Transfer page checks
     runs-on: ubuntu-latest
