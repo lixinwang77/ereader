@@ -1,7 +1,7 @@
 /*
  * 传书 screen (portrait 552×768).
  *
- *   传书                         [等待连接]
+ *   传书                         ┌等待连接┐   (已连接: white on solid black)
  *   ────────────────────────────────────
  *   ① 手机连接 Wi-Fi
  *        名称  EReader-DBG
@@ -24,6 +24,7 @@
  */
 #include "ui_transfer.h"
 
+#include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -34,6 +35,7 @@
 #define XFER_FOOTER_TOP   (GFX_H - UI_FOOTER_H)
 #define XFER_BADGE_PAD_X  10
 #define XFER_BADGE_PAD_Y  6
+#define XFER_BADGE_BORDER 3 /* thin lines fade on this panel */
 #define XFER_STEP_INDENT  40 /* rows under a step heading line up after 「① 」 */
 #define XFER_LABEL_GAP    20
 #define XFER_SECTION_GAP  28
@@ -46,22 +48,20 @@ static const char *status_label(int sta_count)
     return sta_count > 0 ? "已连接" : "等待连接";
 }
 
-void ui_transfer_badge_area(int *out_x, int *out_y, int *out_w, int *out_h)
-{
-    *out_x = GFX_W / 2;
-    *out_y = 8;
-    *out_w = GFX_W - GFX_W / 2;
-    *out_h = UI_HEADER_H - 16; /* stops above the two header rules */
-}
-
+/*
+ * Black and white only: the screen goes out with the fast waveform, which
+ * does not drive yellow (the old yellow badge showed as bare text). 等待连接 is
+ * black text in a black frame, 已连接 white text on solid black.
+ */
 void ui_transfer_draw_badge(gfx_t *g, int sta_count, int *out_x, int *out_y, int *out_w,
                             int *out_h)
 {
+    const bool connected = sta_count > 0;
     font_style_t st;
     font_style_default(&st);
     st.scale = ui_font(UI_PX_META, 2);
-    st.fg = EPD_COLOR_BLACK;
-    st.bg = EPD_COLOR_YELLOW;
+    st.fg = connected ? EPD_COLOR_WHITE : EPD_COLOR_BLACK;
+    st.bg = connected ? EPD_COLOR_BLACK : EPD_COLOR_WHITE;
     st.opaque = true;
 
     const char *label = status_label(sta_count);
@@ -70,7 +70,12 @@ void ui_transfer_draw_badge(gfx_t *g, int sta_count, int *out_x, int *out_y, int
     int bx = XFER_RIGHT - bw;
     int by = (UI_HEADER_H - bh) / 2;
 
-    gfx_fill_rect(g, bx, by, bw, bh, EPD_COLOR_YELLOW);
+    gfx_fill_rect(g, bx, by, bw, bh, st.bg);
+    if (!connected) {
+        for (int i = 0; i < XFER_BADGE_BORDER; i++) {
+            gfx_draw_rect(g, bx + i, by + i, bw - 2 * i, bh - 2 * i, EPD_COLOR_BLACK);
+        }
+    }
     font_draw_text(g, bx + XFER_BADGE_PAD_X, by + XFER_BADGE_PAD_Y, label, &st, XFER_RIGHT);
 
     if (out_x) {

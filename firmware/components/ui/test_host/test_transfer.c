@@ -9,7 +9,8 @@
  *
  * Checks, for both badge states: every line of text is drawn whole (not cut at
  * the right margin) and inside the margins; text, the QR box and the badge do
- * not overlap; nothing but the footer sits below the footer rule; every
+ * not overlap; nothing but the footer sits below the footer rule; only black
+ * and white are used (the fast waveform shows no yellow); every
  * character is in the built-in font (so no missing-glyph boxes, with or
  * without font files); the only QR code is the transfer page address.
  *
@@ -226,14 +227,14 @@ static void check_screen(const gfx_t *g, const char *state, int sta_count)
     tmp.h = GFX_H;
     ui_transfer_draw_badge(&tmp, sta_count, &bx, &by, &bw, &bh);
     free(tmp.buf);
-    int ax, ay, aw, ah;
-    ui_transfer_badge_area(&ax, &ay, &aw, &ah);
-    if (bx < ax || by < ay || bx + bw > ax + aw || by + bh > ay + ah) {
-        fail("[%s] badge %d,%d %dx%d outside its refresh area %d,%d %dx%d", state, bx, by, bw, bh,
-             ax, ay, aw, ah);
+    if (bx < GFX_W / 2 || bx + bw > right || by < 4 || by + bh > UI_HEADER_H - 4) {
+        fail("[%s] badge %d,%d %dx%d outside the right of the header", state, bx, by, bw, bh);
     }
-    if (ay + ah > UI_HEADER_H - 2) {
-        fail("[%s] badge area covers the header rules", state);
+    /* 已连接 is a solid black badge, 等待连接 a frame: the middle of the badge's
+     * left padding tells them apart. */
+    uint8_t pad = gfx_get_pixel(g, bx + 6, by + bh / 2);
+    if (pad != (sta_count > 0 ? EPD_COLOR_BLACK : EPD_COLOR_WHITE)) {
+        fail("[%s] badge padding colour %u", state, (unsigned)pad);
     }
 
     for (int i = 0; i < ntext; i++) {
@@ -286,6 +287,19 @@ static void check_screen(const gfx_t *g, const char *state, int sta_count)
     for (int i = 0; i < host_qr_count && i < HOST_QR_MAX; i++) {
         if (strncmp(host_qr_text[i], "WIFI:", 5) == 0) {
             fail("[%s] a Wi-Fi join QR code is still drawn", state);
+        }
+    }
+
+    /* The screen goes out with the fast waveform, which shows only black and white. */
+    for (int y = 0; y < GFX_H; y++) {
+        for (int x = 0; x < GFX_W; x++) {
+            uint8_t c = gfx_get_pixel(g, x, y);
+            if (c != EPD_COLOR_BLACK && c != EPD_COLOR_WHITE) {
+                fail("[%s] colour %u at %d,%d: the fast refresh shows only black and white",
+                     state, (unsigned)c, x, y);
+                y = GFX_H;
+                break;
+            }
         }
     }
 

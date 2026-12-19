@@ -1430,21 +1430,6 @@ static void on_transfer_sta_change(int sta_count, void *user)
     ui->transfer_status_dirty = true;
 }
 
-static esp_err_t flush_transfer_badge(ui_state_t *ui)
-{
-    /* Clear the badge strip then redraw (等待连接 ↔ 已连接 widths differ). */
-    gfx_t *g = &ui->gfx;
-    int x = 0, y = 0, w = 0, h = 0;
-    ui_transfer_badge_area(&x, &y, &w, &h);
-    gfx_fill_rect(g, x, y, w, h, EPD_COLOR_WHITE);
-    ui_transfer_draw_badge(g, ui->transfer_sta_count, NULL, NULL, NULL, NULL);
-    esp_err_t err = gfx_flush_region_fast(g, x, y, w, h);
-    if (err != ESP_OK) {
-        ESP_LOGW(TAG, "transfer badge partial_fast → fast: %s", esp_err_to_name(err));
-        err = gfx_flush_fast(g);
-    }
-    return err;
-}
 
 esp_err_t ui_enter_transfer(ui_state_t *ui)
 {
@@ -2238,8 +2223,13 @@ void ui_tick(ui_state_t *ui)
             (void)ui_reload_books(ui);
         }
         if (ui->transfer_status_dirty) {
+            /* Whole-screen fast refresh: the differential waveform only drives
+             * the badge pixels that changed. The windowed refresh used before
+             * put the badge at the bottom of the screen on the device (its
+             * window lands mirrored along the long side) and left a yellowish
+             * box. */
             ui->transfer_status_dirty = false;
-            (void)flush_transfer_badge(ui);
+            (void)flush_screen_mode(ui, FLUSH_FAST);
         }
         int64_t last = ui->last_input_ms;
         int64_t act = transfer_last_activity_ms();
