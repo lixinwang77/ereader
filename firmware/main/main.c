@@ -163,6 +163,9 @@ static bool boot_resume(ui_state_t *ui, bool after_low_battery)
  *   touch [COUNT SCANS]     show / set touch-ups for freshly whitened pixels
  *   wakepll HEX             OTP PLL for wake from poster (0 = fast wash)
  *   rstms MS                RST low time before OTP refreshes
+ *   pagetime 0|1            per-stage timing line for every fast refresh
+ *   keepinit 0|1            skip the panel reset between fast refreshes (default on)
+ *   fastio 0|1              BUSY interrupt + frame DMA pipeline off / on
  *   posterpll HEX           OTP PLL for the lock-screen poster (0 = dynamic)
  *   inv                     next fast refresh drives every pixel
  *   cleanevery [N]          show / set the black/white wash every N page turns (0 = off)
@@ -265,6 +268,16 @@ static bool bench_poll(ui_state_t *ui)
         } else if (!strcmp(line, "inv")) {
             epd_fast_invalidate();
             ESP_LOGW(TAG, "bench history cleared");
+        } else if (sscanf(line, "pagetime %d", &a) == 1) {
+            epd_perf_set_enabled(a != 0);
+        } else if (!strcmp(line, "pagetime")) {
+            ESP_LOGW(TAG, "bench pagetime %d", (int)epd_perf_enabled());
+        } else if (sscanf(line, "keepinit %d", &a) == 1) {
+            epd_fast_set_keep_init(a != 0);
+        } else if (!strcmp(line, "keepinit")) {
+            ESP_LOGW(TAG, "bench keepinit %d", (int)epd_fast_get_keep_init());
+        } else if (sscanf(line, "fastio %d", &a) == 1) {
+            epd_set_fast_io(a != 0);
         } else if (!strcmp(line, "bat")) {
             power_battery_poll();
             power_battery_log();

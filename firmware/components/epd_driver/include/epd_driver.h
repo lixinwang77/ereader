@@ -140,6 +140,53 @@ void epd_fast_invalidate(void);
  */
 esp_err_t epd_display_partial_fast(int x, int y, int w, int h, const uint8_t *data);
 
+
+/*
+ * Fast-refresh warm path. After one full fast init (hardware reset +
+ * registers), later fast refreshes skip only the reset and its delays; every
+ * register and the R20 waveform are still written, then PON. Any OTP refresh,
+ * partial refresh, waveform rail change or error goes back to a full init.
+ */
+
+/** Enable / disable the warm path (Kconfig EPD_FAST_KEEP_INIT is the default). */
+void epd_fast_set_keep_init(bool on);
+bool epd_fast_get_keep_init(void);
+/**
+ * Write the fast registers and power the panel on now for the fast refresh
+ * that follows (the caller then renders the page while the pumps start). No-op unless the warm path
+ * is ready. The next epd_display_fast() must follow; otherwise call
+ * epd_fast_cancel_warmup() to power off again.
+ */
+void epd_fast_warmup(void);
+/** BUSY interrupt + pipelined frame DMA (on by default); off = old polling and
+ *  one SPI transaction per row, for debugging (bench `fastio 0|1`). */
+void epd_set_fast_io(bool on);
+bool epd_get_fast_io(void);
+void epd_fast_cancel_warmup(void);
+
+/*
+ * Per-refresh timing ("pagetime"): one log line per fast refresh with the
+ * render, rotate, encode, power-on, init, R20, frame write, refresh and
+ * power-off times. Off by default (Kconfig EPD_PERF_LOG / bench `pagetime`).
+ */
+typedef enum {
+    EPD_PERF_RENDER = 0,
+    EPD_PERF_ROTATE,
+    EPD_PERF_STAGE_COUNT,
+} epd_perf_stage_t;
+
+void epd_perf_set_enabled(bool on);
+bool epd_perf_enabled(void);
+/**
+ * Start of a screen update (key handled); "total" in the log counts from
+ * here. Returns false (and changes nothing) if one is already open; only the
+ * caller that got true calls epd_perf_end().
+ */
+bool epd_perf_begin(void);
+void epd_perf_end(void);
+/** Add `us` microseconds to a caller-side stage of the current update. */
+void epd_perf_note(epd_perf_stage_t stage, int64_t us);
+
 #ifdef __cplusplus
 }
 #endif

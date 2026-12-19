@@ -5,6 +5,7 @@
 
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "qrcode.h"
 
 static const char *TAG = "gfx";
@@ -77,29 +78,99 @@ uint8_t gfx_get_pixel(const gfx_t *g, int x, int y)
     return (uint8_t)((g->buf[bi] >> shift) & 0x03);
 }
 
+/* Clip a rect to the canvas; false when nothing is left. */
+static bool clip_rect(const gfx_t *g, int *x, int *y, int *w, int *h)
+{
+    if (*x < 0) {
+        *w += *x;
+        *x = 0;
+    }
+    if (*y < 0) {
+        *h += *y;
+        *y = 0;
+    }
+    if (*x + *w > g->w) {
+        *w = g->w - *x;
+    }
+    if (*y + *h > g->h) {
+        *h = g->h - *y;
+    }
+    return *w > 0 && *h > 0;
+}
+
+/*
+ * Byte-wise span fill: partial first / last byte by mask, whole bytes in
+ * between by memset. Used for clears, opaque glyph cells and lines; the old
+ * per-pixel loop was a large part of the ~320 ms page render.
+ */
 void gfx_fill_rect(gfx_t *g, int x, int y, int w, int h, uint8_t color)
 {
-    if (!g || w <= 0 || h <= 0) {
+    if (!g || !g->buf || !clip_rect(g, &x, &y, &w, &h)) {
         return;
     }
+    const uint8_t c = color & 0x03;
+    const uint8_t pat = (uint8_t)(c * 0x55);
+    const int row_bytes = g->w / 4;
+    const int x1 = x + w; /* exclusive */
+    const int b0 = x / 4;
+    const int b1 = (x1 - 1) / 4;
+    /* Masks of the pixels covered in the first / last byte (MSB = left). */
+    const uint8_t m0 = (uint8_t)(0xFFu >> (2 * (x & 3)));
+    const uint8_t m1 = (uint8_t)(0xFFu << (2 * (3 - ((x1 - 1) & 3))));
     for (int yy = y; yy < y + h; yy++) {
-        for (int xx = x; xx < x + w; xx++) {
-            gfx_set_pixel(g, xx, yy, color);
+        uint8_t *row = g->buf + (size_t)yy * row_bytes;
+        if (b0 == b1) {
+            const uint8_t m = m0 & m1;
+            row[b0] = (uint8_t)((row[b0] & ~m) | (pat & m));
+            continue;
         }
+        row[b0] = (uint8_t)((row[b0] & ~m0) | (pat & m0));
+        if (b1 - b0 > 1) {
+            memset(row + b0 + 1, pat, (size_t)(b1 - b0 - 1));
+        }
+        row[b1] = (uint8_t)((row[b1] & ~m1) | (pat & m1));
     }
 }
 
 void gfx_draw_hline(gfx_t *g, int x, int y, int w, uint8_t color)
 {
-    for (int i = 0; i < w; i++) {
-        gfx_set_pixel(g, x + i, y, color);
-    }
+    gfx_fill_rect(g, x, y, w, 1, color);
 }
 
 void gfx_draw_vline(gfx_t *g, int x, int y, int h, uint8_t color)
 {
-    for (int i = 0; i < h; i++) {
-        gfx_set_pixel(g, x, y + i, color);
+    gfx_fill_rect(g, x, y, 1, h, color);
+}
+
+void gfx_draw_bitmap1(gfx_t *g, int x, int y, const uint8_t *bits, int w, int h, int row_bytes,
+                      uint8_t color)
+{
+    if (!g || !g->buf || !bits || w <= 0 || h <= 0) {
+        return;
+    }
+    /* Clip once, then write pixels without per-pixel bounds checks. */
+    int sx0 = 0, sy0 = 0;
+    int cx = x, cy = y, cw = w, ch = h;
+    if (!clip_rect(g, &cx, &cy, &cw, &ch)) {
+        return;
+    }
+    sx0 = cx - x;
+    sy0 = cy - y;
+    const uint8_t c = color & 0x03;
+    const int dst_stride = g->w / 4;
+    for (int r = 0; r < ch; r++) {
+        const uint8_t *src = bits + (size_t)(sy0 + r) * row_bytes;
+        uint8_t *dst = g->buf + (size_t)(cy + r) * dst_stride;
+        for (int i = 0; i < cw; i++) {
+            const int sx = sx0 + i;
+            if (!(src[sx >> 3] & (0x80u >> (sx & 7)))) {
+                continue;
+            }
+            const int dx = cx + i;
+            const int shift = 6 - 2 * (dx & 3);
+            uint8_t *d = &dst[dx >> 2];
+            *d = (uint8_t)((*d & ~(0x03u << shift)) | (c << shift));
+        }
     }
 }
 
@@ -231,41 +302,79 @@ void gfx_invert_rect(gfx_t *g, int x, int y, int w, int h)
     }
 }
 
+/*
+ * 90° CW rotation by 4×4 pixel blocks. A block is one source byte from each
+ * of four logical rows (ly..ly+3, columns lx..lx+3) and becomes one byte in
+ * each of four panel rows (py = GFX_W-1-lx-j). s_rot[k][v] holds, for source
+ * row k with byte value v, the 2-bit pixels already placed for all four
+ * destination bytes (byte j in bits 8j..8j+7), so a block is four lookups.
+ */
+static uint32_t s_rot[4][256];
+static bool s_rot_ready;
+static uint8_t *s_panel; /* EPD_FRAME_BYTES, allocated once, reused every flush */
+
+static void rot_tables_init(void)
+{
+    for (int k = 0; k < 4; k++) {
+        for (int v = 0; v < 256; v++) {
+            uint32_t w = 0;
+            for (int j = 0; j < 4; j++) {
+                uint32_t pix = (uint32_t)((v >> (6 - 2 * j)) & 0x03);
+                w |= (pix << (6 - 2 * k)) << (8 * j);
+            }
+            s_rot[k][v] = w;
+        }
+    }
+    s_rot_ready = true;
+}
+
+void gfx_rotate_to_panel(const uint8_t *src, uint8_t *panel)
+{
+    if (!s_rot_ready) {
+        rot_tables_init();
+    }
+    const int src_stride = GFX_W / 4;        /* 138 */
+    const int dst_stride = EPD_VISIBLE_W / 4; /* 192 */
+    for (int a = 0; a < GFX_H / 4; a++) {    /* panel byte column = 4 logical rows */
+        const uint8_t *r0 = src + (size_t)(4 * a) * src_stride;
+        const uint8_t *r1 = r0 + src_stride;
+        const uint8_t *r2 = r1 + src_stride;
+        const uint8_t *r3 = r2 + src_stride;
+        for (int b = 0; b < src_stride; b++) {
+            const uint32_t w = s_rot[0][r0[b]] | s_rot[1][r1[b]] | s_rot[2][r2[b]] |
+                               s_rot[3][r3[b]];
+            /* lx = 4b + j  →  py = GFX_W-1-4b-j */
+            uint8_t *d = panel + (size_t)(GFX_W - 1 - 4 * b) * dst_stride + a;
+            d[0] = (uint8_t)w;
+            d[-dst_stride] = (uint8_t)(w >> 8);
+            d[-2 * dst_stride] = (uint8_t)(w >> 16);
+            d[-3 * dst_stride] = (uint8_t)(w >> 24);
+        }
+    }
+}
+
 static esp_err_t gfx_flush_mode(const gfx_t *g, bool use_fast)
 {
     if (!g || !g->buf) {
         return ESP_ERR_INVALID_STATE;
     }
 
-    uint8_t *panel = heap_caps_malloc(EPD_FRAME_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!panel) {
-        panel = heap_caps_malloc(EPD_FRAME_BYTES, MALLOC_CAP_8BIT);
-    }
-    if (!panel) {
-        return ESP_ERR_NO_MEM;
-    }
-    memset(panel, 0x55, EPD_FRAME_BYTES);
-
-    /*
-     * 90° CW: panel(px,py) = (ly, GFX_W-1-lx)
-     * Process logical rows; pack panel columns along py for each px=ly.
-     */
-    const int row_bytes = GFX_W / 4;
-    for (int ly = 0; ly < GFX_H; ly++) {
-        const uint8_t *src = g->buf + (size_t)ly * row_bytes;
-        int px = ly;
-        for (int lx = 0; lx < GFX_W; lx++) {
-            int py = GFX_W - 1 - lx;
-            uint8_t c = (src[lx / 4] >> (6 - 2 * (lx % 4))) & 0x03;
-            size_t bi = (size_t)py * (EPD_VISIBLE_W / 4) + (size_t)(px / 4);
-            int shift = 6 - 2 * (px % 4);
-            panel[bi] = (uint8_t)((panel[bi] & ~(0x03u << shift)) | (c << shift));
+    if (!s_panel) {
+        s_panel = heap_caps_malloc(EPD_FRAME_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!s_panel) {
+            s_panel = heap_caps_malloc(EPD_FRAME_BYTES, MALLOC_CAP_8BIT);
+        }
+        if (!s_panel) {
+            epd_fast_cancel_warmup();
+            return ESP_ERR_NO_MEM;
         }
     }
 
-    esp_err_t err = use_fast ? epd_display_fast(panel) : epd_display_full(panel);
-    free(panel);
-    return err;
+    int64_t t0 = esp_timer_get_time();
+    gfx_rotate_to_panel(g->buf, s_panel);
+    epd_perf_note(EPD_PERF_ROTATE, esp_timer_get_time() - t0);
+
+    return use_fast ? epd_display_fast(s_panel) : epd_display_full(s_panel);
 }
 
 esp_err_t gfx_flush(const gfx_t *g)

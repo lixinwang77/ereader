@@ -21,6 +21,7 @@
 
 #include "driver/gpio.h"
 #include "driver/spi_master.h"
+#include "esp_attr.h"
 #include "esp_check.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
@@ -28,6 +29,7 @@
 #include "esp_task_wdt.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "sdkconfig.h"
 
@@ -117,7 +119,6 @@ static const char *const k_lut_fast_name = "P12N24";
  *   00 → turn black, 01 → turn white, 10 → hold, 11 → touch-up white
  *   (a pixel whitened in one of the last few refreshes gets a short extra N).
  */
-static bool s_fast_skip_pon = true;
 static uint8_t s_full_pll = 0x08; /* PLL for the OTP four-colour refresh */
 
 void epd_set_full_pll(uint8_t pll)
@@ -134,6 +135,94 @@ static uint8_t *s_age;          /* per frame byte: 4×2-bit touch-ups still owed
 static int s_wave_touch_n = 2;  /* touch-ups after a pixel turns white */
 static int s_wave_touch = 6;    /* Mode1 N scans per touch-up */
 static bool s_hist_valid;
+
+/*
+ * Warm path state (see epd_fast_warmup() in epd_driver.h). s_fast_warm: a
+ * full fast init (with hardware reset) has run since the last OTP / partial
+ * refresh or error, so the next fast refresh may skip the reset. Registers
+ * and R20 are still written every time. s_pon_pending: PON sent, POF not yet.
+ */
+#ifdef CONFIG_EPD_FAST_KEEP_INIT
+static bool s_keep_init = true;
+#else
+static bool s_keep_init = false;
+#endif
+#define FAST_REINIT_EVERY CONFIG_EPD_FAST_REINIT_EVERY
+static bool s_fast_warm;
+static uint8_t s_warm_vsn1;
+static uint32_t s_warm_refreshes;
+static bool s_pon_pending;
+static bool s_pon_saw_low;
+static int64_t s_pon_t0_us;
+static bool s_pon_warned;
+
+
+static void fast_mark_cold(void)
+{
+    s_fast_warm = false;
+}
+
+static bool fast_warm_usable(void)
+{
+    return s_keep_init && s_fast_warm && s_warm_vsn1 == s_wave_vsn1 &&
+           (FAST_REINIT_EVERY == 0 || s_warm_refreshes < (uint32_t)FAST_REINIT_EVERY);
+}
+
+static bool s_fast_io = true;
+
+void epd_fast_set_keep_init(bool on)
+{
+    s_keep_init = on;
+    ESP_LOGW(TAG, "fast refresh warm path %s", on ? "on" : "off");
+}
+
+bool epd_fast_get_keep_init(void)
+{
+    return s_keep_init;
+}
+
+/* ---- per-refresh timing ---- */
+#ifdef CONFIG_EPD_PERF_LOG
+static bool s_perf_on = true;
+#else
+static bool s_perf_on = false;
+#endif
+static int64_t s_perf_t0_us;
+static int64_t s_perf_stage_us[EPD_PERF_STAGE_COUNT];
+
+
+void epd_perf_set_enabled(bool on)
+{
+    s_perf_on = on;
+    ESP_LOGW(TAG, "page timing log %s", on ? "on" : "off");
+}
+
+bool epd_perf_enabled(void)
+{
+    return s_perf_on;
+}
+
+bool epd_perf_begin(void)
+{
+    if (s_perf_t0_us) {
+        return false;
+    }
+    s_perf_t0_us = esp_timer_get_time();
+    memset(s_perf_stage_us, 0, sizeof(s_perf_stage_us));
+    return true;
+}
+
+void epd_perf_end(void)
+{
+    s_perf_t0_us = 0;
+}
+
+void epd_perf_note(epd_perf_stage_t stage, int64_t us)
+{
+    if ((int)stage >= 0 && stage < EPD_PERF_STAGE_COUNT) {
+        s_perf_stage_us[stage] += us;
+    }
+}
 
 static uint8_t lut_enc(uint8_t v)
 {
@@ -367,7 +456,7 @@ static void cs_setup_delay(void)
 static esp_err_t epd_cmd(uint8_t cmd, const uint8_t *data, size_t len)
 {
     esp_err_t err;
-    if (cmd == 0x04 || cmd == 0x12 || cmd == 0x02 || cmd == 0x01) {
+    if (!s_fast_lut_active && (cmd == 0x04 || cmd == 0x12 || cmd == 0x02 || cmd == 0x01)) {
         ESP_LOGI(TAG, "SPI cmd=0x%02X len=%u BUSY_before=%d",
                  cmd, (unsigned)len, gpio_get_level(s_cfg.busy));
     }
@@ -445,25 +534,114 @@ static void epd_reset_factory_reload(void)
  * Also records whether BUSY was ever sampled low (active). */
 static int s_busy_saw_low;
 
+/*
+ * BUSY rising edge wakes the waiting task at once instead of on the next
+ * 10 ms poll (a 100 Hz tick made every wait up to 10 ms long; three waits per
+ * page turn). Falls back to polling if the GPIO ISR can't be set up.
+ */
+static SemaphoreHandle_t s_busy_sem;
+static bool s_busy_isr;
+static uint32_t s_busy_glitches; /* BUSY high blips seen during a wait (logged) */
+
+static void IRAM_ATTR busy_isr(void *arg)
+{
+    (void)arg;
+    BaseType_t hp = pdFALSE;
+    xSemaphoreGiveFromISR(s_busy_sem, &hp);
+    if (hp) {
+        portYIELD_FROM_ISR();
+    }
+}
+
+static void busy_isr_setup(void)
+{
+    s_busy_sem = xSemaphoreCreateBinary();
+    if (!s_busy_sem) {
+        return;
+    }
+    esp_err_t e = gpio_install_isr_service(0);
+    if (e != ESP_OK && e != ESP_ERR_INVALID_STATE) {
+        ESP_LOGW(TAG, "BUSY ISR unavailable (%s), polling", esp_err_to_name(e));
+        return;
+    }
+    gpio_set_intr_type(s_cfg.busy, GPIO_INTR_POSEDGE);
+    if (gpio_isr_handler_add(s_cfg.busy, busy_isr, NULL) != ESP_OK) {
+        ESP_LOGW(TAG, "BUSY ISR handler add failed, polling");
+        return;
+    }
+    gpio_intr_disable(s_cfg.busy);
+    s_busy_isr = true;
+}
+
+/* s_fast_io: BUSY interrupt + pipelined frame DMA (bench `fastio`) */
+
+void epd_set_fast_io(bool on)
+{
+    s_fast_io = on;
+    ESP_LOGW(TAG, "fast io (BUSY interrupt + frame DMA pipeline) %s", on ? "on" : "off");
+}
+
+bool epd_get_fast_io(void)
+{
+    return s_fast_io;
+}
+
 static esp_err_t epd_wait_busy(uint32_t timeout_ms)
 {
     int64_t t0 = now_ms();
+    const bool isr = s_busy_isr && s_fast_io;
     int level = gpio_get_level(s_cfg.busy);
     if (level == 0) {
         s_busy_saw_low = 1;
+        if (isr) {
+            (void)xSemaphoreTake(s_busy_sem, 0); /* drop a stale edge */
+            gpio_intr_enable(s_cfg.busy);
+        }
     }
-    while (level == 0) {
-        vTaskDelay(pdMS_TO_TICKS(10));
-        (void)esp_task_wdt_reset();
-        level = gpio_get_level(s_cfg.busy);
-        if (level == 0) {
-            s_busy_saw_low = 1;
+    for (;;) {
+        while (level == 0) {
+            if (isr) {
+                /* Woken by the rising edge; the timeout only re-checks the pin. */
+                (void)xSemaphoreTake(s_busy_sem, pdMS_TO_TICKS(10) ? pdMS_TO_TICKS(10) : 1);
+            } else {
+                vTaskDelay(pdMS_TO_TICKS(10));
+            }
+            (void)esp_task_wdt_reset();
+            level = gpio_get_level(s_cfg.busy);
+            if (level == 0) {
+                s_busy_saw_low = 1;
+            }
+            if (now_ms() - t0 > (int64_t)timeout_ms) {
+                ESP_LOGE(TAG, "BUSY timeout (%lu ms), level=%d — NFC MCU on boost board?",
+                         (unsigned long)timeout_ms, level);
+                if (isr) {
+                    gpio_intr_disable(s_cfg.busy);
+                }
+                return ESP_ERR_TIMEOUT;
+            }
         }
-        if (now_ms() - t0 > (int64_t)timeout_ms) {
-            ESP_LOGE(TAG, "BUSY timeout (%lu ms), level=%d — NFC MCU on boost board?",
-                     (unsigned long)timeout_ms, level);
-            return ESP_ERR_TIMEOUT;
+        if (!isr) {
+            break;
         }
+        /* The edge wakes us the moment BUSY rises, so a short high blip
+         * would end the wait early (and POF would cut the refresh). Accept
+         * the rise only if BUSY stays high for 2 ms. */
+        bool stable = true;
+        for (int i = 0; i < 8; i++) {
+            esp_rom_delay_us(250);
+            if (gpio_get_level(s_cfg.busy) == 0) {
+                stable = false;
+                break;
+            }
+        }
+        if (stable) {
+            break;
+        }
+        level = 0;
+        s_busy_glitches++;
+    }
+    if (isr) {
+        gpio_intr_disable(s_cfg.busy);
     }
     return ESP_OK;
 }
@@ -580,9 +758,27 @@ static esp_err_t epd_write_r20(const epd_lut_patch_t *patches, size_t npatches)
  * fast_lut: PSR 4B F9 + PLL 07 + R01 6-byte (Natsuki short-waveform stack).
  * !fast_lut: OTP PSR 4B 69 + cold RST reload (Natsuki docs/06 §1).
  */
-static esp_err_t panel_init_a1(bool fast_lut)
+static esp_err_t epd_power_off(void);
+
+/*
+ * do_reset=false (warm path, fast_lut only): skip the hardware reset and its
+ * ~140 ms of delays but write every register as after a reset.
+ * wait_pon=false (warm-up): send PON and return; the caller waits later.
+ */
+static esp_err_t panel_init_a1_ex(bool fast_lut, bool do_reset, bool wait_pon)
 {
-    ESP_LOGW(TAG, "=== INIT fast_lut=%d ===", (int)fast_lut);
+    if (fast_lut) {
+        ESP_LOGD(TAG, "=== INIT fast_lut=1 reset=%d ===", (int)do_reset);
+    } else {
+        ESP_LOGW(TAG, "=== INIT fast_lut=0 ===");
+    }
+    /* Never rewrite the power registers while the pumps are on. */
+    if (s_pon_pending) {
+        (void)epd_power_off();
+    }
+    if (do_reset) {
+        fast_mark_cold();
+    }
     /*
      * After R20 custom LUT, PSR→OTP alone does NOT restore factory waveform
      * (Natsuki docs/06 §1). Cold RST + normal init + PON reloads OTP timing.
@@ -597,11 +793,12 @@ static esp_err_t panel_init_a1(bool fast_lut)
             (void)epd_cmd(0x02, &z, 1);
             (void)epd_wait_busy(BUSY_TIMEOUT_REFRESH_MS);
         }
-    } else {
+        vTaskDelay(pdMS_TO_TICKS(100));
+    } else if (do_reset) {
         epd_reset();
         ESP_RETURN_ON_ERROR(epd_wait_busy(BUSY_TIMEOUT_A1_MS), TAG, "reset busy");
+        vTaskDelay(pdMS_TO_TICKS(30));
     }
-    vTaskDelay(pdMS_TO_TICKS(!fast_lut ? 100 : 30));
 
     /* Unlock + PSR / power / TCON / PLL / VCOM / TRES / cascade — A1 order. */
     C6(0xAA, 0x49, 0x55, 0x20, 0x08, 0x09, 0x18);
@@ -648,13 +845,46 @@ static esp_err_t panel_init_a1(bool fast_lut)
     C1(0x84, 0x01);
     /* MoInk / EPD_3in98g autoSequence: window before PON. */
     epd_set_window(win_w, 0, win_ye);
-    ESP_LOGI(TAG, "A1 Power On 0x04; BUSY=%d tres=%02X%02X%02X%02X",
-             gpio_get_level(s_cfg.busy), tres[0], tres[1], tres[2], tres[3]);
+    if (!fast_lut) {
+        ESP_LOGI(TAG, "A1 Power On 0x04; BUSY=%d tres=%02X%02X%02X%02X",
+                 gpio_get_level(s_cfg.busy), tres[0], tres[1], tres[2], tres[3]);
+    }
     ESP_RETURN_ON_ERROR(epd_cmd_when_idle(0x04, NULL, 0), TAG, "pon");
-    int saw = epd_busy_poll_low(1000);
-    ESP_LOGW(TAG, "PON result: BUSY=%d saw_active_low=%d", gpio_get_level(s_cfg.busy), saw);
+    s_pon_pending = true;
+    s_pon_t0_us = esp_timer_get_time();
+    if (!wait_pon) {
+        /* BUSY normally drops within microseconds; look for 2 ms so a later
+         * check doesn't mistake "not started yet" for "already done". */
+        s_pon_saw_low = false;
+        for (int i = 0; i < 40 && !s_pon_saw_low; i++) {
+            if (gpio_get_level(s_cfg.busy) == 0) {
+                s_pon_saw_low = true;
+                s_busy_saw_low = 1;
+            } else {
+                esp_rom_delay_us(50);
+            }
+        }
+        return ESP_OK;
+    }
+    int saw = epd_busy_poll_low(do_reset ? 1000 : 200);
+    s_pon_saw_low = saw;
+    if (fast_lut) {
+        ESP_LOGD(TAG, "PON result: BUSY=%d saw_active_low=%d", gpio_get_level(s_cfg.busy), saw);
+    } else {
+        ESP_LOGW(TAG, "PON result: BUSY=%d saw_active_low=%d", gpio_get_level(s_cfg.busy), saw);
+    }
     ESP_RETURN_ON_ERROR(epd_wait_busy(BUSY_TIMEOUT_A1_MS), TAG, "pwr on busy");
+    if (fast_lut && do_reset) {
+        s_fast_warm = true;
+        s_warm_vsn1 = s_wave_vsn1;
+        s_warm_refreshes = 0;
+    }
     return ESP_OK;
+}
+
+static esp_err_t panel_init_a1(bool fast_lut)
+{
+    return panel_init_a1_ex(fast_lut, true, true);
 }
 
 static esp_err_t panel_init_a0(void)
@@ -702,6 +932,64 @@ static void logical_window_to_panel(int x, int y, int w, int h,
     *ye = EPD_VISIBLE_H - 1 - y;
 }
 
+/*
+ * Frame data in DMA chunks of FRAME_CHUNK_ROWS rows, two in flight: the next
+ * chunk is mirrored into one buffer while the other is on the wire. Same bytes
+ * in the same order as one spi_tx() per row; CS stays low throughout (caller).
+ */
+#define FRAME_CHUNK_ROWS 16 /* 16 × 192 B = 3072 B ≤ max_transfer_sz 4096 */
+static DMA_ATTR uint8_t s_frame_chunk[2][FRAME_CHUNK_ROWS * ROW_BYTES];
+
+static esp_err_t spi_tx_frame_rows(const uint8_t *buf)
+{
+    spi_transaction_t tr[2];
+    int inflight = 0;
+    int cur = 0;
+    esp_err_t err = ESP_OK;
+    for (int j0 = 0; j0 < EPD_VISIBLE_H && err == ESP_OK; j0 += FRAME_CHUNK_ROWS) {
+        int n = EPD_VISIBLE_H - j0;
+        if (n > FRAME_CHUNK_ROWS) {
+            n = FRAME_CHUNK_ROWS;
+        }
+        if (inflight == 2) {
+            /* Oldest transaction (FIFO) is the one that used s_frame_chunk[cur]. */
+            spi_transaction_t *done = NULL;
+            err = spi_device_get_trans_result(s_spi, &done, pdMS_TO_TICKS(1000));
+            if (err != ESP_OK) {
+                break;
+            }
+            inflight--;
+        }
+        uint8_t *dst = s_frame_chunk[cur];
+        for (int r = 0; r < n; r++) {
+            /* Logical top row → panel bottom (180° buffer convention). */
+            row_pack_mirrored(dst + (size_t)r * ROW_BYTES,
+                              buf + (size_t)(EPD_VISIBLE_H - 1 - (j0 + r)) * ROW_BYTES);
+        }
+        memset(&tr[cur], 0, sizeof(tr[cur]));
+        tr[cur].length = (size_t)n * ROW_BYTES * 8;
+        tr[cur].tx_buffer = dst;
+        err = spi_device_queue_trans(s_spi, &tr[cur], pdMS_TO_TICKS(1000));
+        if (err != ESP_OK) {
+            break;
+        }
+        inflight++;
+        cur ^= 1;
+    }
+    while (inflight > 0) {
+        spi_transaction_t *done = NULL;
+        esp_err_t e = spi_device_get_trans_result(s_spi, &done, pdMS_TO_TICKS(1000));
+        if (e != ESP_OK) {
+            if (err == ESP_OK) {
+                err = e;
+            }
+            break;
+        }
+        inflight--;
+    }
+    return err;
+}
+
 static esp_err_t write_frame_a1_pon(const uint8_t *buf, bool pon)
 {
     static uint8_t row[ROW_BYTES];
@@ -723,10 +1011,14 @@ static esp_err_t write_frame_a1_pon(const uint8_t *buf, bool pon)
     gpio_set_level(s_cfg.dc, 1);
     gpio_set_level(s_cfg.cs, 0);
     esp_err_t err = ESP_OK;
-    for (int j = 0; j < EPD_VISIBLE_H && err == ESP_OK; j++) {
-        /* Logical top row → panel bottom (180° buffer convention). */
-        row_pack_mirrored(row, buf + (size_t)(EPD_VISIBLE_H - 1 - j) * ROW_BYTES);
-        err = spi_tx(row, ROW_BYTES);
+    if (s_spi_hw && s_fast_io) {
+        err = spi_tx_frame_rows(buf);
+    } else {
+        for (int j = 0; j < EPD_VISIBLE_H && err == ESP_OK; j++) {
+            /* Logical top row → panel bottom (180° buffer convention). */
+            row_pack_mirrored(row, buf + (size_t)(EPD_VISIBLE_H - 1 - j) * ROW_BYTES);
+            err = spi_tx(row, ROW_BYTES);
+        }
     }
     gpio_set_level(s_cfg.cs, 1);
     return err;
@@ -775,8 +1067,10 @@ static esp_err_t write_frame_a0(const uint8_t *buf)
 static esp_err_t epd_refresh(void)
 {
     uint8_t z = 0x00;
-    ESP_LOGI(TAG, "DISPLAY 0x12; BUSY=%d fast_lut=%d (GDR is COG pin P1.2, not MCU GPIO — cannot log directly)",
-             gpio_get_level(s_cfg.busy), (int)s_fast_lut_active);
+    if (!s_fast_lut_active) {
+        ESP_LOGI(TAG, "DISPLAY 0x12; BUSY=%d fast_lut=0 (GDR is COG pin P1.2, not MCU GPIO — cannot log directly)",
+                 gpio_get_level(s_cfg.busy));
+    }
     epd_cmd(0x12, &z, 1);
 
     if (s_cfg.variant == EPD_VARIANT_A1) {
@@ -790,15 +1084,15 @@ static esp_err_t epd_refresh(void)
             return err;
         }
         if (s_fast_lut_active) {
-            ESP_LOGI(TAG, "A1 fast LUT BUSY done in %lld ms early_low=%d",
+            ESP_LOGD(TAG, "A1 fast LUT BUSY done in %lld ms early_low=%d",
                      (long long)elapsed, early_low);
         } else {
             /* OTP: report real BUSY only — no soft-wait pad. */
             ESP_LOGI(TAG, "A1 OTP BUSY done in %lld ms early_low=%d",
                      (long long)elapsed, early_low);
+            ESP_LOGI(TAG, "A1 refresh done; BUSY_ever_active_low=%d BUSY_now=%d",
+                     s_busy_saw_low, gpio_get_level(s_cfg.busy));
         }
-        ESP_LOGI(TAG, "A1 refresh done; BUSY_ever_active_low=%d BUSY_now=%d",
-                 s_busy_saw_low, gpio_get_level(s_cfg.busy));
         return ESP_OK;
     }
 
@@ -808,6 +1102,7 @@ static esp_err_t epd_refresh(void)
 static esp_err_t epd_power_off(void)
 {
     uint8_t z = 0x00;
+    s_pon_pending = false;
     epd_cmd(0x02, &z, 1);
     return epd_wait_busy(BUSY_TIMEOUT_REFRESH_MS);
 }
@@ -852,6 +1147,7 @@ esp_err_t epd_init(const epd_config_t *cfg)
         .intr_type = GPIO_INTR_DISABLE,
     };
     ESP_RETURN_ON_ERROR(gpio_config(&in), TAG, "gpio busy");
+    busy_isr_setup();
 
     int spi_hz = s_cfg.spi_hz;
     uint32_t spi_flags = 0;
@@ -871,7 +1167,7 @@ esp_err_t epd_init(const epd_config_t *cfg)
         .clock_speed_hz = spi_hz,
         .mode = spi_mode,
         .spics_io_num = -1, /* CS driven manually */
-        .queue_size = 1,
+        .queue_size = 2,    /* frame write keeps two DMA chunks in flight */
         .flags = spi_flags,
     };
     ESP_RETURN_ON_ERROR(spi_bus_add_device(SPI2_HOST, &dev, &s_spi), TAG, "spi dev");
@@ -1049,9 +1345,63 @@ esp_err_t epd_display_partial(int x, int y, int w, int h, const uint8_t *data)
     return ESP_ERR_TIMEOUT;
 }
 
+/* Warm path: registers + PON without the reset (or finish a warm-up PON). */
+static esp_err_t fast_power_on(void)
+{
+    if (!s_pon_pending) {
+        ESP_RETURN_ON_ERROR(panel_init_a1_ex(true, false, true), TAG, "warm init");
+        if (!s_pon_saw_low && !s_pon_warned) {
+            s_pon_warned = true;
+            ESP_LOGW(TAG, "warm PON: BUSY never went low (keepinit 0 to compare)");
+        }
+        return ESP_OK;
+    }
+    if (!s_pon_saw_low) {
+        /* Warm-up PON whose BUSY drop was not seen yet: give it the rest of
+         * the 200 ms window. */
+        int64_t el = (esp_timer_get_time() - s_pon_t0_us) / 1000;
+        if (el < 200) {
+            s_pon_saw_low = epd_busy_poll_low((uint32_t)(200 - el));
+        }
+        if (!s_pon_saw_low && !s_pon_warned) {
+            s_pon_warned = true;
+            ESP_LOGW(TAG, "warm PON: BUSY never went low (keepinit 0 to compare)");
+        }
+    }
+    return epd_wait_busy(BUSY_TIMEOUT_REFRESH_MS);
+}
+
+void epd_fast_warmup(void)
+{
+    if (!s_ready || s_cfg.variant != EPD_VARIANT_A1 || s_pon_pending ||
+        !fast_warm_usable() || gpio_get_level(s_cfg.busy) == 0) {
+        return;
+    }
+    s_fast_lut_active = true;
+    (void)panel_init_a1_ex(true, false, false);
+}
+
+void epd_fast_cancel_warmup(void)
+{
+    if (s_ready && s_pon_pending) {
+        (void)epd_power_off();
+    }
+}
+
+static void fast_build_legacy_lut(uint8_t *lut)
+{
+    memset(lut, 0xFF, 2048);
+    for (size_t i = 0; i < sizeof(k_lut_fast) / sizeof(k_lut_fast[0]); i++) {
+        if (k_lut_fast[i].off < 2048) {
+            lut[k_lut_fast[i].off] = k_lut_fast[i].val;
+        }
+    }
+}
+
 esp_err_t epd_display_fast(const uint8_t *frame)
 {
     if (!s_ready || !frame) {
+        epd_fast_cancel_warmup();
         return ESP_ERR_INVALID_STATE;
     }
     if (s_cfg.variant != EPD_VARIANT_A1) {
@@ -1060,78 +1410,144 @@ esp_err_t epd_display_fast(const uint8_t *frame)
 
     static uint8_t *codes;
     static uint8_t *wave_lut;
+    static bool s_retrying;
     const int variant = s_wave_variant;
     const uint8_t *tx = frame;
+    int64_t t = esp_timer_get_time();
+    uint32_t changed = 0;
+    bool diff = false;
+    if (!wave_lut) {
+        wave_lut = heap_caps_malloc(2048, MALLOC_CAP_8BIT);
+        if (!wave_lut) {
+            epd_fast_cancel_warmup();
+            return ESP_ERR_NO_MEM;
+        }
+    }
     if (variant != 0) {
         if (!s_hist) {
             s_hist = heap_caps_calloc(1, EPD_FRAME_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
             s_age = heap_caps_calloc(1, EPD_FRAME_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
             codes = heap_caps_malloc(EPD_FRAME_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-            wave_lut = heap_caps_malloc(2048, MALLOC_CAP_8BIT);
-            if (!s_hist || !s_age || !codes || !wave_lut) {
+            if (!s_hist || !s_age || !codes) {
+                epd_fast_cancel_warmup();
                 return ESP_ERR_NO_MEM;
             }
             s_hist_valid = false;
         }
-        const bool diff = (variant == 1 || variant == 2 || variant == 6) && s_hist_valid;
-        int64_t te = now_ms();
-        uint32_t changed = wave_encode(frame, codes, diff);
+        diff = (variant == 1 || variant == 2 || variant == 6) && s_hist_valid;
+        changed = wave_encode(frame, codes, diff);
         s_hist_valid = true;
         lut_build_wave(wave_lut, variant);
-        ESP_LOGI(TAG, "wave v%d diff=%d changed=%lu px encode %lld ms",
-                 variant, (int)diff, (unsigned long)changed, (long long)(now_ms() - te));
         tx = codes;
     } else {
         s_hist_valid = false;
+        fast_build_legacy_lut(wave_lut);
     }
+    const int64_t enc_us = esp_timer_get_time() - t;
 
+    int64_t pon_us = 0, init_us = 0, lut_us = 0, write_us = 0, drf_us = 0, pof_us = 0;
     for (int attempt = 0; attempt < 3; attempt++) {
         s_busy_saw_low = 0;
         s_fast_lut_active = true;
-        ESP_LOGI(TAG, "fast display attempt %d/3 lut=%s BUSY=%d",
-                 attempt + 1, variant ? "wave" : k_lut_fast_name, gpio_get_level(s_cfg.busy));
+        const bool warm = attempt == 0 && fast_warm_usable();
+        ESP_LOGD(TAG, "fast display attempt %d/3 %s BUSY=%d", attempt + 1,
+                 warm ? "warm" : "full init", gpio_get_level(s_cfg.busy));
 
-        esp_err_t err = panel_init_a1(true);
+        t = esp_timer_get_time();
+        esp_err_t err = warm ? fast_power_on() : panel_init_a1(true);
+        if (warm) {
+            pon_us = esp_timer_get_time() - t;
+        } else {
+            init_us = esp_timer_get_time() - t;
+        }
         if (err != ESP_OK) {
+            fast_mark_cold();
             continue;
         }
 
-        int64_t t0 = now_ms();
-        if (variant != 0) {
-            err = epd_write_r20_raw(wave_lut, 2048);
-        } else {
-            err = epd_write_r20(k_lut_fast, sizeof(k_lut_fast) / sizeof(k_lut_fast[0]));
-        }
+        /* R20 every time (~2 KB, a few ms): the warm path only skips the
+         * hardware reset, so the COG state matches a full init. */
+        t = esp_timer_get_time();
+        err = epd_write_r20_raw(wave_lut, 2048);
+        lut_us = esp_timer_get_time() - t;
         if (err != ESP_OK) {
             ESP_LOGE(TAG, "R20: %s", esp_err_to_name(err));
+            fast_mark_cold();
             continue;
         }
-        ESP_LOGI(TAG, "R20 loaded in %lld ms", (long long)(now_ms() - t0));
 
-        t0 = now_ms();
-        /* panel_init_a1() already powered on; skip the second PON + 200 ms poll. */
-        err = write_frame_a1_pon(tx, !s_fast_skip_pon);
+        t = esp_timer_get_time();
+        /* Already powered on (init or fast_power_on); no second PON. */
+        err = write_frame_a1_pon(tx, false);
+        write_us = esp_timer_get_time() - t;
         if (err != ESP_OK) {
             ESP_LOGE(TAG, "fast frame write: %s", esp_err_to_name(err));
+            fast_mark_cold();
             continue;
         }
-        ESP_LOGI(TAG, "fast frame written in %lld ms", (long long)(now_ms() - t0));
 
         epd_set_window(EPD_VISIBLE_W, 0, EPD_VISIBLE_H - 1);
 
-        t0 = now_ms();
+        t = esp_timer_get_time();
         err = epd_refresh();
+        drf_us = esp_timer_get_time() - t;
         if (err != ESP_OK) {
+            fast_mark_cold();
             continue;
         }
-        ESP_LOGI(TAG, "panel refresh phase %lld ms", (long long)(now_ms() - t0));
 
+        if (drf_us < 150000) {
+            /* The fast waveform runs ~290 ms; much less means the wait
+             * ended early and POF may have cut the refresh short. */
+            ESP_LOGW(TAG, "fast refresh BUSY only %lld ms (expected ~290)",
+                     (long long)(drf_us / 1000));
+        }
+        t = esp_timer_get_time();
         (void)epd_power_off();
+        pof_us = esp_timer_get_time() - t;
+        s_warm_refreshes++;
+
+        if (s_perf_on) {
+            const int64_t now = esp_timer_get_time();
+            const int64_t total = s_perf_t0_us ? now - s_perf_t0_us : -1000;
+            ESP_LOGI(TAG,
+                     "pagetime %s: render %lld rotate %lld encode %lld | pon %lld init %lld "
+                     "r20 %lld write %lld refresh %lld pof %lld | total %lld ms "
+                     "(diff=%d changed=%lu busy_blips=%lu)",
+                     warm ? "warm" : "cold",
+                     (long long)(s_perf_stage_us[EPD_PERF_RENDER] / 1000),
+                     (long long)(s_perf_stage_us[EPD_PERF_ROTATE] / 1000),
+                     (long long)(enc_us / 1000), (long long)(pon_us / 1000),
+                     (long long)(init_us / 1000), (long long)(lut_us / 1000), (long long)(write_us / 1000),
+                     (long long)(drf_us / 1000), (long long)(pof_us / 1000),
+                     (long long)(total / 1000), (int)diff, (unsigned long)changed,
+                     (unsigned long)s_busy_glitches);
+            /* Several fast refreshes in one update (washes): each line counts
+             * its own stages, "total" keeps counting from the key press. */
+            memset(s_perf_stage_us, 0, sizeof(s_perf_stage_us));
+        }
+
+        /* A fast-LUT refresh takes ~0.3 s. Seconds means the COG ran its
+         * OTP waveform: it lost the registers behind our back (ESD,
+         * brown-out). The frame went out as garbage colours; redo it from a
+         * full init and drive every pixel. */
+        if (warm && drf_us > 2000000 && !s_retrying) {
+            ESP_LOGW(TAG, "warm fast refresh took %lld ms: COG lost its registers, full init",
+                     (long long)(drf_us / 1000));
+            fast_mark_cold();
+            s_hist_valid = false;
+            s_retrying = true;
+            err = epd_display_fast(frame);
+            s_retrying = false;
+            return err;
+        }
         return ESP_OK;
     }
 
+    epd_fast_cancel_warmup(); /* don't leave the panel powered after a failure */
     s_fast_lut_active = false;
     s_hist_valid = false;
+    fast_mark_cold();
     return ESP_ERR_TIMEOUT;
 }
 
