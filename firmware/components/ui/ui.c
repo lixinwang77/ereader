@@ -3,13 +3,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
 
-#include "esp_app_desc.h"
-#include "esp_check.h"
-#include "esp_heap_caps.h"
 #include "esp_log.h"
-#include "esp_task_wdt.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -30,15 +25,17 @@ static const char *TAG = "ui";
 #define UI_TRANSFER_IDLE_MS (5 * 60 * 1000) /* 5 min no key / SoftAP / HTTP */
 
 /*
- * Reading page turns: full-screen fast (P12/N24 DU).
+ * Reading page turns: full-screen fast (differential LUT, docs/刷新波形.md §2).
  * Windowed partial_fast left fine gray horizontal residue on BWRY A1;
  * same short LUT as full-frame DTM is cleaner for whole-page body.
  *
- * Periodic OTP ghost clear: set UI_GHOST_CLEAR_EVERY to N>0 to run OTP
- * full every N fast turns (~8–15 s). 0 = off (fast turns only) — paused
- * after eye PASS on TRES 768×552; re-enable if DU ghosting returns.
+ * Differential turns slowly leave faint gray character boxes. Every
+ * `ui->clean_every` turns (reading menu 清屏, bench `cleanevery N`, default
+ * STORAGE_CLEAN_EVERY_DEFAULT) the turn becomes a FLUSH_CLEAN_FAST: fast black,
+ * fast white, then the page. The OTP refresh is not used here: it takes
+ * 7–15 s on this panel.
  */
-#define UI_GHOST_CLEAR_EVERY 0
+static const int k_clean_steps[] = {0, 10, 20, 30, 50, 100}; /* menu cycle; 0 = 关 */
 
 /* Progress write coalescing (docs §5 睡眠与状态保存 / §9 频繁写进度 → 合并写入).
  * Page turns only update RAM; the .progress file is written after N unsaved turns,
@@ -58,25 +55,17 @@ static const char *TAG = "ui";
 
 #define READ_MARGIN_X 24
 #define READ_TOP      28
-/* Long web novels often have 1000–3000+ chapters. 10000 × sizeof(ui_chapter_t) ≈ 520 KB,
- * allocated from PSRAM (see alloc_chapters). Keep in sync with web CHAPTERS_MAX and
- * TRANSFER_META_CHAPTERS_MAX in transfer.c. */
-#define UI_CHAPTERS_MAX 10000
-/* In-RAM whole body (Hezhou N16R8 ≈ 8 MB PSRAM). Larger books stream from the file. */
-#define UI_TEXT_RAM_MAX    (4u * 1024u * 1024u)
-#define UI_TEXT_STREAM_MAX (16u * 1024u * 1024u) /* storage MAX_UPLOAD */
-#define UI_TEXT_WIN_SIZE   (256u * 1024u)
-#define TB_NO_BREAK        UINT32_MAX
 #define UI_SHELF_ERR_MS  8000
 
 static char s_shelf_open_err[72];
 static int64_t s_shelf_open_err_until_ms;
 static char s_shelf_loading_hint[72];
-static int64_t s_last_scan_yield_us;
 static int64_t s_last_shelf_progress_us;
 static int64_t s_last_shelf_progress_log_us;
 #define UI_SHELF_PROGRESS_US (5 * 1000000LL)
-static FILE *s_text_win_file; /* pinned during streaming full-book scans */
+/* Streaming books: no background page counting this soon after a key. */
+#define LZ_IDLE_MS 1500
+static int64_t s_last_key_ms;
 
 typedef enum {
     FLUSH_FAST = 0,
@@ -88,41 +77,9 @@ typedef enum {
 static void render_bookshelf(ui_state_t *ui);
 static esp_err_t flush_screen_mode(ui_state_t *ui, flush_mode_t mode);
 
-static void text_win_stream_pin_end(void)
-{
-    if (s_text_win_file) {
-        fclose(s_text_win_file);
-        s_text_win_file = NULL;
-    }
-}
-
-static void text_win_stream_pin_begin(ui_state_t *ui)
-{
-    text_win_stream_pin_end();
-    if (ui && ui->text_streaming && ui->text_path[0]) {
-        s_text_win_file = fopen(ui->text_path, "rb");
-        if (!s_text_win_file) {
-            ESP_LOGE(TAG, "stream pin fopen failed: %s", ui->text_path);
-        }
-    }
-}
-
-/** Yield during multi-second full-book scans so IDLE / TWDT can run (large EBK1). */
-static void long_scan_yield(uint32_t step)
-{
-    int64_t now = esp_timer_get_time();
-    bool every_250ms = (now - s_last_scan_yield_us) >= 250000;
-    if (!every_250ms && (step & 15u) != 0) {
-        return;
-    }
-    s_last_scan_yield_us = now;
-    vTaskDelay(1);
-    (void)esp_task_wdt_reset();
-}
-
 static void shelf_stream_index_progress(ui_state_t *ui, uint32_t p, uint32_t len)
 {
-    if (!s_shelf_loading_hint[0] || !ui->text_streaming || ui->screen != UI_SCREEN_BOOKSHELF) {
+    if (!s_shelf_loading_hint[0] || !ui->rd.text_streaming || ui->screen != UI_SCREEN_BOOKSHELF) {
         return;
     }
     int64_t now = esp_timer_get_time();
@@ -153,7 +110,27 @@ static void shelf_stream_index_progress(ui_state_t *ui, uint32_t p, uint32_t len
     s_last_shelf_progress_us = esp_timer_get_time();
 }
 
-#define UI_MENU_ROWS  6
+/* Reader hooks: a streaming book without a TOC is scanned for headings when
+ * opened; show its progress on the shelf. */
+static void on_toc_scan_begin(void *ctx)
+{
+    ui_state_t *ui = ctx;
+    if (ui->screen != UI_SCREEN_BOOKSHELF) {
+        return;
+    }
+    s_last_shelf_progress_us = 0;
+    s_last_shelf_progress_log_us = 0;
+    snprintf(s_shelf_loading_hint, sizeof(s_shelf_loading_hint), "正在建立目录… 0%%");
+    render_bookshelf(ui);
+    (void)flush_screen_mode(ui, FLUSH_FAST);
+}
+
+static void on_toc_scan_progress(void *ctx, uint32_t done, uint32_t total)
+{
+    shelf_stream_index_progress(ctx, done, total);
+}
+
+#define UI_MENU_ROWS  9
 #define UI_LIST_ROWS  10
 
 static int64_t now_ms(void)
@@ -171,7 +148,7 @@ static void shelf_open_err_set(esp_err_t err, uint32_t text_len)
 {
     if (err == ESP_ERR_INVALID_SIZE) {
         snprintf(s_shelf_open_err, sizeof(s_shelf_open_err),
-                 "正文过大(限%uMB)", (unsigned)(UI_TEXT_STREAM_MAX / (1024u * 1024u)));
+                 "正文过大(限%uMB)", (unsigned)(READER_TEXT_STREAM_MAX / (1024u * 1024u)));
     } else if (err == ESP_ERR_NO_MEM) {
         snprintf(s_shelf_open_err, sizeof(s_shelf_open_err), "内存不足");
     } else if (err == ESP_ERR_INVALID_ARG) {
@@ -469,32 +446,6 @@ static int ui_font(int px, int fallback_scale)
     return font_ext_available(px) ? px : fallback_scale;
 }
 
-/* Closing punctuation may hang past the right margin instead of starting a
- * line (its ink sits in the left half of the cell). */
-static bool is_hanging_punct(uint32_t cp)
-{
-    switch (cp) {
-    case 0x3001: /* 、 */
-    case 0x3002: /* 。 */
-    case 0xFF0C: /* ， */
-    case 0xFF0E: /* ． */
-    case 0xFF1A: /* ： */
-    case 0xFF1B: /* ； */
-    case 0xFF01: /* ！ */
-    case 0xFF1F: /* ？ */
-    case 0x300D: /* 」 */
-    case 0x300F: /* 』 */
-    case 0x300B: /* 》 */
-    case 0x3009: /* 〉 */
-    case 0xFF09: /* ） */
-    case 0x201D: /* ” */
-    case 0x2019: /* ’ */
-        return true;
-    default:
-        return false;
-    }
-}
-
 static int read_body_h(void)
 {
     /* 12 px clear above the footer rule so the last line never touches it */
@@ -557,1477 +508,42 @@ static const char *spacing_label(int extra)
     return "更宽";
 }
 
-/* ---- Minimal .ebk body + TOC loader ---- */
-
-typedef struct {
-    uint32_t text_offset;
-    uint32_t text_len;
-    uint32_t chapter_cnt;
-    uint32_t toc_offset;
-} ebk_info_t;
-
-static esp_err_t ebk_read_info(FILE *f, ebk_info_t *info, char *title, size_t title_len)
+static void clean_label(int every, char *buf, size_t len)
 {
-    char magic[4];
-    if (fread(magic, 1, 4, f) != 4 || memcmp(magic, "EBK1", 4) != 0) {
-        return ESP_ERR_INVALID_ARG;
-    }
-    uint16_t version = 0, flags = 0, title_field = 0, author_field = 0;
-    uint32_t chapter_cnt = 0, toc_offset = 0, text_offset = 0, text_len = 0, text_crc = 0;
-    if (fread(&version, 2, 1, f) != 1 || fread(&flags, 2, 1, f) != 1 ||
-        fread(&title_field, 2, 1, f) != 1) {
-        return ESP_FAIL;
-    }
-    (void)version;
-    (void)flags;
-    (void)text_crc;
-    if (title_len && title) {
-        title[0] = '\0';
-        size_t n = title_field;
-        if (n >= title_len) {
-            n = title_len - 1;
-        }
-        if (n && fread(title, 1, n, f) != n) {
-            return ESP_FAIL;
-        }
-        title[n] = '\0';
-        if (title_field > n) {
-            fseek(f, (long)(title_field - n), SEEK_CUR);
-        }
+    if (every <= 0) {
+        snprintf(buf, len, "关");
     } else {
-        fseek(f, title_field, SEEK_CUR);
+        snprintf(buf, len, "每%d页", every);
     }
-    if (fread(&author_field, 2, 1, f) != 1) {
-        return ESP_FAIL;
-    }
-    fseek(f, author_field, SEEK_CUR);
-    if (fread(&chapter_cnt, 4, 1, f) != 1 || fread(&toc_offset, 4, 1, f) != 1 ||
-        fread(&text_offset, 4, 1, f) != 1 || fread(&text_len, 4, 1, f) != 1 ||
-        fread(&text_crc, 4, 1, f) != 1) {
-        return ESP_FAIL;
-    }
-    info->text_offset = text_offset;
-    info->text_len = text_len;
-    info->chapter_cnt = chapter_cnt;
-    info->toc_offset = toc_offset;
-    return ESP_OK;
-}
-
-static void log_load_book_fail(const storage_book_info_t *book, const char *path, esp_err_t err,
-                               const ebk_info_t *info, const char *detail)
-{
-    const char *id = book ? book->id : "?";
-    uint32_t text_len = info ? info->text_len : 0;
-    ESP_LOGW(TAG, "load_book %s: %s%s%s", id, esp_err_to_name(err),
-             detail ? " — " : "", detail ? detail : "");
-    if (path && path[0]) {
-        ESP_LOGW(TAG, "  path=%s", path);
-    }
-    if (text_len || err == ESP_ERR_NO_MEM) {
-        ESP_LOGW(TAG, "  text_len=%u need_body=%u free_psram=%u free_int=%u",
-                 (unsigned)text_len, (unsigned)text_len,
-                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
-                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
-    }
-}
-
-static const char *utf8_next_cp(const char *s, const char *end, uint32_t *cp)
-{
-    const uint8_t *p = (const uint8_t *)s;
-    if (s >= end) {
-        *cp = 0;
-        return s;
-    }
-    if (p[0] < 0x80) {
-        *cp = p[0];
-        return s + 1;
-    }
-    if ((p[0] & 0xE0) == 0xC0 && s + 1 < end) {
-        *cp = ((uint32_t)(p[0] & 0x1F) << 6) | (p[1] & 0x3F);
-        return s + 2;
-    }
-    if ((p[0] & 0xF0) == 0xE0 && s + 2 < end) {
-        *cp = ((uint32_t)(p[0] & 0x0F) << 12) | ((uint32_t)(p[1] & 0x3F) << 6) | (p[2] & 0x3F);
-        return s + 3;
-    }
-    *cp = 0xFFFD;
-    return s + 1;
-}
-
-static bool is_cjk_digit(uint32_t cp)
-{
-    switch (cp) {
-    case 0x4E00: /* 一 */
-    case 0x4E8C: /* 二 */
-    case 0x4E09: /* 三 */
-    case 0x56DB: /* 四 */
-    case 0x4E94: /* 五 */
-    case 0x516D: /* 六 */
-    case 0x4E03: /* 七 */
-    case 0x516B: /* 八 */
-    case 0x4E5D: /* 九 */
-    case 0x96F6: /* 零 */
-    case 0x3007: /* 〇 */
-    case 0x5341: /* 十 */
-    case 0x767E: /* 百 */
-    case 0x5343: /* 千 */
-    case 0x4E24: /* 两 */
-        return true;
-    default:
-        return (cp >= '0' && cp <= '9');
-    }
-}
-
-static bool is_chapter_unit(uint32_t cp)
-{
-    return cp == 0x56DE /* 回 */ || cp == 0x7AE0 /* 章 */ || cp == 0x8282 /* 节 */ ||
-           cp == 0x5377 /* 卷 */;
-}
-
-/* ---- Reflow of hard-wrapped plain text ----
- *
- * Many .txt books (Project Gutenberg in particular) break every line at a
- * fixed column, so a page showed lines ending half-way across the screen.
- * A newline is treated as a soft wrap, and the text continues on the same
- * displayed line, when:
- *   - the next line is not empty and is not a chapter heading (第…回/章);
- *   - the previous line holds CJK text (a "-----" rule never joins);
- *   - the previous line is about as wide as the widest of the 6 lines up to
- *     it (stopping at a blank line, skipping lines without CJK) and the next
- *     one: within 2 CJK characters, and at least 20 of them. Wrap width
- *     varies inside one book, hence the local window;
- *   - an indented next line (new paragraph) only joins inside an indented
- *     block, where every line is indented; then only indented lines count
- *     for the width and the repeated indent is skipped.
- * Widths are in columns: CJK 2, ASCII 1. The text and its byte offsets are
- * untouched, so saved progress and bookmarks stay valid.
- */
-
-#define REFLOW_MIN_COLS 40
-#define REFLOW_SLACK_COLS 4
-#define REFLOW_WINDOW 6
-#define REFLOW_LINE_MAX 1024 /* bytes; longer lines are never joined */
-#define UI_TEXT_WIN_LOOKBACK (REFLOW_WINDOW * REFLOW_LINE_MAX + 1024u)
-
-typedef struct {
-    uint32_t start_off;
-    uint32_t before_off; /* start of line above; 0 until looked up */
-    uint32_t stop_off;   /* offset of line end ('\n' or scan cap) */
-    int16_t width;
-    bool indent;
-    bool cjk;
-} line_info_t;
-
-static line_info_t s_line_cache[16];
-static unsigned s_line_next;
-
-static void line_cache_reset(void);
-static void lz_reset(void);
-
-static bool book_has_body(const ui_state_t *ui)
-{
-    return ui && ui->text_len > 0 && (ui->text != NULL || ui->text_streaming);
-}
-
-static void text_body_close(ui_state_t *ui)
-{
-    if (!ui) {
-        return;
-    }
-    text_win_stream_pin_end();
-    lz_reset();
-    free(ui->text);
-    ui->text = NULL;
-    free(ui->text_win);
-    ui->text_win = NULL;
-    ui->text_streaming = false;
-    ui->text_path[0] = '\0';
-    ui->text_file_off = 0;
-    ui->text_win_base = 0;
-    ui->text_win_len = 0;
-}
-
-static bool text_win_ensure(ui_state_t *ui, uint32_t need_lo, uint32_t need_hi)
-{
-    if (!ui->text_streaming) {
-        return need_lo <= ui->text_len;
-    }
-    if (need_hi > ui->text_len) {
-        need_hi = (uint32_t)ui->text_len;
-    }
-    if (need_lo >= need_hi) {
-        return need_lo <= ui->text_len;
-    }
-    if (ui->text_win && need_lo >= ui->text_win_base &&
-        need_hi <= ui->text_win_base + (uint32_t)ui->text_win_len) {
-        return true;
-    }
-    uint32_t lo = need_lo > UI_TEXT_WIN_LOOKBACK ? need_lo - UI_TEXT_WIN_LOOKBACK : 0;
-    uint32_t hi = lo + UI_TEXT_WIN_SIZE;
-    if (hi > ui->text_len) {
-        hi = (uint32_t)ui->text_len;
-    }
-    if (hi - lo < UI_TEXT_WIN_SIZE && lo > 0) {
-        uint32_t extra = UI_TEXT_WIN_SIZE - (hi - lo);
-        lo = lo > extra ? lo - extra : 0;
-    }
-    size_t want = hi - lo;
-    FILE *f = s_text_win_file;
-    bool close_f = false;
-    if (!f) {
-        f = fopen(ui->text_path, "rb");
-        close_f = true;
-    }
-    if (!f) {
-        return false;
-    }
-    if (fseek(f, (long)(ui->text_file_off + lo), SEEK_SET) != 0) {
-        if (close_f) {
-            fclose(f);
-        }
-        return false;
-    }
-    size_t got = fread(ui->text_win, 1, want, f);
-    if (close_f) {
-        fclose(f);
-    }
-    ui->text_win_base = lo;
-    ui->text_win_len = got;
-    line_cache_reset();
-    if (got == 0 || need_lo < lo || need_lo >= lo + got) {
-        return false;
-    }
-    /* Callers may pass a large need_hi for prefetch; only need_lo must be readable. */
-    if (need_hi > ui->text_len) {
-        need_hi = (uint32_t)ui->text_len;
-    }
-    if (need_hi <= need_lo) {
-        return true;
-    }
-    return need_hi <= lo + got;
-}
-
-static const char *text_at(ui_state_t *ui, uint32_t off)
-{
-    if (!ui || off > ui->text_len) {
-        return NULL;
-    }
-    if (!ui->text_streaming) {
-        return (const char *)ui->text + off;
-    }
-    if (!text_win_ensure(ui, off, off + 1)) {
-        return NULL;
-    }
-    return (const char *)ui->text_win + (off - ui->text_win_base);
-}
-
-static uint32_t utf8_next_off(ui_state_t *ui, uint32_t off, uint32_t *cp)
-{
-    if (off >= ui->text_len) {
-        *cp = 0;
-        return off;
-    }
-    if (!text_win_ensure(ui, off, off + 4)) {
-        *cp = 0;
-        return off;
-    }
-    const char *s = text_at(ui, off);
-    uint32_t win_end = ui->text_streaming ? ui->text_win_base + (uint32_t)ui->text_win_len
-                                        : (uint32_t)ui->text_len;
-    const char *end = ui->text_streaming
-                          ? (const char *)ui->text_win + (win_end - ui->text_win_base)
-                          : (const char *)ui->text + ui->text_len;
-    const char *next = utf8_next_cp(s, end, cp);
-    if (!next || next <= s) {
-        return off + 1;
-    }
-    return off + (uint32_t)(next - s);
-}
-
-static void line_cache_reset(void)
-{
-    memset(s_line_cache, 0, sizeof(s_line_cache));
-    s_line_next = 0;
-}
-
-static bool cp_is_indent(uint32_t cp)
-{
-    return cp == 0x3000 || cp == ' ' || cp == '\t';
-}
-
-/* Width and kind of the line starting at off. Cached for pagination/reflow. */
-static line_info_t line_info_at(ui_state_t *ui, uint32_t off)
-{
-    for (int i = 0; i < 16; i++) {
-        if (s_line_cache[i].start_off == off) {
-            return s_line_cache[i];
-        }
-    }
-    line_info_t li = {.start_off = off};
-    uint32_t line_end = off + REFLOW_LINE_MAX;
-    if (line_end > ui->text_len) {
-        line_end = (uint32_t)ui->text_len;
-    }
-    (void)text_win_ensure(ui, off, line_end);
-    const uint8_t *p = (const uint8_t *)text_at(ui, off);
-    if (!p) {
-        return li;
-    }
-    uint32_t avail = line_end - off;
-    if (ui->text_streaming) {
-        uint32_t win_end = ui->text_win_base + (uint32_t)ui->text_win_len;
-        if (off + avail > win_end) {
-            avail = win_end - off;
-        }
-    }
-    const uint8_t *e = p + avail;
-    if (p < e) {
-        li.indent = (*p == ' ' || *p == '\t' ||
-                     (e - p >= 3 && p[0] == 0xE3 && p[1] == 0x80 && p[2] == 0x80));
-    }
-    int w = 0;
-    bool cjk = false;
-    uint32_t scan = off;
-    while (scan < line_end) {
-        const uint8_t *bp = (const uint8_t *)text_at(ui, scan);
-        if (!bp) {
-            break;
-        }
-        uint8_t c = *bp;
-        if (c < 0x80) {
-            if (c == '\n') {
-                li.stop_off = scan;
-                break;
-            }
-            w += (c != '\r');
-            scan++;
-        } else if (c < 0xE0) {
-            w += 1;
-            scan += 2;
-        } else if (c < 0xF0) {
-            bool wide;
-            if (c >= 0xE3 && c <= 0xED) {
-                wide = true;
-                const uint8_t *b2 = (const uint8_t *)text_at(ui, scan + 1);
-                const uint8_t *b3 = (const uint8_t *)text_at(ui, scan + 2);
-                if (!(c == 0xE3 && b2 && b3 && b2[0] == 0x80 && b3[0] == 0x80)) {
-                    cjk = true;
-                }
-            } else if (c == 0xEF) {
-                const uint8_t *b2 = (const uint8_t *)text_at(ui, scan + 1);
-                wide = b2 && ((b2[0] >= 0xA4 && b2[0] <= 0xAB) || b2[0] == 0xBC || b2[0] == 0xBD);
-            } else {
-                wide = false;
-            }
-            w += wide ? 2 : 1;
-            scan += 3;
-        } else {
-            w += 2;
-            cjk = true;
-            scan += 4;
-        }
-    }
-    li.width = (int16_t)w;
-    if (li.stop_off == 0) {
-        li.stop_off = scan;
-    }
-    li.cjk = cjk && (scan < line_end || line_end == ui->text_len);
-    s_line_cache[s_line_next++ & 15] = li;
-    return li;
-}
-
-static uint32_t line_start_before_off(ui_state_t *ui, uint32_t nl_off)
-{
-    if (nl_off == 0) {
-        return 0;
-    }
-    uint32_t p = nl_off;
-    uint32_t back = 0;
-    while (p > 0 && back < REFLOW_LINE_MAX) {
-        p--;
-        back++;
-        const char *c = text_at(ui, p);
-        if (c && *c == '\n') {
-            return p + 1;
-        }
-    }
-    return 0;
-}
-
-static uint32_t line_above_off(ui_state_t *ui, uint32_t ls_off)
-{
-    if (ls_off == 0) {
-        return 0;
-    }
-    return line_start_before_off(ui, ls_off - 1);
-}
-
-static bool line_is_heading_at(ui_state_t *ui, uint32_t off)
-{
-    uint32_t cp = 0;
-    uint32_t q = utf8_next_off(ui, off, &cp);
-    if (cp != 0x7B2C) {
-        return false;
-    }
-    bool got_num = false;
-    while (q < ui->text_len) {
-        uint32_t n = utf8_next_off(ui, q, &cp);
-        if (is_cjk_digit(cp)) {
-            got_num = true;
-            q = n;
-            continue;
-        }
-        return got_num && is_chapter_unit(cp);
-    }
-    return false;
-}
-
-/* Soft wrap past nl_off, or TB_NO_BREAK for a hard break. */
-static uint32_t soft_break_off(ui_state_t *ui, uint32_t nl_off)
-{
-    uint32_t next = nl_off + 1;
-    if (next >= ui->text_len) {
-        return TB_NO_BREAK;
-    }
-    const char *nc = text_at(ui, next);
-    if (!nc || *nc == '\n' || *nc == '\r' || line_is_heading_at(ui, next)) {
-        return TB_NO_BREAK;
-    }
-    uint32_t ps_off = 0;
-    for (int i = 0; i < 16; i++) {
-        if (s_line_cache[i].start_off && s_line_cache[i].stop_off == nl_off) {
-            ps_off = s_line_cache[i].start_off;
-            break;
-        }
-    }
-    if (!ps_off) {
-        ps_off = line_start_before_off(ui, nl_off);
-    }
-    line_info_t prev = line_info_at(ui, ps_off);
-    if (!prev.cjk) {
-        return TB_NO_BREAK;
-    }
-    line_info_t nx = line_info_at(ui, next);
-    for (int i = 0; i < 16; i++) {
-        if (s_line_cache[i].start_off == next) {
-            s_line_cache[i].before_off = ps_off;
-        }
-    }
-    if (nx.indent && !prev.indent) {
-        return TB_NO_BREAK;
-    }
-    int wl = nx.width;
-    uint32_t ls = ps_off;
-    for (int k = 0; k < REFLOW_WINDOW; k++) {
-        line_info_t li = (k == 0) ? prev : line_info_at(ui, ls);
-        if (li.width == 0) {
-            break;
-        }
-        if (li.cjk && (!nx.indent || li.indent)) {
-            if (li.width > wl) {
-                wl = li.width;
-            }
-        }
-        if (ls == 0) {
-            break;
-        }
-        ls = line_above_off(ui, ls);
-    }
-    if (wl < REFLOW_MIN_COLS || prev.width < wl - REFLOW_SLACK_COLS) {
-        return TB_NO_BREAK;
-    }
-    if (nx.indent) {
-        while (next < ui->text_len) {
-            uint32_t cp = 0;
-            uint32_t n = utf8_next_off(ui, next, &cp);
-            if (!cp_is_indent(cp)) {
-                break;
-            }
-            next = n;
-        }
-    }
-    return next;
-}
-
-static void free_chapters(ui_state_t *ui)
-{
-    free(ui->chapters);
-    ui->chapters = NULL;
-    ui->chapter_count = 0;
-}
-
-static esp_err_t alloc_chapters(ui_state_t *ui, size_t n)
-{
-    free_chapters(ui);
-    if (n == 0) {
-        return ESP_OK;
-    }
-    if (n > UI_CHAPTERS_MAX) {
-        n = UI_CHAPTERS_MAX;
-    }
-    ui->chapters = heap_caps_calloc(n, sizeof(ui_chapter_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!ui->chapters) {
-        ui->chapters = calloc(n, sizeof(ui_chapter_t));
-    }
-    if (!ui->chapters) {
-        return ESP_ERR_NO_MEM;
-    }
-    ui->chapter_count = n;
-    return ESP_OK;
-}
-
-static esp_err_t load_toc_from_ebk(ui_state_t *ui, FILE *f, const ebk_info_t *info)
-{
-    /* More than UI_CHAPTERS_MAX: keep the first UI_CHAPTERS_MAX (alloc_chapters clamps)
-     * instead of rejecting the whole TOC and falling back to the heuristic scan. */
-    if (info->chapter_cnt == 0) {
-        return ESP_ERR_INVALID_SIZE;
-    }
-    ESP_RETURN_ON_ERROR(alloc_chapters(ui, info->chapter_cnt), TAG, "chapters");
-    if (fseek(f, (long)info->toc_offset, SEEK_SET) != 0) {
-        free_chapters(ui);
-        return ESP_FAIL;
-    }
-    for (size_t i = 0; i < ui->chapter_count; i++) {
-        uint32_t pos = 0;
-        uint16_t tlen = 0;
-        if (fread(&pos, 4, 1, f) != 1 || fread(&tlen, 2, 1, f) != 1) {
-            free_chapters(ui);
-            return ESP_FAIL;
-        }
-        ui->chapters[i].text_pos = pos;
-        size_t n = tlen;
-        if (n >= sizeof(ui->chapters[i].title)) {
-            n = sizeof(ui->chapters[i].title) - 1;
-        }
-        if (n && fread(ui->chapters[i].title, 1, n, f) != n) {
-            free_chapters(ui);
-            return ESP_FAIL;
-        }
-        ui->chapters[i].title[n] = '\0';
-        if (tlen > n) {
-            fseek(f, (long)(tlen - n), SEEK_CUR);
-        }
-    }
-    return ESP_OK;
-}
-
-static void build_toc_heuristic(ui_state_t *ui)
-{
-    free_chapters(ui);
-    if (!book_has_body(ui)) {
-        return;
-    }
-    uint32_t len = (uint32_t)ui->text_len;
-    uint32_t p = 0;
-    size_t count = 0;
-    bool at_line = true;
-    uint32_t scan_step = 0;
-    while (p < len && count < UI_CHAPTERS_MAX) {
-        long_scan_yield(++scan_step);
-        if (ui->text_streaming && (scan_step & 4095u) == 0) {
-            shelf_stream_index_progress(ui, p / 2, len);
-        }
-        (void)text_win_ensure(ui, p, p + 256u);
-        if (at_line) {
-            uint32_t q = p;
-            uint32_t cp = 0;
-            q = utf8_next_off(ui, q, &cp);
-            if (cp == 0x7B2C) {
-                bool got_num = false;
-                while (q < len) {
-                    uint32_t n = utf8_next_off(ui, q, &cp);
-                    if (cp == '\n' || cp == '\r') {
-                        break;
-                    }
-                    if (is_cjk_digit(cp)) {
-                        got_num = true;
-                        q = n;
-                        continue;
-                    }
-                    if (got_num && is_chapter_unit(cp)) {
-                        count++;
-                    }
-                    break;
-                }
-            }
-        }
-        uint32_t cp = 0;
-        uint32_t n = utf8_next_off(ui, p, &cp);
-        at_line = (cp == '\n');
-        p = n;
-    }
-    if (count == 0) {
-        return;
-    }
-    if (alloc_chapters(ui, count) != ESP_OK) {
-        return;
-    }
-    p = 0;
-    at_line = true;
-    size_t idx = 0;
-    scan_step = 0;
-    while (p < len && idx < ui->chapter_count) {
-        long_scan_yield(++scan_step);
-        if (ui->text_streaming && (scan_step & 4095u) == 0) {
-            shelf_stream_index_progress(ui, len / 2 + p / 2, len);
-        }
-        (void)text_win_ensure(ui, p, p + 512u);
-        if (at_line) {
-            uint32_t q = p;
-            uint32_t cp = 0;
-            q = utf8_next_off(ui, q, &cp);
-            if (cp == 0x7B2C) {
-                bool got_num = false;
-                uint32_t unit = 0;
-                while (q < len) {
-                    uint32_t n = utf8_next_off(ui, q, &cp);
-                    if (cp == '\n' || cp == '\r') {
-                        break;
-                    }
-                    if (is_cjk_digit(cp)) {
-                        got_num = true;
-                        q = n;
-                        continue;
-                    }
-                    if (got_num && is_chapter_unit(cp)) {
-                        unit = n;
-                    }
-                    break;
-                }
-                if (unit) {
-                    ui->chapters[idx].text_pos = p;
-                    uint32_t line_end = unit;
-                    while (line_end < len) {
-                        uint32_t c2 = 0;
-                        uint32_t nn = utf8_next_off(ui, line_end, &c2);
-                        if (c2 == '\n' || c2 == '\r') {
-                            break;
-                        }
-                        line_end = nn;
-                    }
-                    size_t tlen = (size_t)(line_end - p);
-                    if (tlen >= sizeof(ui->chapters[idx].title)) {
-                        tlen = sizeof(ui->chapters[idx].title) - 1;
-                    }
-                    const char *src = text_at(ui, p);
-                    if (src) {
-                        while (tlen > 0 &&
-                               (src[tlen - 1] == ' ' || src[tlen - 1] == '\t' ||
-                                (uint8_t)src[tlen - 1] == 0xA0)) {
-                            tlen--;
-                        }
-                        memcpy(ui->chapters[idx].title, src, tlen);
-                    }
-                    ui->chapters[idx].title[tlen] = '\0';
-                    idx++;
-                }
-            }
-        }
-        uint32_t cp = 0;
-        uint32_t n = utf8_next_off(ui, p, &cp);
-        at_line = (cp == '\n');
-        p = n;
-    }
-    ui->chapter_count = idx;
-    ESP_LOGI(TAG, "heuristic TOC chapters=%u", (unsigned)ui->chapter_count);
-}
-
-static void load_chapters(ui_state_t *ui, FILE *f, const ebk_info_t *info)
-{
-    free_chapters(ui);
-    bool use_ebk = false;
-    if (info->chapter_cnt >= 2) {
-        if (load_toc_from_ebk(ui, f, info) == ESP_OK) {
-            use_ebk = true;
-        }
-    } else if (info->chapter_cnt == 1) {
-        /* Single stub chapter (title @ 0) is common from minimal packer — prefer heuristic. */
-        if (load_toc_from_ebk(ui, f, info) == ESP_OK && ui->chapter_count == 1 &&
-            ui->chapters[0].text_pos == 0) {
-            free_chapters(ui);
-        } else if (ui->chapter_count >= 1) {
-            use_ebk = true;
-        }
-    }
-    if (!use_ebk) {
-        build_toc_heuristic(ui);
-    }
-    ESP_LOGI(TAG, "TOC source=%s count=%u", use_ebk ? "ebk" : "heuristic",
-             (unsigned)ui->chapter_count);
-}
-
-/* ---- Per-book TOC + page index cache ({id}.pages) --------------------------
- * Opening a long book re-scans the text for chapters and re-wraps every page
- * (~2.6 s for 红楼梦). Both depend only on the text, the layout settings and
- * the firmware (font / wrap rules), so keep them next to the book and reuse. */
-#define PAGE_CACHE_MAGIC 0x31434750u /* "PGC1" */
-
-typedef struct {
-    uint32_t magic;
-    uint32_t text_len;
-    uint32_t fw_key;      /* firmware build: font / wrapping rules */
-    uint32_t layout_key;  /* font scale, spacing, lines, width */
-    uint32_t chapter_count;
-    uint32_t page_count;
-} page_cache_hdr_t;
-
-static uint32_t fnv1a(uint32_t h, const void *data, size_t len)
-{
-    const uint8_t *p = data;
-    for (size_t i = 0; i < len; i++) {
-        h = (h ^ p[i]) * 16777619u;
-    }
-    return h;
-}
-
-static uint32_t cache_fw_key(void)
-{
-    const esp_app_desc_t *d = esp_app_get_description();
-    return fnv1a(2166136261u, d->app_elf_sha256, sizeof(d->app_elf_sha256));
-}
-
-static int read_lines(const ui_state_t *ui);
-
-static uint32_t cache_layout_key(const ui_state_t *ui)
-{
-    /* Last entry: layout rules version (2 = reflow of hard-wrapped lines, 3 = last line without bottom spacing). */
-    int32_t v[6] = {ui->font_scale, ui->line_extra, read_lines(ui), GFX_W, READ_MARGIN_X, 3};
-    return fnv1a(2166136261u, v, sizeof(v));
-}
-
-static bool cache_path(const char *id, char *buf, size_t len)
-{
-    char ebk[160];
-    if (storage_book_path(id, ebk, sizeof(ebk)) != ESP_OK) {
-        return false;
-    }
-    char *dot = strrchr(ebk, '.');
-    if (!dot) {
-        return false;
-    }
-    *dot = '\0';
-    return snprintf(buf, len, "%s.pages", ebk) < (int)len;
-}
-
-static void cache_save(const ui_state_t *ui)
-{
-    char path[176];
-    if (!ui->reading_id[0] || !book_has_body(ui) || !cache_path(ui->reading_id, path, sizeof(path))) {
-        return;
-    }
-    page_cache_hdr_t h = {
-        .magic = PAGE_CACHE_MAGIC,
-        .text_len = (uint32_t)ui->text_len,
-        .fw_key = cache_fw_key(),
-        .layout_key = cache_layout_key(ui),
-        .chapter_count = (uint32_t)ui->chapter_count,
-        .page_count = (uint32_t)ui->page_count,
-    };
-    FILE *f = fopen(path, "wb");
-    if (!f) {
-        return;
-    }
-    bool ok = fwrite(&h, sizeof(h), 1, f) == 1;
-    if (ok && h.chapter_count) {
-        ok = fwrite(ui->chapters, sizeof(ui_chapter_t), h.chapter_count, f) == h.chapter_count;
-    }
-    if (ok && h.page_count) {
-        ok = fwrite(ui->page_starts, sizeof(uint32_t), h.page_count, f) == h.page_count;
-    }
-    fclose(f);
-    if (!ok) {
-        unlink(path);
-        ESP_LOGW(TAG, "page cache write failed");
-    }
-}
-
-static bool page_index_reserve(ui_state_t *ui, size_t need);
-static void free_page_index(ui_state_t *ui);
-
-/* Load what is still valid: TOC needs the same text + firmware; pages also the layout. */
-static void cache_load(ui_state_t *ui, const char *id, bool *toc_ok, bool *pages_ok)
-{
-    *toc_ok = false;
-    *pages_ok = false;
-    char path[176];
-    if (!cache_path(id, path, sizeof(path))) {
-        return;
-    }
-    FILE *f = fopen(path, "rb");
-    if (!f) {
-        return;
-    }
-    page_cache_hdr_t h;
-    if (fread(&h, sizeof(h), 1, f) != 1 || h.magic != PAGE_CACHE_MAGIC ||
-        h.text_len != ui->text_len || h.fw_key != cache_fw_key() ||
-        h.chapter_count > UI_CHAPTERS_MAX || h.page_count > ui->text_len + 1) {
-        fclose(f);
-        return;
-    }
-    if (alloc_chapters(ui, h.chapter_count) == ESP_OK &&
-        (h.chapter_count == 0 ||
-         fread(ui->chapters, sizeof(ui_chapter_t), h.chapter_count, f) == h.chapter_count)) {
-        ui->chapter_count = h.chapter_count;
-        *toc_ok = true;
-    } else {
-        free_chapters(ui);
-        fclose(f);
-        return;
-    }
-    if (h.layout_key == cache_layout_key(ui) && h.page_count > 0) {
-        free_page_index(ui);
-        if (page_index_reserve(ui, h.page_count) &&
-            fread(ui->page_starts, sizeof(uint32_t), h.page_count, f) == h.page_count) {
-            ui->page_count = h.page_count;
-            *pages_ok = true;
-        } else {
-            free_page_index(ui);
-        }
-    }
-    fclose(f);
-}
-
-static void free_page_index(ui_state_t *ui)
-{
-    free(ui->page_starts);
-    ui->page_starts = NULL;
-    ui->page_cap = 0;
-    ui->page_count = 0;
-    ui->page_index = 0;
-}
-
-/* Ensure room for at least `need` entries; PSRAM first, internal RAM fallback. */
-static bool page_index_reserve(ui_state_t *ui, size_t need)
-{
-    if (need <= ui->page_cap) {
-        return true;
-    }
-    size_t cap = ui->page_cap ? ui->page_cap : 256;
-    while (cap < need) {
-        cap *= 2;
-    }
-    uint32_t *n = heap_caps_realloc(ui->page_starts, cap * sizeof(uint32_t),
-                                    MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!n) {
-        n = realloc(ui->page_starts, cap * sizeof(uint32_t));
-    }
-    if (!n) {
-        ESP_LOGE(TAG, "page index alloc failed (%u pages)", (unsigned)cap);
-        return false;
-    }
-    ui->page_starts = n;
-    ui->page_cap = cap;
-    return true;
-}
-
-/* Wrap one page starting at p; returns the offset after it (never past limit). */
-static uint32_t paginate_one(ui_state_t *ui, uint32_t p, uint32_t limit)
-{
-    int max_w = GFX_W - 2 * READ_MARGIN_X;
-    int lines = read_lines(ui);
-    int scale = ui->font_scale;
-    (void)text_win_ensure(ui, p, p + 512u);
-    for (int line = 0; line < lines && p < limit; line++) {
-        int x = 0;
-        bool first = true;
-        while (p < limit) {
-            uint32_t cp = 0;
-            uint32_t prev = p;
-            uint32_t next = utf8_next_off(ui, p, &cp);
-            if (next == prev) {
-                ESP_LOGW(TAG, "page index: byte stall at %u", (unsigned)p);
-                p++;
-                break;
-            }
-            if (cp == '\n') {
-                uint32_t cont = soft_break_off(ui, p);
-                if (cont != TB_NO_BREAK && cont <= limit) {
-                    p = cont;
-                    continue;
-                }
-                p = next;
-                break;
-            }
-            if (cp == '\r') {
-                p = next;
-                continue;
-            }
-            int adv = font_glyph_advance(cp, scale);
-            if (!first && x + adv > max_w && !(x <= max_w && is_hanging_punct(cp))) {
-                break;
-            }
-            x += adv;
-            first = false;
-            p = next;
-        }
-    }
-    return p > limit ? limit : p;
-}
-
-/* Whole-book index; only for in-RAM bodies (streaming books paginate lazily). */
-static void build_page_index(ui_state_t *ui)
-{
-    ui->page_count = 0;
-    if (!book_has_body(ui)) {
-        return;
-    }
-    uint32_t len = (uint32_t)ui->text_len;
-    uint32_t p = 0;
-    int64_t t0 = esp_timer_get_time();
-    line_cache_reset();
-
-    (void)page_index_reserve(ui, ui->text_len / 512 + 16);
-
-    while (p < len) {
-        uint32_t page_start = p;
-        long_scan_yield((uint32_t)ui->page_count);
-        if (!page_index_reserve(ui, ui->page_count + 1)) {
-            break;
-        }
-        ui->page_starts[ui->page_count++] = p;
-        p = paginate_one(ui, p, len);
-        if (p >= len) {
-            break;
-        }
-        if (p == page_start || ui->page_starts[ui->page_count - 1] == p) {
-            p++;
-        }
-        if ((ui->page_count & 1023u) == 0 && ui->page_count > 0) {
-            ESP_LOGI(TAG, "page index: … %u pages so far", (unsigned)ui->page_count);
-        }
-    }
-    ESP_LOGI(TAG, "page index: %u pages, %u bytes, %s, %lld ms", (unsigned)ui->page_count,
-             (unsigned)ui->text_len, ui->text_streaming ? "stream" : "ram",
-             (long long)((esp_timer_get_time() - t0) / 1000));
-}
-
-/* Last page whose start is <= off (binary search; page_starts is ascending). */
-static size_t page_index_for_offset(const ui_state_t *ui, uint32_t off)
-{
-    if (ui->page_count == 0) {
-        return 0;
-    }
-    size_t lo = 0, hi = ui->page_count; /* answer in [lo, hi) */
-    while (hi - lo > 1) {
-        size_t mid = lo + (hi - lo) / 2;
-        if (ui->page_starts[mid] <= off) {
-            lo = mid;
-        } else {
-            hi = mid;
-        }
-    }
-    return lo;
-}
-
-/* ---- Lazy pagination of streaming (file-backed) books ----------------------
- * Wrapping a 15 MB body takes minutes on ESP32-S3 + SD, so streaming books are
- * never paginated up front. The body is cut into sections: every TOC chapter
- * starts one, and a chapter longer than LZ_SEC_BYTES is split at the first line
- * start after each LZ_SEC_BYTES step. Pages are wrapped from the section start,
- * so any section can be laid out on its own: opening a book wraps only the
- * section holding the saved offset. An idle-time indexer counts the pages of
- * every section (saved in {id}.pages as it goes) so the footer can show
- * "N / M" once all are known, and chapter + % until then. */
-#define LZ_SEC_BYTES      (64u * 1024u)
-#define LZ_CACHE_MAGIC    0x314C4750u /* "PGL1" */
-#define LZ_IDLE_MS        1500        /* no indexing this soon after a key */
-#define LZ_SLICE_US       30000       /* indexer budget per ui_tick */
-#define LZ_SAVE_EVERY_US  (20 * 1000000LL)
-
-typedef struct {
-    uint32_t magic;
-    uint32_t text_len;
-    uint32_t fw_key;
-    uint32_t layout_key;
-    uint32_t sec_bytes;
-    uint32_t chapter_count;
-    uint32_t sec_count;
-    uint32_t idx_sec;
-} lz_cache_hdr_t;
-
-typedef struct {
-    uint32_t *anchors; /* section-run starts: 0 + sorted chapter starts */
-    size_t n_anchor;
-    uint32_t *sec_base; /* first section of each anchor; [n_anchor] = sec_count */
-    uint32_t sec_count;
-    uint16_t *sec_pages; /* pages per section, 0 = not counted yet */
-    uint32_t idx_sec;    /* sections [0, idx_sec) are counted */
-    uint32_t total;      /* all pages, once idx_sec == sec_count */
-    bool idx_busy;       /* indexer is inside idx_sec */
-    uint32_t idx_p, idx_hi, idx_n;
-    bool dirty;
-    int64_t saved_us;
-    int64_t busy_us;      /* indexer CPU time */
-    uint64_t busy_bytes;  /* bytes wrapped by the indexer */
-    int64_t log_us;
-    /* Section on screen and its page starts. */
-    uint32_t cur_sec;
-    uint32_t sec_lo, sec_hi;
-    uint32_t *pages;
-    size_t n_pages, cap;
-    size_t pg;
-    /* Second text window for the indexer, so it never evicts the page on screen. */
-    uint8_t *win2;
-    uint32_t win2_base;
-    size_t win2_len;
-} lazy_t;
-
-static lazy_t s_lz;
-static int64_t s_last_key_ms;
-
-static bool lz_active(const ui_state_t *ui)
-{
-    return ui->text_streaming && s_lz.sec_count > 0;
-}
-
-static void lz_reset(void)
-{
-    free(s_lz.anchors);
-    free(s_lz.sec_base);
-    free(s_lz.sec_pages);
-    free(s_lz.pages);
-    free(s_lz.win2);
-    memset(&s_lz, 0, sizeof(s_lz));
-}
-
-static void *lz_alloc(size_t n)
-{
-    void *p = heap_caps_calloc(1, n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    return p ? p : calloc(1, n);
-}
-
-static int cmp_u32(const void *a, const void *b)
-{
-    uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
-    return x < y ? -1 : (x > y ? 1 : 0);
-}
-
-/* Sections from the TOC. No text is read. */
-static bool lz_setup(ui_state_t *ui)
-{
-    lz_reset();
-    uint32_t len = (uint32_t)ui->text_len;
-    size_t n = ui->chapter_count + 1;
-    s_lz.anchors = lz_alloc(n * sizeof(uint32_t));
-    s_lz.sec_base = lz_alloc((n + 1) * sizeof(uint32_t));
-    if (!s_lz.anchors || !s_lz.sec_base) {
-        lz_reset();
-        return false;
-    }
-    s_lz.anchors[0] = 0;
-    size_t m = 1;
-    for (size_t i = 0; i < ui->chapter_count; i++) {
-        if (ui->chapters[i].text_pos < len) {
-            s_lz.anchors[m++] = ui->chapters[i].text_pos;
-        }
-    }
-    qsort(s_lz.anchors, m, sizeof(uint32_t), cmp_u32);
-    size_t u = 1;
-    for (size_t i = 1; i < m; i++) {
-        if (s_lz.anchors[i] != s_lz.anchors[u - 1]) {
-            s_lz.anchors[u++] = s_lz.anchors[i];
-        }
-    }
-    s_lz.n_anchor = u;
-    uint32_t secs = 0;
-    for (size_t a = 0; a < u; a++) {
-        uint32_t end = (a + 1 < u) ? s_lz.anchors[a + 1] : len;
-        uint32_t span = end - s_lz.anchors[a];
-        s_lz.sec_base[a] = secs;
-        secs += span ? (span + LZ_SEC_BYTES - 1) / LZ_SEC_BYTES : 1;
-    }
-    s_lz.sec_base[u] = secs;
-    s_lz.sec_count = secs;
-    s_lz.sec_pages = lz_alloc(secs * sizeof(uint16_t));
-    if (!s_lz.sec_pages) {
-        lz_reset();
-        return false;
-    }
-    s_lz.cur_sec = UINT32_MAX;
-    return true;
-}
-
-/* Last index i with v[i] <= x (v ascending, v[0] <= x). */
-static size_t ub_u32(const uint32_t *v, size_t n, uint32_t x)
-{
-    size_t lo = 0, hi = n;
-    while (hi - lo > 1) {
-        size_t mid = lo + (hi - lo) / 2;
-        if (v[mid] <= x) {
-            lo = mid;
-        } else {
-            hi = mid;
-        }
-    }
-    return lo;
-}
-
-static uint32_t lz_anchor_end(const ui_state_t *ui, size_t a)
-{
-    return (a + 1 < s_lz.n_anchor) ? s_lz.anchors[a + 1] : (uint32_t)ui->text_len;
-}
-
-/* Start of section s: its chapter start, or the first line start at or after
- * each LZ_SEC_BYTES step (a UTF-8 boundary there if no newline is near). */
-static uint32_t lz_sec_start(ui_state_t *ui, uint32_t s)
-{
-    size_t a = ub_u32(s_lz.sec_base, s_lz.n_anchor, s);
-    uint32_t k = s - s_lz.sec_base[a];
-    uint32_t x = s_lz.anchors[a];
-    if (k == 0) {
-        return x;
-    }
-    x += k * LZ_SEC_BYTES;
-    uint32_t end = lz_anchor_end(ui, a);
-    uint32_t stop = x + REFLOW_LINE_MAX < end ? x + REFLOW_LINE_MAX : end;
-    (void)text_win_ensure(ui, x > 4 ? x - 4 : 0, stop);
-    for (uint32_t q = x; q < stop; q++) {
-        const char *c = text_at(ui, q);
-        if (c && *c == '\n') {
-            if (q + 1 < end) {
-                return q + 1;
-            }
-            break;
-        }
-    }
-    for (int i = 0; i < 3 && x > s_lz.anchors[a]; i++) {
-        const uint8_t *c = (const uint8_t *)text_at(ui, x);
-        if (!c || (*c & 0xC0) != 0x80) {
-            break;
-        }
-        x--;
-    }
-    return x;
-}
-
-static uint32_t lz_sec_end(ui_state_t *ui, uint32_t s)
-{
-    return s + 1 < s_lz.sec_count ? lz_sec_start(ui, s + 1) : (uint32_t)ui->text_len;
-}
-
-static uint32_t lz_sec_of_off(ui_state_t *ui, uint32_t off)
-{
-    size_t a = ub_u32(s_lz.anchors, s_lz.n_anchor, off);
-    uint32_t subs = s_lz.sec_base[a + 1] - s_lz.sec_base[a];
-    uint32_t k = (off - s_lz.anchors[a]) / LZ_SEC_BYTES;
-    if (k >= subs) {
-        k = subs - 1;
-    }
-    while (k > 0 && off < lz_sec_start(ui, s_lz.sec_base[a] + k)) {
-        k--;
-    }
-    return s_lz.sec_base[a] + k;
-}
-
-static void lz_note_count(uint32_t s, size_t n)
-{
-    if (s < s_lz.sec_count && s_lz.sec_pages[s] == 0) {
-        s_lz.sec_pages[s] = (uint16_t)(n > 0xFFFF ? 0xFFFF : (n ? n : 1));
-        s_lz.dirty = true;
-    }
-}
-
-/* Wrap section s into s_lz.pages (the section on screen). */
-static bool lz_load_sec(ui_state_t *ui, uint32_t s)
-{
-    if (s == s_lz.cur_sec && s_lz.n_pages) {
-        return true;
-    }
-    int64_t t0 = esp_timer_get_time();
-    uint32_t lo = lz_sec_start(ui, s);
-    uint32_t hi = lz_sec_end(ui, s);
-    s_lz.n_pages = 0;
-    uint32_t p = lo;
-    do {
-        if (s_lz.n_pages == s_lz.cap) {
-            size_t cap = s_lz.cap ? s_lz.cap * 2 : 256;
-            uint32_t *np = heap_caps_realloc(s_lz.pages, cap * sizeof(uint32_t),
-                                             MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-            if (!np) {
-                np = realloc(s_lz.pages, cap * sizeof(uint32_t));
-            }
-            if (!np) {
-                break;
-            }
-            s_lz.pages = np;
-            s_lz.cap = cap;
-        }
-        s_lz.pages[s_lz.n_pages++] = p;
-        uint32_t q = paginate_one(ui, p, hi);
-        p = q > p ? q : p + 1;
-    } while (p < hi);
-    if (s_lz.n_pages == 0) {
-        return false;
-    }
-    s_lz.cur_sec = s;
-    s_lz.sec_lo = lo;
-    s_lz.sec_hi = hi;
-    s_lz.pg = 0;
-    lz_note_count(s, s_lz.n_pages);
-    ESP_LOGI(TAG, "lazy: section %u/%u [%u, %u) %u pages, %lld ms", (unsigned)s,
-             (unsigned)s_lz.sec_count, (unsigned)lo, (unsigned)hi, (unsigned)s_lz.n_pages,
-             (long long)((esp_timer_get_time() - t0) / 1000));
-    return true;
-}
-
-/* Show the page holding off. */
-static void lz_seek(ui_state_t *ui, uint32_t off)
-{
-    if (off >= ui->text_len) {
-        off = ui->text_len ? (uint32_t)ui->text_len - 1 : 0;
-    }
-    if (!lz_load_sec(ui, lz_sec_of_off(ui, off))) {
-        ui->text_offset = off;
-        return;
-    }
-    s_lz.pg = ub_u32(s_lz.pages, s_lz.n_pages, off);
-    ui->text_offset = s_lz.pages[s_lz.pg];
-}
-
-static bool lz_turn(ui_state_t *ui, int delta)
-{
-    if (s_lz.n_pages == 0) {
-        return false;
-    }
-    if (delta > 0) {
-        if (s_lz.pg + 1 < s_lz.n_pages) {
-            s_lz.pg++;
-        } else if (s_lz.cur_sec + 1 < s_lz.sec_count && lz_load_sec(ui, s_lz.cur_sec + 1)) {
-            s_lz.pg = 0;
-        } else {
-            return false;
-        }
-    } else {
-        if (s_lz.pg > 0) {
-            s_lz.pg--;
-        } else if (s_lz.cur_sec > 0 && lz_load_sec(ui, s_lz.cur_sec - 1)) {
-            s_lz.pg = s_lz.n_pages - 1;
-        } else {
-            return false;
-        }
-    }
-    ui->text_offset = s_lz.pages[s_lz.pg];
-    return true;
-}
-
-static void lz_page_range(uint32_t *start, uint32_t *end)
-{
-    *start = s_lz.pages[s_lz.pg];
-    *end = (s_lz.pg + 1 < s_lz.n_pages) ? s_lz.pages[s_lz.pg + 1] : s_lz.sec_hi;
-}
-
-static bool lz_index_done(void)
-{
-    return s_lz.sec_count > 0 && s_lz.idx_sec >= s_lz.sec_count;
-}
-
-/* 1-based page number of the page on screen; 0 until every section is counted. */
-static uint32_t lz_page_number(void)
-{
-    if (!lz_index_done() || s_lz.cur_sec >= s_lz.sec_count) {
-        return 0;
-    }
-    uint32_t n = 0;
-    for (uint32_t s = 0; s < s_lz.cur_sec; s++) {
-        n += s_lz.sec_pages[s];
-    }
-    return n + (uint32_t)s_lz.pg + 1;
-}
-
-static void lz_cache_save(ui_state_t *ui)
-{
-    char path[176];
-    if (!lz_active(ui) || !s_lz.dirty || !ui->reading_id[0] ||
-        !cache_path(ui->reading_id, path, sizeof(path))) {
-        return;
-    }
-    int64_t t0 = esp_timer_get_time();
-    lz_cache_hdr_t h = {
-        .magic = LZ_CACHE_MAGIC,
-        .text_len = (uint32_t)ui->text_len,
-        .fw_key = cache_fw_key(),
-        .layout_key = cache_layout_key(ui),
-        .sec_bytes = LZ_SEC_BYTES,
-        .chapter_count = (uint32_t)ui->chapter_count,
-        .sec_count = s_lz.sec_count,
-        .idx_sec = s_lz.idx_sec,
-    };
-    FILE *f = fopen(path, "wb");
-    if (!f) {
-        return;
-    }
-    bool ok = fwrite(&h, sizeof(h), 1, f) == 1;
-    if (ok && h.chapter_count) {
-        ok = fwrite(ui->chapters, sizeof(ui_chapter_t), h.chapter_count, f) == h.chapter_count;
-    }
-    if (ok) {
-        ok = fwrite(s_lz.sec_pages, sizeof(uint16_t), h.sec_count, f) == h.sec_count;
-    }
-    fclose(f);
-    if (!ok) {
-        unlink(path);
-        ESP_LOGW(TAG, "lazy cache write failed");
-        return;
-    }
-    s_lz.dirty = false;
-    s_lz.saved_us = esp_timer_get_time();
-    ESP_LOGI(TAG, "lazy cache saved: %u/%u sections, %lld ms", (unsigned)s_lz.idx_sec,
-             (unsigned)s_lz.sec_count, (long long)((s_lz.saved_us - t0) / 1000));
-}
-
-/* TOC (and page counts, when the layout matches) from {id}.pages. Sets up
- * the sections either way when the TOC came from the cache. */
-static void lz_cache_load(ui_state_t *ui, const char *id, bool *toc_ok)
-{
-    *toc_ok = false;
-    char path[176];
-    if (!cache_path(id, path, sizeof(path))) {
-        return;
-    }
-    FILE *f = fopen(path, "rb");
-    if (!f) {
-        return;
-    }
-    lz_cache_hdr_t h;
-    if (fread(&h, sizeof(h), 1, f) != 1 || h.magic != LZ_CACHE_MAGIC ||
-        h.text_len != ui->text_len || h.fw_key != cache_fw_key() ||
-        h.chapter_count > UI_CHAPTERS_MAX) {
-        fclose(f);
-        return;
-    }
-    if (alloc_chapters(ui, h.chapter_count) != ESP_OK ||
-        (h.chapter_count &&
-         fread(ui->chapters, sizeof(ui_chapter_t), h.chapter_count, f) != h.chapter_count)) {
-        free_chapters(ui);
-        fclose(f);
-        return;
-    }
-    ui->chapter_count = h.chapter_count;
-    *toc_ok = true;
-    if (lz_setup(ui) && h.layout_key == cache_layout_key(ui) && h.sec_bytes == LZ_SEC_BYTES &&
-        h.sec_count == s_lz.sec_count && h.idx_sec <= h.sec_count &&
-        fread(s_lz.sec_pages, sizeof(uint16_t), h.sec_count, f) == h.sec_count) {
-        s_lz.idx_sec = h.idx_sec;
-        if (lz_index_done()) {
-            for (uint32_t s = 0; s < s_lz.sec_count; s++) {
-                s_lz.total += s_lz.sec_pages[s];
-            }
-        }
-        ESP_LOGI(TAG, "lazy cache: %u/%u sections counted%s", (unsigned)h.idx_sec,
-                 (unsigned)h.sec_count, lz_index_done() ? " (complete)" : "");
-    } else if (s_lz.sec_pages) {
-        memset(s_lz.sec_pages, 0, s_lz.sec_count * sizeof(uint16_t));
-        s_lz.idx_sec = 0;
-    }
-    fclose(f);
-}
-
-static void lz_swap_win(ui_state_t *ui)
-{
-    uint8_t *b = ui->text_win;
-    uint32_t base = ui->text_win_base;
-    size_t len = ui->text_win_len;
-    ui->text_win = s_lz.win2;
-    ui->text_win_base = s_lz.win2_base;
-    ui->text_win_len = s_lz.win2_len;
-    s_lz.win2 = b;
-    s_lz.win2_base = base;
-    s_lz.win2_len = len;
-}
-
-/* Count pages for up to LZ_SLICE_US. Returns true when the index completed now. */
-static bool lz_index_slice(ui_state_t *ui)
-{
-    if (!s_lz.win2) {
-        s_lz.win2 = heap_caps_malloc(UI_TEXT_WIN_SIZE, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-        if (!s_lz.win2) {
-            return false;
-        }
-        s_lz.win2_len = 0;
-    }
-    lz_swap_win(ui);
-    int64_t t0 = esp_timer_get_time();
-    bool finished = false;
-    while (esp_timer_get_time() - t0 < LZ_SLICE_US) {
-        if (!s_lz.idx_busy) {
-            while (s_lz.idx_sec < s_lz.sec_count && s_lz.sec_pages[s_lz.idx_sec] != 0) {
-                s_lz.idx_sec++;
-            }
-            if (s_lz.idx_sec >= s_lz.sec_count) {
-                finished = true;
-                break;
-            }
-            s_lz.idx_p = lz_sec_start(ui, s_lz.idx_sec);
-            s_lz.idx_hi = lz_sec_end(ui, s_lz.idx_sec);
-            s_lz.idx_n = 0;
-            s_lz.idx_busy = true;
-        }
-        uint32_t p = s_lz.idx_p;
-        uint32_t q = paginate_one(ui, p, s_lz.idx_hi);
-        q = q > p ? q : p + 1;
-        s_lz.busy_bytes += q - p;
-        s_lz.idx_p = q;
-        s_lz.idx_n++;
-        if (q >= s_lz.idx_hi) {
-            lz_note_count(s_lz.idx_sec, s_lz.idx_n);
-            s_lz.idx_sec++;
-            s_lz.idx_busy = false;
-            s_lz.dirty = true;
-        }
-    }
-    int64_t now = esp_timer_get_time();
-    s_lz.busy_us += now - t0;
-    lz_swap_win(ui);
-    if (finished) {
-        s_lz.total = 0;
-        for (uint32_t s = 0; s < s_lz.sec_count; s++) {
-            s_lz.total += s_lz.sec_pages[s];
-        }
-    }
-    if (finished || now - s_lz.log_us >= 5000000) {
-        s_lz.log_us = now;
-        uint32_t kbps = s_lz.busy_us > 0
-                            ? (uint32_t)(s_lz.busy_bytes * 1000000ULL / (uint64_t)s_lz.busy_us / 1024)
-                            : 0;
-        ESP_LOGI(TAG, "lazy index: %u/%u sections, %llu KiB in %lld ms busy (%u KiB/s)%s",
-                 (unsigned)s_lz.idx_sec, (unsigned)s_lz.sec_count,
-                 (unsigned long long)(s_lz.busy_bytes / 1024), (long long)(s_lz.busy_us / 1000),
-                 (unsigned)kbps, finished ? " — done" : "");
-        if (finished) {
-            ESP_LOGI(TAG, "lazy index: %u pages total", (unsigned)s_lz.total);
-        }
-    }
-    return finished;
 }
 
 /** Write progress now if it differs from what is on storage (leave book / blank / sleep). */
 static void persist_progress(ui_state_t *ui)
 {
-    if (!ui->reading_id[0] || !book_has_body(ui)) {
+    if (!ui->reading_id[0] || !reader_has_body(&ui->rd)) {
         return;
     }
-    lz_cache_save(ui);
-    if (ui->progress_saved_valid && ui->progress_saved_offset == ui->text_offset) {
+    reader_save_index(&ui->rd);
+    if (ui->progress_saved_valid && ui->progress_saved_offset == ui->rd.text_offset) {
         ui->progress_unsaved_turns = 0;
         return;
     }
-    esp_err_t err = storage_save_progress(ui->reading_id, (uint32_t)ui->text_offset);
+    esp_err_t err = storage_save_progress(ui->reading_id, (uint32_t)ui->rd.text_offset);
     if (err != ESP_OK) {
         /* Keep dirty; retry after another idle period (or on exit), not every tick. */
         ESP_LOGW(TAG, "save progress: %s", esp_err_to_name(err));
         ui->progress_dirty_ms = now_ms();
         return;
     }
-    ui->progress_saved_offset = ui->text_offset;
+    ui->progress_saved_offset = ui->rd.text_offset;
     ui->progress_saved_valid = true;
     ui->progress_unsaved_turns = 0;
 }
 
 static bool progress_dirty(const ui_state_t *ui)
 {
-    return ui->reading_id[0] && book_has_body(ui) &&
-           (!ui->progress_saved_valid || ui->progress_saved_offset != ui->text_offset);
+    return ui->reading_id[0] && reader_has_body(&ui->rd) &&
+           (!ui->progress_saved_valid || ui->progress_saved_offset != ui->rd.text_offset);
 }
 
 /** Page turn: record in RAM, write only every UI_PROGRESS_SAVE_EVERY turns. */
@@ -2062,48 +578,37 @@ static void persist_settings(ui_state_t *ui)
     storage_read_settings_t s = {
         .font_scale = (uint8_t)ui->font_scale,
         .line_extra = (uint8_t)ui->line_extra,
+        .clean_every = (uint8_t)ui->clean_every,
+        .flags = (uint8_t)((ui->fast_turn ? STORAGE_READ_FLAG_FAST_TURN : 0) |
+                           (ui->show_turn_ms ? STORAGE_READ_FLAG_SHOW_TIME : 0)),
     };
     (void)storage_save_read_settings(&s);
 }
 
-/* Position on the page holding off. */
-static void goto_offset(ui_state_t *ui, uint32_t off)
+/* 快速翻页 on: skip the panel reset between fast refreshes, BUSY interrupt and
+ * pipelined frame writes. Off: the driver behaves as before PR #60. */
+static void apply_fast_turn(ui_state_t *ui)
 {
-    if (off > ui->text_len) {
-        off = (uint32_t)ui->text_len;
-    }
-    if (lz_active(ui)) {
-        lz_seek(ui, off);
-        return;
-    }
-    ui->page_index = page_index_for_offset(ui, off);
-    if (ui->page_count) {
-        ui->text_offset = ui->page_starts[ui->page_index];
-    } else {
-        ui->text_offset = off;
-    }
+    epd_fast_set_keep_init(ui->fast_turn);
+    epd_set_fast_io(ui->fast_turn);
+}
+
+/* Page geometry for the reader, from the current font and spacing. */
+static void sync_layout(ui_state_t *ui)
+{
+    ui->rd.layout = (reader_layout_t){
+        .font_scale = ui->font_scale,
+        .line_extra = ui->line_extra,
+        .lines = read_lines(ui),
+        .width = GFX_W,
+        .margin_x = READ_MARGIN_X,
+    };
 }
 
 static void rebuild_pages_keep_offset(ui_state_t *ui)
 {
-    uint32_t off = (uint32_t)ui->text_offset;
-    if (lz_active(ui)) {
-        memset(s_lz.sec_pages, 0, s_lz.sec_count * sizeof(uint16_t));
-        s_lz.idx_sec = 0;
-        s_lz.idx_busy = false;
-        s_lz.total = 0;
-        s_lz.cur_sec = UINT32_MAX;
-        s_lz.n_pages = 0;
-        s_lz.dirty = true;
-        lz_seek(ui, off);
-        return;
-    }
-    build_page_index(ui);
-    cache_save(ui);
-    ui->page_index = page_index_for_offset(ui, off);
-    if (ui->page_count) {
-        ui->text_offset = ui->page_starts[ui->page_index];
-    }
+    sync_layout(ui);
+    reader_relayout(&ui->rd);
 }
 
 /* ---- Renderers ---- */
@@ -2227,24 +732,13 @@ static void render_reading_body(ui_state_t *ui)
     font_style_t body;
     reading_style_bw(&body, ui->font_scale);
 
-    bool lazy = lz_active(ui);
-    if (!book_has_body(ui) || (lazy ? s_lz.n_pages == 0 : ui->page_count == 0)) {
+    uint32_t p, page_end;
+    if (!reader_page_range(&ui->rd, &p, &page_end)) {
         font_draw_text(g, READ_MARGIN_X, READ_TOP, "(空)", &body, 0);
         return;
     }
-    uint32_t p, page_end;
-    if (lazy) {
-        lz_page_range(&p, &page_end);
-    } else {
-        if (ui->page_index >= ui->page_count) {
-            ui->page_index = ui->page_count - 1;
-        }
-        p = ui->page_starts[ui->page_index];
-        page_end = (ui->page_index + 1 < ui->page_count) ? ui->page_starts[ui->page_index + 1]
-                                                         : (uint32_t)ui->text_len;
-    }
     uint32_t page_start = p;
-    (void)text_win_ensure(ui, p, page_end);
+    (void)reader_text_ensure(&ui->rd, p, page_end);
     int max_w = GFX_W - 2 * READ_MARGIN_X;
     int y = READ_TOP;
     int lh = read_line_h(ui);
@@ -2253,10 +747,10 @@ static void render_reading_body(ui_state_t *ui)
         int x = READ_MARGIN_X;
         while (p < page_end) {
             uint32_t cp = 0;
-            uint32_t next = utf8_next_off(ui, p, &cp);
+            uint32_t next = reader_next_cp(&ui->rd, p, &cp);
             if (cp == '\n') {
-                uint32_t cont = soft_break_off(ui, p);
-                if (cont != TB_NO_BREAK && cont <= page_end) {
+                uint32_t cont = reader_soft_break(&ui->rd, p);
+                if (cont != READER_NO_BREAK && cont <= page_end) {
                     p = cont;
                     continue;
                 }
@@ -2269,7 +763,7 @@ static void render_reading_body(ui_state_t *ui)
             }
             int adv = font_glyph_advance(cp, body.scale);
             if (x > READ_MARGIN_X && x + adv > READ_MARGIN_X + max_w &&
-                !(x <= READ_MARGIN_X + max_w && is_hanging_punct(cp))) {
+                !(x <= READ_MARGIN_X + max_w && reader_is_hanging_punct(cp))) {
                 break;
             }
             char tmp[5] = {0};
@@ -2289,7 +783,7 @@ static void render_reading_body(ui_state_t *ui)
         }
         y += lh;
     }
-    ui->text_offset = page_start;
+    ui->rd.text_offset = page_start;
 }
 
 /* "X%", or "0.X%" below 1% once reading has started: a 15 MB book stays under 1% for
@@ -2310,29 +804,28 @@ static void format_read_pct(char *buf, size_t len, size_t off, size_t text_len)
 }
 
 /* Footer page label for a streaming book: "N / M" once counted, else chapter + %. */
-static void lz_footer_label(ui_state_t *ui, char *buf, size_t len)
+static void lz_footer_label(ui_state_t *ui, const reader_lazy_pos_t *pos, char *buf, size_t len)
 {
-    uint32_t n = lz_page_number();
-    if (n) {
-        snprintf(buf, len, "%u / %u", (unsigned)n, (unsigned)s_lz.total);
+    if (pos->number) {
+        snprintf(buf, len, "%u / %u", (unsigned)pos->number, (unsigned)pos->total);
         return;
     }
     char pct[12];
-    format_read_pct(pct, sizeof(pct), ui->text_offset, ui->text_len);
-    if (ui->chapter_count == 0) {
+    format_read_pct(pct, sizeof(pct), ui->rd.text_offset, ui->rd.text_len);
+    if (ui->rd.chapter_count == 0) {
         snprintf(buf, len, "%s", pct);
         return;
     }
-    size_t lo = 0, hi = ui->chapter_count;
+    size_t lo = 0, hi = ui->rd.chapter_count;
     while (hi - lo > 1) {
         size_t mid = lo + (hi - lo) / 2;
-        if (ui->chapters[mid].text_pos <= ui->text_offset) {
+        if (ui->rd.chapters[mid].text_pos <= ui->rd.text_offset) {
             lo = mid;
         } else {
             hi = mid;
         }
     }
-    snprintf(buf, len, "%u/%u章 %s", (unsigned)(lo + 1), (unsigned)ui->chapter_count, pct);
+    snprintf(buf, len, "%u/%u章 %s", (unsigned)(lo + 1), (unsigned)ui->rd.chapter_count, pct);
 }
 
 static void render_reading_footer(ui_state_t *ui)
@@ -2347,14 +840,27 @@ static void render_reading_footer(ui_state_t *ui)
     reading_style_bw(&foot, fpx);
     int fy = GFX_H - UI_FOOTER_H + (UI_FOOTER_H - font_cell_px(fpx)) / 2 + 1;
     char pg[32];
-    if (lz_active(ui)) {
-        lz_footer_label(ui, pg, sizeof(pg));
+    if (reader_is_lazy(&ui->rd)) {
+        reader_lazy_pos_t pos;
+        reader_lazy_pos(&ui->rd, &pos);
+        lz_footer_label(ui, &pos, pg, sizeof(pg));
         ESP_LOGI(TAG, "lazy page: off %u section %u page %u/%u footer \"%s\"",
-                 (unsigned)ui->text_offset, (unsigned)s_lz.cur_sec, (unsigned)s_lz.pg + 1,
-                 (unsigned)s_lz.n_pages, pg);
+                 (unsigned)ui->rd.text_offset, (unsigned)pos.section,
+                 (unsigned)pos.page_in_section + 1, (unsigned)pos.section_pages, pg);
     } else {
-        snprintf(pg, sizeof(pg), "%u / %u", (unsigned)(ui->page_index + 1),
-                 (unsigned)(ui->page_count ? ui->page_count : 1));
+        snprintf(pg, sizeof(pg), "%u / %u", (unsigned)(ui->rd.page_index + 1),
+                 (unsigned)(ui->rd.page_count ? ui->rd.page_count : 1));
+    }
+    int last_ms = ui->show_turn_ms ? epd_perf_last_ms() : 0;
+    if (last_ms > 0) {
+        /* Time of the previous page turn (key to end of refresh). */
+        char ms[12];
+        int n = snprintf(ms, sizeof(ms), "%dms ", last_ms > 9999 ? 9999 : last_ms);
+        size_t plen = strnlen(pg, sizeof(pg) - 1);
+        if (n > 0 && (size_t)n + plen < sizeof(pg)) {
+            memmove(pg + n, pg, plen + 1);
+            memcpy(pg, ms, (size_t)n);
+        }
     }
     font_draw_text_right(g, GFX_W - UI_MARGIN_X, fy, pg, &foot);
     /* Battery left of the page number; drawn with every page, so it updates
@@ -2418,8 +924,9 @@ static void render_read_menu(ui_state_t *ui)
     reading_style_bw(&hdr, 1);
     font_draw_text(g, UI_MARGIN_X, panel_top + 8, "阅读菜单", &hdr, 0);
 
-    const char *labels[UI_MENU_ROWS] = {"目录", "书签", "跳转进度", "字号", "行距", "返回阅读"};
-    char right[16];
+    const char *labels[UI_MENU_ROWS] = {"目录", "书签", "跳转进度", "字号", "行距", "清屏",
+                                        "快速翻页", "显示翻页耗时", "返回阅读"};
+    char right[24];
     for (int i = 0; i < UI_MENU_ROWS; i++) {
         int y = panel_top + 28 + i * UI_ROW_H;
         right[0] = '\0';
@@ -2427,6 +934,12 @@ static void render_read_menu(ui_state_t *ui)
             snprintf(right, sizeof(right), "%s", scale_label(ui->font_scale));
         } else if (i == 4) {
             snprintf(right, sizeof(right), "%s", spacing_label(ui->line_extra));
+        } else if (i == 5) {
+            clean_label(ui->clean_every, right, sizeof(right));
+        } else if (i == 6) {
+            snprintf(right, sizeof(right), "%s", ui->fast_turn ? "开" : "关");
+        } else if (i == 7) {
+            snprintf(right, sizeof(right), "%s", ui->show_turn_ms ? "开" : "关");
         }
         draw_menu_row(g, y, labels[i], right, ui->menu_cursor == i);
     }
@@ -2479,11 +992,11 @@ static void render_list_screen(ui_state_t *ui, const char *title, int total, int
 
 static void toc_row_text(ui_state_t *ui, int index, char *buf, size_t buflen)
 {
-    if (index < 0 || (size_t)index >= ui->chapter_count) {
+    if (index < 0 || (size_t)index >= ui->rd.chapter_count) {
         snprintf(buf, buflen, "-");
         return;
     }
-    snprintf(buf, buflen, "%s", ui->chapters[index].title);
+    snprintf(buf, buflen, "%s", ui->rd.chapters[index].title);
 }
 
 static void bm_row_text(ui_state_t *ui, int index, char *buf, size_t buflen)
@@ -2499,17 +1012,17 @@ static void bm_row_text(ui_state_t *ui, int index, char *buf, size_t buflen)
     }
     uint32_t off = ui->bookmarks[bi];
     char pct[12];
-    format_read_pct(pct, sizeof(pct), off, ui->text_len);
-    if (lz_active(ui)) {
+    format_read_pct(pct, sizeof(pct), off, ui->rd.text_len);
+    if (reader_is_lazy(&ui->rd)) {
         snprintf(buf, buflen, "%s", pct);        return;
     }
-    size_t pg = page_index_for_offset(ui, off);
+    size_t pg = reader_page_for_offset(&ui->rd, off);
     snprintf(buf, buflen, "页%u · %s", (unsigned)(pg + 1), pct);
 }
 
 static void render_toc(ui_state_t *ui)
 {
-    render_list_screen(ui, "目录", (int)ui->chapter_count, ui->chapter_cursor, ui->chapter_page,
+    render_list_screen(ui, "目录", (int)ui->rd.chapter_count, ui->chapter_cursor, ui->chapter_page,
                        toc_row_text);
 }
 
@@ -2952,13 +1465,23 @@ esp_err_t ui_init(ui_state_t *ui)
     ui->screen = UI_SCREEN_BOOKSHELF;
     ui->cursor = 1;
     ui->page_books_page = -1;
+    ui->rd.hooks = (reader_hooks_t){
+        .toc_scan_begin = on_toc_scan_begin,
+        .toc_scan_progress = on_toc_scan_progress,
+        .ctx = ui,
+    };
     ui->font_scale = 2;
     ui->line_extra = 0;
+    ui->clean_every = STORAGE_CLEAN_EVERY_DEFAULT;
     storage_read_settings_t s;
     if (storage_load_read_settings(&s) == ESP_OK) {
         ui->font_scale = s.font_scale;
         ui->line_extra = s.line_extra;
+        ui->clean_every = s.clean_every;
+        ui->fast_turn = (s.flags & STORAGE_READ_FLAG_FAST_TURN) != 0;
+        ui->show_turn_ms = (s.flags & STORAGE_READ_FLAG_SHOW_TIME) != 0;
     }
+    apply_fast_turn(ui);
     /* Native fonts replace the scaled 16 px font for the reading body:
      * map old ×1/×2/×3 settings onto 32/36/40 px when the files exist. */
     if (ui->font_scale < FONT_EXT_MIN_PX) {
@@ -2976,9 +1499,7 @@ void ui_deinit(ui_state_t *ui)
         return;
     }
     persist_progress(ui);
-    text_body_close(ui);
-    free_page_index(ui);
-    free_chapters(ui);
+    reader_close(&ui->rd);
     free(ui->shelf);
     ui->shelf = NULL;
     ui->book_count = 0;
@@ -3014,141 +1535,22 @@ static esp_err_t load_book(ui_state_t *ui, const storage_book_info_t *book, cons
     ui->progress_unsaved_turns = 0;
     ui->reading_id[0] = '\0';
     ui->reading_title[0] = '\0';
-    text_body_close(ui);
-    ui->text_len = 0;
-    free_page_index(ui);
-    free_chapters(ui);
+    reader_close(&ui->rd);
     ui->bookmark_count = 0;
     ui->ghost_turns = 0;
 
     snprintf(ui->reading_id, sizeof(ui->reading_id), "%s", book->id);
     snprintf(ui->reading_title, sizeof(ui->reading_title), "%s", book->title);
 
-    char path[160];
-    esp_err_t path_err = storage_book_path(book->id, path, sizeof(path));
-    if (path_err != ESP_OK) {
-        log_load_book_fail(book, "", path_err, NULL, "storage_book_path");
-        return path_err;
-    }
-    FILE *f = fopen(path, "rb");
-    if (!f) {
-        log_load_book_fail(book, path, ESP_FAIL, NULL, "fopen");
-        return ESP_FAIL;
-    }
-    ebk_info_t info;
-    memset(&info, 0, sizeof(info));
+    sync_layout(ui);
     char title[STORAGE_TITLE_MAX];
-    esp_err_t err = ebk_read_info(f, &info, title, sizeof(title));
+    esp_err_t err = reader_open(&ui->rd, book->id, title, sizeof(title));
+    s_shelf_loading_hint[0] = '\0';
     if (err != ESP_OK) {
-        fclose(f);
-        log_load_book_fail(book, path, err, &info, "ebk header");
         return err;
     }
-    ESP_LOGI(TAG, "load_book %s: EBK1 text_len=%u offset=%u chapters=%u file=%s", book->id,
-             (unsigned)info.text_len, (unsigned)info.text_offset, (unsigned)info.chapter_cnt,
-             path);
     if (title[0]) {
         snprintf(ui->reading_title, sizeof(ui->reading_title), "%s", title);
-    }
-    if (info.text_len == 0 || info.text_len > UI_TEXT_STREAM_MAX) {
-        fclose(f);
-        log_load_book_fail(book, path, ESP_ERR_INVALID_SIZE, &info,
-                           info.text_len == 0 ? "empty body" : "exceeds UI_TEXT_STREAM_MAX");
-        return ESP_ERR_INVALID_SIZE;
-    }
-    ui->text_len = info.text_len;
-    ui->text_streaming = info.text_len > UI_TEXT_RAM_MAX;
-    snprintf(ui->text_path, sizeof(ui->text_path), "%s", path);
-    ui->text_file_off = info.text_offset;
-
-    if (ui->text_streaming) {
-        ui->text = NULL;
-        ui->text_win = heap_caps_malloc(UI_TEXT_WIN_SIZE, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-        if (!ui->text_win) {
-            ui->text_win = malloc(UI_TEXT_WIN_SIZE);
-        }
-        if (!ui->text_win) {
-            fclose(f);
-            text_body_close(ui);
-            ui->text_len = 0;
-            log_load_book_fail(book, path, ESP_ERR_NO_MEM, &info, "text window");
-            return ESP_ERR_NO_MEM;
-        }
-        ui->text_win_base = 0;
-        ui->text_win_len = 0;
-        ESP_LOGI(TAG, "load_book %s: streaming body %u bytes (window %u KiB)", book->id,
-                 (unsigned)info.text_len, (unsigned)(UI_TEXT_WIN_SIZE / 1024u));
-    } else {
-        ui->text_path[0] = '\0';
-        ui->text_file_off = 0;
-        ui->text = heap_caps_malloc(info.text_len + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-        if (!ui->text) {
-            ui->text = malloc(info.text_len + 1);
-        }
-        if (!ui->text) {
-            fclose(f);
-            ui->text_len = 0;
-            log_load_book_fail(book, path, ESP_ERR_NO_MEM, &info, "text buffer");
-            return ESP_ERR_NO_MEM;
-        }
-        if (fseek(f, (long)info.text_offset, SEEK_SET) != 0 ||
-            fread(ui->text, 1, info.text_len, f) != info.text_len) {
-            text_body_close(ui);
-            ui->text_len = 0;
-            fclose(f);
-            log_load_book_fail(book, path, ESP_FAIL, &info, "read body");
-            return ESP_FAIL;
-        }
-        ui->text[info.text_len] = '\0';
-    }
-    line_cache_reset();
-
-    bool toc_cached = false, pages_cached = false;
-    if (ui->text_streaming) {
-        lz_cache_load(ui, book->id, &toc_cached);
-        if (!toc_cached) {
-            /* EBK TOC is a quick read; only a book without one gets the
-             * whole-body heading scan (cached afterwards). */
-            if (info.chapter_cnt < 2 && ui->screen == UI_SCREEN_BOOKSHELF) {
-                s_last_shelf_progress_us = 0;
-                s_last_shelf_progress_log_us = 0;
-                snprintf(s_shelf_loading_hint, sizeof(s_shelf_loading_hint), "正在建立目录… 0%%");
-                render_bookshelf(ui);
-                (void)flush_screen_mode(ui, FLUSH_FAST);
-            }
-            text_win_stream_pin_begin(ui);
-            load_chapters(ui, f, &info);
-            text_win_stream_pin_end();
-            s_shelf_loading_hint[0] = '\0';
-            if (lz_setup(ui)) {
-                s_lz.dirty = true;
-            }
-        }
-        if (!lz_active(ui)) {
-            fclose(f);
-            text_body_close(ui);
-            ui->text_len = 0;
-            log_load_book_fail(book, path, ESP_ERR_NO_MEM, &info, "lazy sections");
-            return ESP_ERR_NO_MEM;
-        }
-        s_lz.saved_us = esp_timer_get_time();
-        fclose(f);
-        ESP_LOGI(TAG, "lazy open: toc cached=%d chapters=%u sections=%u counted=%u",
-                 toc_cached, (unsigned)ui->chapter_count, (unsigned)s_lz.sec_count,
-                 (unsigned)s_lz.idx_sec);
-    } else {
-        cache_load(ui, book->id, &toc_cached, &pages_cached);
-        if (!toc_cached) {
-            load_chapters(ui, f, &info);
-        }
-        fclose(f);
-        ESP_LOGI(TAG, "page cache toc=%d pages=%d", toc_cached, pages_cached);
-        if (!pages_cached) {
-            build_page_index(ui);
-        }
-        if (!toc_cached || !pages_cached) {
-            cache_save(ui);
-        }
     }
 
     size_t bmc = 0;
@@ -3165,10 +1567,10 @@ static esp_err_t load_book(ui_state_t *ui, const storage_book_info_t *book, cons
         off = stored;
     }
     int64_t t_seek = esp_timer_get_time();
-    goto_offset(ui, off);
-    if (lz_active(ui)) {
+    reader_goto(&ui->rd, off);
+    if (reader_is_lazy(&ui->rd)) {
         ESP_LOGI(TAG, "lazy open: offset %u → page start %u, %lld ms", (unsigned)off,
-                 (unsigned)ui->text_offset, (long long)((esp_timer_get_time() - t_seek) / 1000));
+                 (unsigned)ui->rd.text_offset, (long long)((esp_timer_get_time() - t_seek) / 1000));
     }
     /* Treat the stored value as saved so merely opening a book never writes. */
     ui->progress_saved_offset = (perr == ESP_OK) ? (size_t)stored : 0;
@@ -3177,19 +1579,14 @@ static esp_err_t load_book(ui_state_t *ui, const storage_book_info_t *book, cons
     /* Shelf order: most recently read first. Before save_last_book (see storage.h). */
     (void)storage_touch_book(book->id);
     (void)storage_save_last_book(book->id);
-    ESP_LOGI(TAG, "load_book %s: ok pages=%u chapters=%u", book->id, (unsigned)ui->page_count,
-             (unsigned)ui->chapter_count);
+    ESP_LOGI(TAG, "load_book %s: ok pages=%u chapters=%u", book->id, (unsigned)ui->rd.page_count,
+             (unsigned)ui->rd.chapter_count);
     return ESP_OK;
 }
 
 static void clear_book(ui_state_t *ui)
 {
-    text_body_close(ui);
-    ui->text_len = 0;
-    ui->page_count = 0;
-    ui->page_index = 0;
-    ui->text_offset = 0;
-    free_chapters(ui);
+    reader_close(&ui->rd);
     ui->bookmark_count = 0;
     ui->reading_id[0] = '\0';
     ui->reading_title[0] = '\0';
@@ -3375,46 +1772,18 @@ static void bookshelf_page(ui_state_t *ui, int delta)
     ui_request_flush(ui);
 }
 
-/* Fast black/white wash every N page turns (0 = off; bench `washevery N`). */
-static int s_wash_every = CONFIG_EREADER_WASH_EVERY;
-
-void ui_set_wash_every(int n)
-{
-    s_wash_every = n < 0 ? 0 : n;
-    ESP_LOGW(TAG, "ghost wash every %d page turns%s", s_wash_every, s_wash_every ? "" : " (off)");
-}
-
 static void reading_turn(ui_state_t *ui, int delta)
 {
-    if (lz_active(ui)) {
-        if (!lz_turn(ui, delta)) {
-            return;
-        }
-    } else if (ui->page_count == 0) {
+    if (!reader_turn(&ui->rd, delta)) {
         return;
-    } else if (delta < 0) {
-        if (ui->page_index == 0) {
-            return;
-        }
-        ui->page_index--;
-    } else {
-        if (ui->page_index + 1 >= ui->page_count) {
-            return;
-        }
-        ui->page_index++;
-    }
-    if (!lz_active(ui)) {
-        ui->text_offset = ui->page_starts[ui->page_index];
     }
     note_progress_turn(ui);
     ui->ghost_turns++;
-    /* Full-screen fast for page body; OTP when UI_GHOST_CLEAR_EVERY > 0. */
+    /* Full-screen fast for the page body; every `clean_every` turns wash it
+     * (black → white → page, about three fast refreshes) to clear gray boxes. */
     flush_mode_t mode = FLUSH_FAST;
-    if (UI_GHOST_CLEAR_EVERY > 0 && ui->ghost_turns >= UI_GHOST_CLEAR_EVERY) {
-        mode = FLUSH_OTP_FULL;
-        ESP_LOGI(TAG, "ghost clear OTP after %d turns", ui->ghost_turns);
-    } else if (s_wash_every > 0 && ui->ghost_turns >= s_wash_every) {
-        mode = FLUSH_CLEAN_FAST; /* black → white → page, ~1 s */
+    if (ui->clean_every > 0 && ui->ghost_turns >= ui->clean_every) {
+        mode = FLUSH_CLEAN_FAST; /* resets ghost_turns */
         ESP_LOGI(TAG, "ghost wash after %d turns", ui->ghost_turns);
     }
     (void)flush_screen_mode(ui, mode);
@@ -3435,7 +1804,7 @@ static void return_to_reading(ui_state_t *ui)
 
 static void jump_to_offset(ui_state_t *ui, uint32_t off)
 {
-    goto_offset(ui, off);
+    reader_goto(&ui->rd, off);
     persist_progress(ui);
     ui->screen = UI_SCREEN_READING;
     ui->ghost_turns = 0;
@@ -3500,6 +1869,36 @@ static void cycle_line_extra(ui_state_t *ui, int delta)
     rebuild_pages_keep_offset(ui);
 }
 
+/* 清屏: Home cycles 关 → 每10 → 20 → 30 → 50 → 100 页. A value set from the
+ * serial console moves on to the next larger step. */
+static void cycle_clean_every(ui_state_t *ui)
+{
+    const int n = (int)(sizeof(k_clean_steps) / sizeof(k_clean_steps[0]));
+    int next = k_clean_steps[0];
+    for (int i = 0; i < n; i++) {
+        if (k_clean_steps[i] > ui->clean_every) {
+            next = k_clean_steps[i];
+            break;
+        }
+    }
+    ui_set_clean_every(ui, next);
+}
+
+void ui_set_clean_every(ui_state_t *ui, int n)
+{
+    if (!ui) {
+        return;
+    }
+    n = n < 0 ? 0 : (n > 255 ? 255 : n);
+    ESP_LOGI(TAG, "ghost wash every %d page turns%s (now at %d)", n, n ? "" : " (off)",
+             ui->ghost_turns);
+    if (n == ui->clean_every) {
+        return;
+    }
+    ui->clean_every = n;
+    persist_settings(ui);
+}
+
 static void list_move(int *cursor, int *page, int total, int delta, int rows_per_page)
 {
     if (total <= 0) {
@@ -3534,7 +1933,7 @@ static void list_page(int *cursor, int *page, int total, int delta, int rows_per
 
 static void add_bookmark_here(ui_state_t *ui)
 {
-    uint32_t off = (uint32_t)ui->text_offset;
+    uint32_t off = (uint32_t)ui->rd.text_offset;
     for (size_t i = 0; i < ui->bookmark_count; i++) {
         if (ui->bookmarks[i] == off) {
             return;
@@ -3596,7 +1995,7 @@ static esp_err_t redraw_screen(ui_state_t *ui)
 static esp_err_t restore_from_blank(ui_state_t *ui)
 {
     ui_screen_t prev = ui->blank_prev;
-    if (screen_needs_book(prev) && book_has_body(ui) && ui->reading_id[0]) {
+    if (screen_needs_book(prev) && reader_has_body(&ui->rd) && ui->reading_id[0]) {
         ui->screen = prev;
     } else {
         ui->screen = UI_SCREEN_BOOKSHELF;
@@ -3649,7 +2048,7 @@ void ui_snapshot(const ui_state_t *ui, ui_resume_state_t *out)
     memset(out, 0, sizeof(*out));
     out->screen = (uint8_t)ui->screen;
     out->blank_prev = (uint8_t)ui->blank_prev;
-    out->has_book = (book_has_body(ui) && ui->reading_id[0]) ? 1 : 0;
+    out->has_book = (reader_has_body(&ui->rd) && ui->reading_id[0]) ? 1 : 0;
     out->cursor = (int16_t)ui->cursor;
     out->page = (int16_t)ui->page;
     out->menu_cursor = (int16_t)ui->menu_cursor;
@@ -3658,7 +2057,7 @@ void ui_snapshot(const ui_state_t *ui, ui_resume_state_t *out)
     out->bookmark_cursor = (int16_t)ui->bookmark_cursor;
     out->jump_pct = (int16_t)ui->jump_pct;
     out->ghost_turns = (int16_t)ui->ghost_turns;
-    out->text_offset = (uint32_t)ui->text_offset;
+    out->text_offset = (uint32_t)ui->rd.text_offset;
     if (out->has_book) {
         snprintf(out->book_id, sizeof(out->book_id), "%s", ui->reading_id);
     }
@@ -3702,7 +2101,7 @@ esp_err_t ui_resume(ui_state_t *ui, const ui_resume_state_t *st, bool redraw)
     ensure_cursor_visible(ui);
     ui->menu_cursor = clamp_int(st->menu_cursor, 0, UI_MENU_ROWS - 1);
     ui->chapter_cursor = clamp_int(st->chapter_cursor, 0,
-                                   ui->chapter_count ? (int)ui->chapter_count - 1 : 0);
+                                   ui->rd.chapter_count ? (int)ui->rd.chapter_count - 1 : 0);
     ui->chapter_page = st->chapter_page < 0 ? 0 : st->chapter_page;
     ui->bookmark_cursor = clamp_int(st->bookmark_cursor, 0, (int)ui->bookmark_count);
     ui->jump_pct = clamp_int(st->jump_pct, 0, 100);
@@ -3723,7 +2122,7 @@ esp_err_t ui_resume(ui_state_t *ui, const ui_resume_state_t *st, bool redraw)
                                                                      : blank_prev;
     ui->screen = screen;
     ESP_LOGI(TAG, "resume screen=%d book=%s off=%u redraw=%d", (int)screen,
-             have_book ? ui->reading_id : "-", (unsigned)ui->text_offset, (int)redraw);
+             have_book ? ui->reading_id : "-", (unsigned)ui->rd.text_offset, (int)redraw);
     if (redraw) {
         return redraw_screen(ui);
     }
@@ -3839,9 +2238,9 @@ static void handle_event(ui_state_t *ui, const input_event_t *ev)
                 (void)flush_screen_mode(ui, FLUSH_FAST);
                 break;
             case 2: /* jump */
-                if (ui->text_len > 0) {
+                if (ui->rd.text_len > 0) {
                     ui->jump_pct =
-                        (int)((uint64_t)ui->text_offset * 100ull / (uint64_t)ui->text_len);
+                        (int)((uint64_t)ui->rd.text_offset * 100ull / (uint64_t)ui->rd.text_len);
                 } else {
                     ui->jump_pct = 0;
                 }
@@ -3856,7 +2255,23 @@ static void handle_event(ui_state_t *ui, const input_event_t *ev)
                 cycle_line_extra(ui, +1);
                 (void)flush_screen_mode(ui, FLUSH_PARTIAL_FAST);
                 break;
-            case 5:
+            case 5: /* 清屏: Home cycles 关→每10/20/30/50/100页 */
+                cycle_clean_every(ui);
+                (void)flush_screen_mode(ui, FLUSH_PARTIAL_FAST);
+                break;
+            case 6: /* 快速翻页: 开 / 关, for comparing speed and ghosting */
+                ui->fast_turn = !ui->fast_turn;
+                apply_fast_turn(ui);
+                persist_settings(ui);
+                ESP_LOGI(TAG, "fast page turn %s", ui->fast_turn ? "on" : "off");
+                (void)flush_screen_mode(ui, FLUSH_PARTIAL_FAST);
+                break;
+            case 7: /* 显示翻页耗时: footer shows the last turn's ms */
+                ui->show_turn_ms = !ui->show_turn_ms;
+                persist_settings(ui);
+                (void)flush_screen_mode(ui, FLUSH_PARTIAL_FAST);
+                break;
+            case 8:
             default:
                 return_to_reading(ui);
                 break;
@@ -3871,20 +2286,20 @@ static void handle_event(ui_state_t *ui, const input_event_t *ev)
         } else if (ev->type == INPUT_EVT_LONG && ev->key == INPUT_KEY_PREV) {
             open_read_menu(ui);
         } else if (ev->type == INPUT_EVT_SHORT && ev->key == INPUT_KEY_PREV) {
-            list_move(&ui->chapter_cursor, &ui->chapter_page, (int)ui->chapter_count, -1,
+            list_move(&ui->chapter_cursor, &ui->chapter_page, (int)ui->rd.chapter_count, -1,
                       UI_LIST_ROWS);
             ui_request_flush(ui);
         } else if (ev->type == INPUT_EVT_SHORT && ev->key == INPUT_KEY_NEXT) {
-            list_move(&ui->chapter_cursor, &ui->chapter_page, (int)ui->chapter_count, +1,
+            list_move(&ui->chapter_cursor, &ui->chapter_page, (int)ui->rd.chapter_count, +1,
                       UI_LIST_ROWS);
             ui_request_flush(ui);
         } else if (ev->type == INPUT_EVT_LONG && ev->key == INPUT_KEY_NEXT) {
-            list_page(&ui->chapter_cursor, &ui->chapter_page, (int)ui->chapter_count, +1,
+            list_page(&ui->chapter_cursor, &ui->chapter_page, (int)ui->rd.chapter_count, +1,
                       UI_LIST_ROWS);
             ui_request_flush(ui);
         } else if (ev->type == INPUT_EVT_SHORT && ev->key == INPUT_KEY_OK) {
-            if (ui->chapter_count > 0 && (size_t)ui->chapter_cursor < ui->chapter_count) {
-                jump_to_offset(ui, ui->chapters[ui->chapter_cursor].text_pos);
+            if (ui->rd.chapter_count > 0 && (size_t)ui->chapter_cursor < ui->rd.chapter_count) {
+                jump_to_offset(ui, ui->rd.chapters[ui->chapter_cursor].text_pos);
             }
         }
         break;
@@ -3958,7 +2373,7 @@ static void handle_event(ui_state_t *ui, const input_event_t *ev)
             ui_request_flush(ui);
         } else if (ev->type == INPUT_EVT_SHORT && ev->key == INPUT_KEY_OK) {
             uint32_t off =
-                (uint32_t)((uint64_t)ui->jump_pct * (uint64_t)ui->text_len / 100ull);
+                (uint32_t)((uint64_t)ui->jump_pct * (uint64_t)ui->rd.text_len / 100ull);
             jump_to_offset(ui, off);
         }
         break;
@@ -4007,13 +2422,10 @@ void ui_tick(ui_state_t *ui)
         return;
     }
 
-    if (lz_active(ui) && !lz_index_done() && !ui->flush_pending &&
+    if (reader_index_pending(&ui->rd) && !ui->flush_pending &&
         ui->screen != UI_SCREEN_BLANK && ui->reading_id[0] &&
         now_ms() - s_last_key_ms >= LZ_IDLE_MS) {
-        bool done = lz_index_slice(ui);
-        if (done || (s_lz.dirty && esp_timer_get_time() - s_lz.saved_us >= LZ_SAVE_EVERY_US)) {
-            lz_cache_save(ui);
-        }
+        reader_index_tick(&ui->rd);
     }
 
     if (!ui->flush_pending) {

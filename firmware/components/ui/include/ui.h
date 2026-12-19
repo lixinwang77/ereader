@@ -7,6 +7,7 @@
 #include "esp_err.h"
 #include "gfx.h"
 #include "input.h"
+#include "reader.h"
 #include "storage.h"
 
 #ifdef __cplusplus
@@ -28,11 +29,6 @@ typedef enum {
 } ui_screen_t;
 
 typedef struct {
-    uint32_t text_pos;
-    char title[48];
-} ui_chapter_t;
-
-typedef struct {
     gfx_t gfx;
     ui_screen_t screen;
 
@@ -51,25 +47,13 @@ typedef struct {
     /* Reading */
     char reading_id[STORAGE_BOOK_ID_MAX];
     char reading_title[STORAGE_TITLE_MAX];
-    uint8_t *text; /* full UTF-8 body in PSRAM when text_len <= UI_TEXT_RAM_MAX */
-    size_t text_len;
-    /* File-backed body for larger books: sliding window in text_win for layout/reader. */
-    bool text_streaming;
-    char text_path[160];
-    uint32_t text_file_off; /* .ebk file offset of first text byte */
-    uint8_t *text_win;
-    uint32_t text_win_base;
-    size_t text_win_len;
-    size_t text_offset; /* byte offset of current page start */
-    /* Byte offset of each page start. Grown on demand (PSRAM preferred) so
-     * long books are fully paginated; freed when leaving / switching books. */
-    uint32_t *page_starts;
-    size_t page_cap;
-    size_t page_count;
-    size_t page_index;
+    reader_t rd; /* body, page index, TOC (components/reader) */
     int font_scale;  /* 1..3 */
     int line_extra;  /* 0..24 px */
-    int ghost_turns; /* fast page turns since last OTP full */
+    int clean_every; /* page turns between black/white washes, 0 = off (saved setting) */
+    int ghost_turns; /* fast page turns since the last wash / OTP refresh */
+    bool fast_turn;    /* 快速翻页 (saved): panel stays initialised between pages */
+    bool show_turn_ms; /* 翻页耗时 (saved): footer shows the last page-turn time */
 
     /* Coalesced progress writes (see UI_PROGRESS_* in ui.c). */
     size_t progress_saved_offset; /* text_offset last written to storage */
@@ -77,9 +61,7 @@ typedef struct {
     int progress_unsaved_turns;   /* page turns since last write */
     int64_t progress_dirty_ms;    /* time of last unsaved turn */
 
-    /* TOC (EBK or heuristic) */
-    ui_chapter_t *chapters;
-    size_t chapter_count;
+    /* TOC list (chapters are in rd) */
     int chapter_cursor;
     int chapter_page;
 
@@ -131,8 +113,6 @@ void ui_request_flush(ui_state_t *ui);
 
 /** Handle one input event; may change screen / start transfer. */
 void ui_handle_event(ui_state_t *ui, const input_event_t *ev);
-/** Wash the page (fast black → white) every `n` page turns; 0 = never. */
-void ui_set_wash_every(int n);
 
 /**
  * Periodic tick: coalesce bookshelf / menu cursor redraws (~400 ms after last
@@ -148,6 +128,11 @@ void ui_set_poster_pll(int pll);
 void ui_flush_next_otp(void);
 /** Wash (black → white) before the next screen, e.g. over the low-battery screen. */
 void ui_flush_next_clean(void);
+/**
+ * Wash every `n` page turns while reading (0 = off, clamped to 0..255) and save it
+ * with the reading settings. Same value as the reading menu's 清屏 row.
+ */
+void ui_set_clean_every(ui_state_t *ui, int n);
 
 esp_err_t ui_show_bookshelf(ui_state_t *ui);
 esp_err_t ui_enter_reading(ui_state_t *ui, const storage_book_info_t *book);

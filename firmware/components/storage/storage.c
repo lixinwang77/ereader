@@ -8,6 +8,7 @@
 
 #include <ctype.h>
 #include <dirent.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -926,10 +927,14 @@ esp_err_t storage_save_bookmarks(const char *id, const uint32_t *offsets, size_t
     return write_state_file(path, tmp, n * sizeof(uint32_t));
 }
 
+/* 2 bytes (older firmware: font + spacing), 3 bytes (+ wash interval) or
+ * 4 bytes (+ flags). */
 static bool read_settings_check(const void *buf, size_t len)
 {
     (void)buf;
-    return len == sizeof(storage_read_settings_t);
+    return len == offsetof(storage_read_settings_t, clean_every) ||
+           len == offsetof(storage_read_settings_t, flags) ||
+           len == sizeof(storage_read_settings_t);
 }
 
 esp_err_t storage_load_read_settings(storage_read_settings_t *out)
@@ -939,9 +944,11 @@ esp_err_t storage_load_read_settings(storage_read_settings_t *out)
     }
     out->font_scale = 2;
     out->line_extra = 0;
+    out->clean_every = STORAGE_CLEAN_EVERY_DEFAULT;
+    out->flags = 0;
     char path[96];
     snprintf(path, sizeof(path), "%s/read_settings.bin", s_books_dir);
-    storage_read_settings_t s;
+    storage_read_settings_t s = *out; /* a short file leaves the later fields at default */
     size_t len = 0;
     esp_err_t err = read_state_file(path, &s, sizeof(s), &len, read_settings_check);
     if (err != ESP_OK) {
