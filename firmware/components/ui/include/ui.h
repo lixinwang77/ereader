@@ -50,7 +50,8 @@ typedef struct {
     reader_t rd; /* body, page index, TOC (components/reader) */
     int font_scale;  /* 1..3 */
     int line_extra;  /* 0..24 px */
-    int ghost_turns; /* fast page turns since last OTP full */
+    int clean_every; /* page turns between black/white washes, 0 = off (saved setting) */
+    int ghost_turns; /* fast page turns since the last wash / OTP refresh */
 
     /* Coalesced progress writes (see UI_PROGRESS_* in ui.c). */
     size_t progress_saved_offset; /* text_offset last written to storage */
@@ -125,6 +126,11 @@ void ui_set_poster_pll(int pll);
 void ui_flush_next_otp(void);
 /** Wash (black → white) before the next screen, e.g. over the low-battery screen. */
 void ui_flush_next_clean(void);
+/**
+ * Wash every `n` page turns while reading (0 = off, clamped to 0..255) and save it
+ * with the reading settings. Same value as the reading menu's 清屏 row.
+ */
+void ui_set_clean_every(ui_state_t *ui, int n);
 
 esp_err_t ui_show_bookshelf(ui_state_t *ui);
 esp_err_t ui_enter_reading(ui_state_t *ui, const storage_book_info_t *book);
