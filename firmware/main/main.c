@@ -8,11 +8,15 @@
  *     flush progress, deep sleep with the page left on the e-ink; any key wakes.
  *   - 息屏 (POWER) → lock poster, then deep sleep with only POWER as wake source.
  *   - Wake → rebuild UI from RTC without redrawing, then replay the wake key.
+ *   - Battery low (no USB) → save progress, low-battery screen, deep sleep with
+ *     only POWER as wake source. POWER wakes it once charged (or on USB) and
+ *     redraws the screen from before; still flat → straight back to sleep.
  */
 #include <stdio.h>
 
 #include "esp_log.h"
 #include "esp_task_wdt.h"
+#include "driver/gpio.h"
 #include "driver/uart.h"
 #include "driver/usb_serial_jtag.h"
 #include "sdkconfig.h"
@@ -62,6 +66,43 @@ static void enter_deep_sleep(ui_state_t *ui, bool power_key_only)
     ESP_LOGE(TAG, "deep sleep failed: %s", esp_err_to_name(err));
 }
 
+/* ext1 wakes on POWER low: a press still held would wake us straight back up. */
+static void wait_power_released(void)
+{
+    int gpio = input_key_gpio(INPUT_KEY_POWER);
+    int pressed = input_active_low() ? 0 : 1;
+    for (int i = 0; i < 250 && gpio >= 0 && gpio_get_level((gpio_num_t)gpio) == pressed; i++) {
+        (void)esp_task_wdt_reset();
+        vTaskDelay(pdMS_TO_TICKS(20)); /* up to 5 s */
+    }
+}
+
+static esp_err_t low_battery_sleep(void)
+{
+    wait_power_released();
+    return power_low_battery_sleep(1ULL << input_key_gpio(INPUT_KEY_POWER), input_active_low());
+}
+
+/*
+ * Battery too low: save, show the low-battery screen and sleep until POWER.
+ * `snapshot` keeps the screen to come back to (false at boot, where the RTC
+ * snapshot from the previous sleep, if any, is still the right one).
+ */
+static void enter_low_battery_sleep(ui_state_t *ui, bool snapshot)
+{
+    power_battery_log();
+    ui_flush_progress(ui);
+    if (snapshot) {
+        ui_resume_state_t snap;
+        ui_snapshot(ui, &snap);
+        (void)power_rtc_save(&snap, sizeof(snap));
+    }
+    (void)ui_show_low_battery(ui);
+    ESP_LOGW(TAG, "low battery → deep sleep (POWER wakes)");
+    esp_err_t err = low_battery_sleep();
+    ESP_LOGE(TAG, "low-battery sleep failed: %s", esp_err_to_name(err));
+}
+
 /* Cold boot: docs §4 “开机直接回到上次读的书和页”. */
 static void boot_cold(ui_state_t *ui)
 {
@@ -82,12 +123,21 @@ static void boot_cold(ui_state_t *ui)
              (unsigned)ui->book_count);
 }
 
-/* Deep-sleep wake: panel still shows the last screen, so rebuild RAM only. */
-static bool boot_resume(ui_state_t *ui)
+/* Deep-sleep wake: panel still shows the last screen, so rebuild RAM only.
+ * After a low-battery sleep it shows that screen instead: redraw, and don't
+ * replay POWER (it would only 息屏 again). */
+static bool boot_resume(ui_state_t *ui, bool after_low_battery)
 {
     ui_resume_state_t snap;
     if (!power_rtc_load(&snap, sizeof(snap))) {
         return false;
+    }
+    if (after_low_battery) {
+        if (snap.screen == UI_SCREEN_BLANK) {
+            snap.screen = snap.blank_prev; /* went flat during 息屏: back to the page */
+        }
+        ui_flush_next_clean();
+        return ui_resume(ui, &snap, true) == ESP_OK;
     }
     if (ui_resume(ui, &snap, false) != ESP_OK) {
         return false;
@@ -114,6 +164,8 @@ static bool boot_resume(ui_state_t *ui)
  *   posterpll HEX           OTP PLL for the lock-screen poster (0 = dynamic)
  *   inv                     next fast refresh drives every pixel
  *   sleep 0|1               disable / enable the idle sleep
+ *   bat                     battery voltage, charge and USB state
+ *   lowbat                  run the low-battery path now (screen + sleep)
  */
 static bool s_bench_nosleep;
 
@@ -210,6 +262,11 @@ static bool bench_poll(ui_state_t *ui)
         } else if (!strcmp(line, "inv")) {
             epd_fast_invalidate();
             ESP_LOGW(TAG, "bench history cleared");
+        } else if (!strcmp(line, "bat")) {
+            power_battery_poll();
+            power_battery_log();
+        } else if (!strcmp(line, "lowbat")) {
+            enter_low_battery_sleep(ui, true);
         } else if (sscanf(line, "sleep %d", &a) == 1) {
             s_bench_nosleep = (a == 0);
             ESP_LOGW(TAG, "bench idle sleep %s", s_bench_nosleep ? "off" : "on");
@@ -258,9 +315,24 @@ void app_main(void)
         return;
     }
 
+    /* power_init() took a first battery reading. */
+    const bool lowbat_wake = power_woke_from_low_battery();
+    if (lowbat_wake && !power_battery_can_resume()) {
+        /* POWER pressed on the low-battery screen, still not charged: it is
+         * still on the panel, so go straight back to sleep. */
+        power_battery_log();
+        ESP_LOGW(TAG, "still low battery → back to sleep");
+        (void)low_battery_sleep();
+    } else if (!lowbat_wake && power_battery_low()) {
+        /* Nothing drawn yet and the panel may still show the colour poster:
+         * have the low-battery screen wash it like one. */
+        ui_flush_next_otp();
+        enter_low_battery_sleep(ui, false);
+    }
+
     bool resumed = false;
     if (power_wake_cause() != POWER_WAKE_COLD) {
-        resumed = boot_resume(ui);
+        resumed = boot_resume(ui, lowbat_wake);
         if (!resumed) {
             ESP_LOGW(TAG, "no usable RTC snapshot — cold path");
         }
@@ -286,6 +358,12 @@ void app_main(void)
             last_activity = now_ms();
         }
         ui_tick(ui);
+
+        power_battery_poll();
+        if (power_battery_low()) {
+            enter_low_battery_sleep(ui, true);
+            last_activity = now_ms();
+        }
 
         if (idle_sleep_ms > 0 && !s_bench_nosleep && ui_can_sleep(ui) && !input_any_down()) {
             if (ui->screen == UI_SCREEN_BLANK) {

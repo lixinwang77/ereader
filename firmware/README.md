@@ -20,6 +20,7 @@ SPIFFS 已弃用，不采用。完整书架仍属后续里程碑；本切片只�
 - Console / `idf.py monitor` is on the **native USB-C** (USB-Serial-JTAG, `/dev/cu.usbmodem*` on macOS); the board has no USB-UART chip. UART0 is still on TP10 (TX) / TP11 (RX).
 - Panel power: **GPIO40** low turns on EPD_3V3 (Q12). microSD power: **GPIO39** low turns on SD_3V3 (Q11). `power_init()` turns both on at boot; deep sleep turns SD off and keeps the panel powered (`menuconfig → eReader power → Keep EPD powered during deep sleep`).
 - microSD runs 4-bit (D1/D2/D3 = GPIO17/18/21), falling back to 1-bit.
+- Battery: VBAT/2 on **GPIO1** (R17/R18), TP4056 CHRG on **GPIO2** (low = charging), USB 5 V on **GPIO38**. The reading footer and bookshelf header show the level; a low battery saves progress, shows a low-battery screen and deep sleeps (`menuconfig → eReader power → Battery monitor`; serial `bat` / `lowbat`). Set `EREADER_BAT_ADC_GPIO=-1` on boards without the divider.
 - Bring-up without the panel: see [`../firmware-selftest/`](../firmware-selftest/).
 
 ## Build & flash (Ubuntu)

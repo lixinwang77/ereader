@@ -138,12 +138,21 @@ void ui_set_wake_pll(int pll);
 void ui_set_poster_pll(int pll);
 /** Draw the next screen with the four-colour OTP refresh (cold boot: clears a poster). */
 void ui_flush_next_otp(void);
+/** Wash (black → white) before the next screen, e.g. over the low-battery screen. */
+void ui_flush_next_clean(void);
 
 esp_err_t ui_show_bookshelf(ui_state_t *ui);
 esp_err_t ui_enter_reading(ui_state_t *ui, const storage_book_info_t *book);
 esp_err_t ui_enter_transfer(ui_state_t *ui);
 esp_err_t ui_exit_transfer(ui_state_t *ui);
 esp_err_t ui_enter_blank(ui_state_t *ui);
+
+/**
+ * Save progress, stop 传书 and show the low-battery screen (fast refreshes
+ * only). `ui->screen` is left as it was, so a snapshot taken before or after
+ * still describes the screen to come back to.
+ */
+esp_err_t ui_show_low_battery(ui_state_t *ui);
 
 /** Open a shelf book by id (cold-boot resume). ESP_ERR_NOT_FOUND if gone. */
 esp_err_t ui_open_book_by_id(ui_state_t *ui, const char *book_id);
