@@ -110,3 +110,8 @@ jobs:
 
       - name: Lock-screen preview stays put on scroll
         run: node tools/test_lock_preview_scroll.mjs "$RUNNER_TEMP/img/gradient.png"
+
+      - name: EPUB import and chapter detection
+        run: |
+          python tools/make_test_epubs.py "$RUNNER_TEMP/epub"
+          node tools/test_epub_import.mjs "$RUNNER_TEMP/epub"
