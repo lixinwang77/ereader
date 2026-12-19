@@ -58,6 +58,15 @@ jobs:
       - name: Pagination, reflow, page cache and lazy index
         run: make -C firmware/components/reader/test_host
 
+  input-tests:
+    name: Key input unit tests (host)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Debounce, long press, repeat and presses during a refresh
+        run: make -C firmware/components/input/test_host
+
   storage-tests:
     name: Storage unit tests (host)
     runs-on: ubuntu-latest
