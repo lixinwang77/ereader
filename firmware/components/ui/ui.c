@@ -13,14 +13,14 @@
 #include "power.h"
 #include "sdkconfig.h"
 #include "transfer.h"
+#include "ui_layout.h"
+#include "ui_transfer.h"
 
 static const char *TAG = "ui";
 
-/* Design metrics (墨水屏阅读器 UI 设计稿 · 书架) */
-#define UI_MARGIN_X      24
-#define UI_HEADER_H      72
+/* Design metrics (墨水屏阅读器 UI 设计稿 · 书架); margins, header, footer and
+ * font sizes are in ui_layout.h. */
 #define UI_ROW_H         64
-#define UI_FOOTER_H      44
 #define UI_ROWS          UI_SHELF_ROWS /* 10 */
 #define UI_FLUSH_IDLE_MS 400
 #define UI_TRANSFER_IDLE_MS (5 * 60 * 1000) /* 5 min no key / SoftAP / HTTP */
@@ -44,16 +44,6 @@ static const int k_clean_steps[] = {0, 5, 10, 20, 30, 50, 100}; /* menu cycle; 0
  * after a short idle with no key, and always before leaving the book / blank / sleep. */
 #define UI_PROGRESS_SAVE_EVERY   10
 #define UI_PROGRESS_IDLE_MS      (5 * 1000)
-
-/* Transfer screen layout (portrait 552×768, mock). */
-#define XFER_BADGE_PAD_X 10
-#define XFER_BADGE_PAD_Y 6
-#define XFER_QR_TOP      92
-#define XFER_QR_BOX      220
-#define XFER_QR_GAP      20
-#define XFER_QR_MODULE   6
-#define XFER_DETAIL_TOP  380
-#define XFER_FOOTER_TOP  (GFX_H - UI_FOOTER_H)
 
 #define READ_MARGIN_X 24
 #define READ_TOP      28
@@ -435,23 +425,6 @@ static int read_line_base_h(const ui_state_t *ui)
 static const int k_native_px[] = {32, 36, 40};
 #define NATIVE_PX_DEFAULT 36
 #define READ_FOOTER_PX 24 /* book title and page number under the text */
-
-/* Native font sizes for the bookshelf and transfer screens. */
-#define UI_PX_TITLE 40 /* screen titles: 书架, 传书 */
-#define UI_PX_ITEM  36 /* book titles in the list */
-#define UI_PX_META  32 /* progress, counts, Wi-Fi details */
-#define UI_PX_SMALL 24 /* footers, captions, tips */
-/* 传书屏连接信息：比书架 meta 再大一号，便于 552×768 一臂距离阅读 */
-#define UI_PX_TRANSFER_DETAIL 40 /* SSID / 密码 / URL 值 */
-#define UI_PX_TRANSFER_LABEL 36 /* Wi-Fi / 密码 / 网址 标签 */
-#define UI_PX_TRANSFER_HINT   32 /* 二维码说明、无网提示、连接状态角标 */
-
-/* Style scale for a native size, or the built-in 16 px font × fallback when
- * the font file is missing. */
-static int ui_font(int px, int fallback_scale)
-{
-    return font_ext_available(px) ? px : fallback_scale;
-}
 
 static int read_body_h(void)
 {
@@ -1037,159 +1010,8 @@ static void render_jump(ui_state_t *ui)
     font_draw_text(g, UI_MARGIN_X, 320, "长按左返回", &s, 0);
 }
 
-static void wifi_qr_escape(const char *in, char *out, size_t out_sz)
-{
-    size_t o = 0;
-    for (size_t i = 0; in && in[i] && o + 2 < out_sz; i++) {
-        char c = in[i];
-        if (c == '\\' || c == ';' || c == ',' || c == '"' || c == ':') {
-            out[o++] = '\\';
-        }
-        out[o++] = c;
-    }
-    out[o] = '\0';
-}
-
-static const char *transfer_status_label(const ui_state_t *ui)
-{
-    return (ui && ui->transfer_sta_count > 0) ? "已连接" : "等待连接";
-}
-
-/** Yellow status badge; returns painted [x,y,w,h] for partial_fast. */
-static void draw_transfer_badge(ui_state_t *ui, int *out_x, int *out_y, int *out_w, int *out_h)
-{
-    gfx_t *g = &ui->gfx;
-    font_style_t badge_st;
-    font_style_default(&badge_st);
-    badge_st.scale = ui_font(UI_PX_TRANSFER_HINT, 2);
-    badge_st.fg = EPD_COLOR_BLACK;
-    badge_st.bg = EPD_COLOR_YELLOW;
-    badge_st.opaque = true;
-
-    const char *label = transfer_status_label(ui);
-    int tw = font_text_width(label, badge_st.scale);
-    int th = font_cell_px(badge_st.scale);
-    int bw = tw + 2 * XFER_BADGE_PAD_X;
-    int bh = th + 2 * XFER_BADGE_PAD_Y;
-    int bx = GFX_W - UI_MARGIN_X - bw;
-    int by = (UI_HEADER_H - bh) / 2;
-
-    gfx_fill_rect(g, bx, by, bw, bh, EPD_COLOR_YELLOW);
-    font_draw_text(g, bx + XFER_BADGE_PAD_X, by + XFER_BADGE_PAD_Y, label, &badge_st, 0);
-
-    if (out_x) {
-        *out_x = bx;
-    }
-    if (out_y) {
-        *out_y = by;
-    }
-    if (out_w) {
-        *out_w = bw;
-    }
-    if (out_h) {
-        *out_h = bh;
-    }
-}
-
-static void draw_transfer_qr_pair(gfx_t *g, const transfer_ap_info_t *ap)
-{
-    font_style_t cap;
-    font_style_default(&cap);
-    cap.scale = ui_font(UI_PX_TRANSFER_HINT, 2);
-
-    const int box = XFER_QR_BOX;
-    const int gap = XFER_QR_GAP;
-    const int pair_w = box * 2 + gap;
-    const int left = (GFX_W - pair_w) / 2;
-    const int right = left + box + gap;
-    const int top = XFER_QR_TOP;
-
-    gfx_draw_dashed_rect(g, left, top, box, box, EPD_COLOR_BLACK, 6, 4);
-    gfx_draw_dashed_rect(g, right, top, box, box, EPD_COLOR_BLACK, 6, 4);
-
-    char ssid_e[48];
-    char pass_e[40];
-    wifi_qr_escape(ap->ssid, ssid_e, sizeof(ssid_e));
-    wifi_qr_escape(ap->password, pass_e, sizeof(pass_e));
-
-    char wifi_payload[128];
-    snprintf(wifi_payload, sizeof(wifi_payload), "WIFI:S:%s;T:WPA;P:%s;;", ssid_e, pass_e);
-
-    char url[48];
-    snprintf(url, sizeof(url), "http://%s/", ap->ip);
-
-    /* Center QR inside dashed box with quiet margin. */
-    const int module = XFER_QR_MODULE;
-    int wifi_side = gfx_draw_qrcode(g, left + 16, top + 16, module, wifi_payload);
-    if (wifi_side < 0) {
-        font_draw_text(g, left + 24, top + box / 2 - 8, "[Wi-Fi 二维码]", &cap, left + box - 8);
-    }
-    int url_side = gfx_draw_qrcode(g, right + 16, top + 16, module, url);
-    if (url_side < 0) {
-        font_draw_text(g, right + 24, top + box / 2 - 8, "[网址二维码]", &cap, right + box - 8);
-    }
-    (void)wifi_side;
-    (void)url_side;
-
-    /* Captions centred under each box (native 32 px; 16 px × 2 when no /storage/fonts). */
-    const int cap_y = top + box + 8;
-    static const char *const caps[2] = {"① 扫码连 Wi-Fi", "② 扫码打开网页"};
-    const int xs[2] = {left, right};
-    for (int i = 0; i < 2; i++) {
-        int cw = font_text_width(caps[i], cap.scale);
-        font_draw_text(g, xs[i] + (box - cw) / 2, cap_y, caps[i], &cap, 0);
-    }
-}
-
-static void draw_transfer_details(gfx_t *g, const transfer_ap_info_t *ap)
-{
-    font_style_t lab, val;
-    font_style_default(&lab);
-    lab.scale = ui_font(UI_PX_TRANSFER_LABEL, 2);
-    font_style_default(&val);
-    val.scale = ui_font(UI_PX_TRANSFER_DETAIL, 3);
-
-    const int label_x = UI_MARGIN_X;
-    const int value_x = UI_MARGIN_X + font_text_width("Wi-Fi", lab.scale) + 24;
-    int y = XFER_DETAIL_TOP;
-    const int row = font_cell_px(val.scale) + 10;
-
-    font_draw_text(g, label_x, y, "Wi-Fi", &lab, 0);
-    font_draw_text(g, value_x, y, ap->ssid, &val, 0);
-    y += row;
-    font_draw_text(g, label_x, y, "密码", &lab, 0);
-    font_draw_text(g, value_x, y, ap->password, &val, 0);
-    y += row;
-    font_draw_text(g, label_x, y, "网址", &lab, 0);
-    char url[48];
-    snprintf(url, sizeof(url), "http://%s/", ap->ip);
-    font_draw_text(g, value_x, y, url, &val, 0);
-
-    font_style_t tip;
-    font_style_default(&tip);
-    tip.scale = ui_font(UI_PX_TRANSFER_HINT, 2);
-    /* Two lines: one does not fit across the screen at built-in 16 px × 1. */
-    int ty = y + row + 16;
-    font_draw_text(g, UI_MARGIN_X, ty, "手机提示“此网络无法上网”时，", &tip, GFX_W - UI_MARGIN_X);
-    font_draw_text(g, UI_MARGIN_X, ty + font_cell_px(tip.scale) + 8, "请选择保持连接。", &tip,
-                   GFX_W - UI_MARGIN_X);
-}
-
 static void render_transfer(ui_state_t *ui)
 {
-    gfx_t *g = &ui->gfx;
-    gfx_clear(g, EPD_COLOR_WHITE);
-
-    font_style_t title_st;
-    font_style_default(&title_st);
-    title_st.scale = ui_font(UI_PX_TITLE, 2);
-    font_draw_text(g, UI_MARGIN_X, (UI_HEADER_H - font_cell_px(title_st.scale)) / 2, "传书",
-                   &title_st, 0);
-    draw_transfer_badge(ui, NULL, NULL, NULL, NULL);
-
-    gfx_draw_hline(g, UI_MARGIN_X, UI_HEADER_H - 2, GFX_W - 2 * UI_MARGIN_X, EPD_COLOR_BLACK);
-    gfx_draw_hline(g, UI_MARGIN_X, UI_HEADER_H - 1, GFX_W - 2 * UI_MARGIN_X, EPD_COLOR_BLACK);
-
     transfer_ap_info_t ap;
     memset(&ap, 0, sizeof(ap));
     if (transfer_get_ap_info(&ap) != ESP_OK || ap.ssid[0] == '\0') {
@@ -1197,17 +1019,7 @@ static void render_transfer(ui_state_t *ui)
         strncpy(ap.password, TRANSFER_AP_PASSWORD, sizeof(ap.password) - 1);
         strncpy(ap.ip, TRANSFER_AP_IP, sizeof(ap.ip) - 1);
     }
-
-    draw_transfer_qr_pair(g, &ap);
-    draw_transfer_details(g, &ap);
-
-    gfx_draw_hline(g, UI_MARGIN_X, XFER_FOOTER_TOP, GFX_W - 2 * UI_MARGIN_X, EPD_COLOR_BLACK);
-    font_style_t foot;
-    font_style_default(&foot);
-    foot.scale = ui_font(UI_PX_SMALL, 2);
-    int fy = XFER_FOOTER_TOP + (UI_FOOTER_H - font_cell_px(foot.scale)) / 2 + 1;
-    font_draw_text(g, UI_MARGIN_X, fy, "按任意键退出", &foot, 0);
-    font_draw_text_right(g, GFX_W - UI_MARGIN_X, fy, "5 分钟无操作自动关闭", &foot);
+    ui_transfer_render(&ui->gfx, &ap, ui->transfer_sta_count);
 }
 
 /* Packed 2bpp BWRY portrait (552×768) from tools/quantize_bwry.py. */
@@ -1618,26 +1430,6 @@ static void on_transfer_sta_change(int sta_count, void *user)
     ui->transfer_status_dirty = true;
 }
 
-static esp_err_t flush_transfer_badge(ui_state_t *ui)
-{
-    /* Clear previous badge strip then redraw (waiting ↔ connected widths differ). */
-    gfx_t *g = &ui->gfx;
-    gfx_fill_rect(g, GFX_W / 2, 16, GFX_W / 2 - UI_MARGIN_X + 4, 48, EPD_COLOR_WHITE);
-    int bx = 0, by = 0, bw = 0, bh = 0;
-    draw_transfer_badge(ui, &bx, &by, &bw, &bh);
-    /* Expand flush window a bit; align height to multiple of 4 for partial_fast. */
-    int x = GFX_W / 2;
-    int y = 16;
-    int w = GFX_W - x;
-    int h = 52;
-    h = (h + 3) & ~3;
-    esp_err_t err = gfx_flush_region_fast(g, x, y, w, h);
-    if (err != ESP_OK) {
-        ESP_LOGW(TAG, "transfer badge partial_fast → fast: %s", esp_err_to_name(err));
-        err = gfx_flush_fast(g);
-    }
-    return err;
-}
 
 esp_err_t ui_enter_transfer(ui_state_t *ui)
 {
@@ -2431,8 +2223,13 @@ void ui_tick(ui_state_t *ui)
             (void)ui_reload_books(ui);
         }
         if (ui->transfer_status_dirty) {
+            /* Whole-screen fast refresh: the differential waveform only drives
+             * the badge pixels that changed. The windowed refresh used before
+             * put the badge at the bottom of the screen on the device (its
+             * window lands mirrored along the long side) and left a yellowish
+             * box. */
             ui->transfer_status_dirty = false;
-            (void)flush_transfer_badge(ui);
+            (void)flush_screen_mode(ui, FLUSH_FAST);
         }
         int64_t last = ui->last_input_ms;
         int64_t act = transfer_last_activity_ms();
