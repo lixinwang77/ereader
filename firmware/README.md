@@ -107,9 +107,9 @@ Reading draw: **white paper** (`EPD_COLOR_WHITE`=0x01) + **black glyphs** (`EPD_
 
 Full-frame DTM (OTP + fast): TRES / write / DRF = visible **768×552** (no 600-gate pad).
 
-Tradeoff: page turns stay ~1 s (fast LUT). Periodic OTP-after-N (`UI_GHOST_CLEAR_EVERY`) is **off** (`0`) for now — set N>0 in `ui.c` to restore.
+Tradeoff: page turns stay ~1 s (fast LUT). Every N page turns (reading menu 清屏, default 30, off allowed; bench `cleanevery N`) the turn is a fast black → white → page wash (~0.6 s extra) that clears the faint gray character boxes differential turns leave behind; see docs/刷新波形.md §2.4.
 
-Progress: `{id}.progress` byte offset (uint32), then a uint32 read sequence that goes up each time a book is opened; the bookshelf lists books by it (most recent first, books with only an old 4-byte progress file next, never-read books last) and has no book limit. Older firmware reads just the offset, and old 4-byte files still load. Bookmarks: `{id}.bm` (≤16). Typography: `read_settings.bin` (font scale 1–3 or native px 32/36/40, line extra 0/8/16/24). Prefer SD; LittleFS fallback OK. Progress, bookmarks, typography and `last_book.txt` are saved crash-safe: the new copy goes to `{name}.tmp` and is synced, then renamed over the old one (on SD/FAT, where rename cannot replace a file, the old copy is kept as `{name}.bak` for the moment in between). A power cut mid-save keeps the previous value instead of leaving an empty file; reads reject a file of the wrong length and fall back to the surviving copy.
+Progress: `{id}.progress` byte offset (uint32), then a uint32 read sequence that goes up each time a book is opened; the bookshelf lists books by it (most recent first, books with only an old 4-byte progress file next, never-read books last) and has no book limit. Older firmware reads just the offset, and old 4-byte files still load. Bookmarks: `{id}.bm` (≤16). Reading settings: `read_settings.bin` (font scale 1–3 or native px 32/36/40, line extra 0/8/16/24, then the wash interval in page turns, 0 = off; 2-byte files from older firmware load with the default interval 30). Prefer SD; LittleFS fallback OK. Progress, bookmarks, typography and `last_book.txt` are saved crash-safe: the new copy goes to `{name}.tmp` and is synced, then renamed over the old one (on SD/FAT, where rename cannot replace a file, the old copy is kept as `{name}.bak` for the moment in between). A power cut mid-save keeps the previous value instead of leaving an empty file; reads reject a file of the wrong length and fall back to the surviving copy.
 
 TOC: EBK chapter table when `chapter_cnt ≥ 2`; else heuristic lines matching `第…回/章/节/卷`.
 
@@ -119,7 +119,7 @@ TOC: EBK chapter table when `chapter_cnt ≥ 2`; else heuristic lines matching `
 |--------|-------------|-----------|--------------|-------|
 | Bookshelf | short↑ / long prev page | open book / 传书 | short↓ / long next page | blank |
 | Reading | short prev page / long → shelf | short → reading menu / long → shelf | short/hold next page | blank |
-| Reading menu | short↑ / long → reading | open item; on 字号/行距 cycle value | short↓ | blank |
+| Reading menu | short↑ / long → reading | open item; on 字号/行距/清屏 cycle value | short↓ | blank |
 | TOC / bookmarks | short↑ / long → menu | jump / add bookmark | short↓ / long: TOC next page, or **delete** bookmark | blank |
 | Jump % | short −1% / long −10% | confirm jump / long → shelf | short +1% / long +10% | blank |
 | Transfer | any key exits | any | any | blank |
@@ -138,7 +138,7 @@ No sleep while in 传书 (SoftAP), while a coalesced redraw is pending, or while
 Page turns keep the offset in RAM/RTC and write `{id}.progress` once before sleep / on leaving the book (docs §5 + risk table: merge writes).
 Disable with `menuconfig → eReader power → Enter deep sleep when idle` for serial debugging.
 
-字号 labels: 小 32 / 中 36 / 大 40 (native fonts in `/storage/fonts`, see docs/字体.md); without font files 小/中/大 = built-in 16 px × 1/2/3. 行距: 紧/标准/宽/更宽.
+字号 labels: 小 32 / 中 36 / 大 40 (native fonts in `/storage/fonts`, see docs/字体.md); without font files 小/中/大 = built-in 16 px × 1/2/3. 行距: 紧/标准/宽/更宽. 清屏: 关/每10/20/30/50/100页.
 
 ```bash
 cd firmware && idf.py -p /dev/ttyACM0 flash monitor

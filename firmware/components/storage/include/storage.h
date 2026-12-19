@@ -90,12 +90,17 @@ esp_err_t storage_save_progress(const char *id, uint32_t offset);
 esp_err_t storage_load_bookmarks(const char *id, uint32_t *offsets, size_t max, size_t *count);
 esp_err_t storage_save_bookmarks(const char *id, const uint32_t *offsets, size_t count);
 
+/** Page turns between ghost-clearing washes when no setting is saved yet. */
+#define STORAGE_CLEAN_EVERY_DEFAULT 30
+
 typedef struct {
     uint8_t font_scale;   /* 1..3: 16 px glyph × scale; 8..64: native px font */
     uint8_t line_extra;   /* 0..24 px added to line height; default 0 */
+    uint8_t clean_every;  /* page turns between black/white washes, 0 = off; missing in
+                           * 2-byte files from older firmware (→ STORAGE_CLEAN_EVERY_DEFAULT) */
 } storage_read_settings_t;
 
-/** Global reading typography prefs (LittleFS/SD under books dir). */
+/** Global reading prefs: typography and wash interval (LittleFS/SD under books dir). */
 esp_err_t storage_load_read_settings(storage_read_settings_t *out);
 esp_err_t storage_save_read_settings(const storage_read_settings_t *in);
 

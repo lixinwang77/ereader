@@ -25,15 +25,17 @@ static const char *TAG = "ui";
 #define UI_TRANSFER_IDLE_MS (5 * 60 * 1000) /* 5 min no key / SoftAP / HTTP */
 
 /*
- * Reading page turns: full-screen fast (P12/N24 DU).
+ * Reading page turns: full-screen fast (differential LUT, docs/刷新波形.md §2).
  * Windowed partial_fast left fine gray horizontal residue on BWRY A1;
  * same short LUT as full-frame DTM is cleaner for whole-page body.
  *
- * Periodic OTP ghost clear: set UI_GHOST_CLEAR_EVERY to N>0 to run OTP
- * full every N fast turns (~8–15 s). 0 = off (fast turns only) — paused
- * after eye PASS on TRES 768×552; re-enable if DU ghosting returns.
+ * Differential turns slowly leave faint gray character boxes. Every
+ * `ui->clean_every` turns (reading menu 清屏, bench `cleanevery N`, default
+ * STORAGE_CLEAN_EVERY_DEFAULT) the turn becomes a FLUSH_CLEAN_FAST: fast black,
+ * fast white, then the page. The OTP refresh is not used here: it takes
+ * 7–15 s on this panel.
  */
-#define UI_GHOST_CLEAR_EVERY 0
+static const int k_clean_steps[] = {0, 10, 20, 30, 50, 100}; /* menu cycle; 0 = 关 */
 
 /* Progress write coalescing (docs §5 睡眠与状态保存 / §9 频繁写进度 → 合并写入).
  * Page turns only update RAM; the .progress file is written after N unsaved turns,
@@ -128,7 +130,7 @@ static void on_toc_scan_progress(void *ctx, uint32_t done, uint32_t total)
     shelf_stream_index_progress(ctx, done, total);
 }
 
-#define UI_MENU_ROWS  6
+#define UI_MENU_ROWS  7
 #define UI_LIST_ROWS  10
 
 static int64_t now_ms(void)
@@ -506,6 +508,15 @@ static const char *spacing_label(int extra)
     return "更宽";
 }
 
+static void clean_label(int every, char *buf, size_t len)
+{
+    if (every <= 0) {
+        snprintf(buf, len, "关");
+    } else {
+        snprintf(buf, len, "每%d页", every);
+    }
+}
+
 /** Write progress now if it differs from what is on storage (leave book / blank / sleep). */
 static void persist_progress(ui_state_t *ui)
 {
@@ -567,6 +578,7 @@ static void persist_settings(ui_state_t *ui)
     storage_read_settings_t s = {
         .font_scale = (uint8_t)ui->font_scale,
         .line_extra = (uint8_t)ui->line_extra,
+        .clean_every = (uint8_t)ui->clean_every,
     };
     (void)storage_save_read_settings(&s);
 }
@@ -891,8 +903,9 @@ static void render_read_menu(ui_state_t *ui)
     reading_style_bw(&hdr, 1);
     font_draw_text(g, UI_MARGIN_X, panel_top + 8, "阅读菜单", &hdr, 0);
 
-    const char *labels[UI_MENU_ROWS] = {"目录", "书签", "跳转进度", "字号", "行距", "返回阅读"};
-    char right[16];
+    const char *labels[UI_MENU_ROWS] = {"目录", "书签", "跳转进度", "字号", "行距", "清屏",
+                                        "返回阅读"};
+    char right[24];
     for (int i = 0; i < UI_MENU_ROWS; i++) {
         int y = panel_top + 28 + i * UI_ROW_H;
         right[0] = '\0';
@@ -900,6 +913,8 @@ static void render_read_menu(ui_state_t *ui)
             snprintf(right, sizeof(right), "%s", scale_label(ui->font_scale));
         } else if (i == 4) {
             snprintf(right, sizeof(right), "%s", spacing_label(ui->line_extra));
+        } else if (i == 5) {
+            clean_label(ui->clean_every, right, sizeof(right));
         }
         draw_menu_row(g, y, labels[i], right, ui->menu_cursor == i);
     }
@@ -1408,10 +1423,12 @@ esp_err_t ui_init(ui_state_t *ui)
     };
     ui->font_scale = 2;
     ui->line_extra = 0;
+    ui->clean_every = STORAGE_CLEAN_EVERY_DEFAULT;
     storage_read_settings_t s;
     if (storage_load_read_settings(&s) == ESP_OK) {
         ui->font_scale = s.font_scale;
         ui->line_extra = s.line_extra;
+        ui->clean_every = s.clean_every;
     }
     /* Native fonts replace the scaled 16 px font for the reading body:
      * map old ×1/×2/×3 settings onto 32/36/40 px when the files exist. */
@@ -1710,11 +1727,12 @@ static void reading_turn(ui_state_t *ui, int delta)
     }
     note_progress_turn(ui);
     ui->ghost_turns++;
-    /* Full-screen fast for page body; OTP when UI_GHOST_CLEAR_EVERY > 0. */
+    /* Full-screen fast for the page body; every `clean_every` turns wash it
+     * (black → white → page, about three fast refreshes) to clear gray boxes. */
     flush_mode_t mode = FLUSH_FAST;
-    if (UI_GHOST_CLEAR_EVERY > 0 && ui->ghost_turns >= UI_GHOST_CLEAR_EVERY) {
-        mode = FLUSH_OTP_FULL;
-        ESP_LOGI(TAG, "ghost clear OTP after %d turns", ui->ghost_turns);
+    if (ui->clean_every > 0 && ui->ghost_turns >= ui->clean_every) {
+        mode = FLUSH_CLEAN_FAST; /* resets ghost_turns */
+        ESP_LOGI(TAG, "ghost wash after %d turns", ui->ghost_turns);
     }
     (void)flush_screen_mode(ui, mode);
 }
@@ -1797,6 +1815,36 @@ static void cycle_line_extra(ui_state_t *ui, int delta)
     ui->line_extra = steps[idx];
     persist_settings(ui);
     rebuild_pages_keep_offset(ui);
+}
+
+/* 清屏: Home cycles 关 → 每10 → 20 → 30 → 50 → 100 页. A value set from the
+ * serial console moves on to the next larger step. */
+static void cycle_clean_every(ui_state_t *ui)
+{
+    const int n = (int)(sizeof(k_clean_steps) / sizeof(k_clean_steps[0]));
+    int next = k_clean_steps[0];
+    for (int i = 0; i < n; i++) {
+        if (k_clean_steps[i] > ui->clean_every) {
+            next = k_clean_steps[i];
+            break;
+        }
+    }
+    ui_set_clean_every(ui, next);
+}
+
+void ui_set_clean_every(ui_state_t *ui, int n)
+{
+    if (!ui) {
+        return;
+    }
+    n = n < 0 ? 0 : (n > 255 ? 255 : n);
+    ESP_LOGI(TAG, "ghost wash every %d page turns%s (now at %d)", n, n ? "" : " (off)",
+             ui->ghost_turns);
+    if (n == ui->clean_every) {
+        return;
+    }
+    ui->clean_every = n;
+    persist_settings(ui);
 }
 
 static void list_move(int *cursor, int *page, int total, int delta, int rows_per_page)
@@ -2142,7 +2190,11 @@ void ui_handle_event(ui_state_t *ui, const input_event_t *ev)
                 cycle_line_extra(ui, +1);
                 (void)flush_screen_mode(ui, FLUSH_PARTIAL_FAST);
                 break;
-            case 5:
+            case 5: /* 清屏: Home cycles 关→每10/20/30/50/100页 */
+                cycle_clean_every(ui);
+                (void)flush_screen_mode(ui, FLUSH_PARTIAL_FAST);
+                break;
+            case 6:
             default:
                 return_to_reading(ui);
                 break;

@@ -165,6 +165,7 @@ static bool boot_resume(ui_state_t *ui, bool after_low_battery)
  *   rstms MS                RST low time before OTP refreshes
  *   posterpll HEX           OTP PLL for the lock-screen poster (0 = dynamic)
  *   inv                     next fast refresh drives every pixel
+ *   cleanevery [N]          show / set the black/white wash every N page turns (0 = off)
  *   sleep 0|1               disable / enable the idle sleep
  *   bat                     battery voltage, charge and USB state
  *   lowbat                  run the low-battery path now (screen + sleep)
@@ -269,6 +270,11 @@ static bool bench_poll(ui_state_t *ui)
             power_battery_log();
         } else if (!strcmp(line, "lowbat")) {
             enter_low_battery_sleep(ui, true);
+        } else if (sscanf(line, "cleanevery %d", &a) == 1) {
+            ui_set_clean_every(ui, a);
+        } else if (!strcmp(line, "cleanevery")) {
+            ESP_LOGW(TAG, "bench cleanevery %d (page turns since last wash: %d)", ui->clean_every,
+                     ui->ghost_turns);
         } else if (sscanf(line, "sleep %d", &a) == 1) {
             s_bench_nosleep = (a == 0);
             ESP_LOGW(TAG, "bench idle sleep %s", s_bench_nosleep ? "off" : "on");
