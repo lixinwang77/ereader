@@ -40,6 +40,28 @@ esp_err_t storage_init(void);
 
 esp_err_t storage_get_status(storage_status_t *out);
 
+/** microSD insert / remove, as seen by storage_sd_poll(). */
+typedef enum {
+    STORAGE_SD_NO_CHANGE = 0,
+    STORAGE_SD_REMOVED,  /* card gone: its files are dead; close them, then commit */
+    STORAGE_SD_INSERTED, /* card mounted at /sdcard, books dir not switched yet */
+} storage_sd_event_t;
+
+/**
+ * Watch the microSD slot (card-detect pin, periodic status check, retries). Call from
+ * the UI task every main-loop pass, never while another task may use the books dir
+ * (the transfer server). On REMOVED or INSERTED, close any open book file (on
+ * INSERTED it is still usable, so save its progress first), then call
+ * storage_sd_commit(): REMOVED unmounts the card and moves the books dir to LittleFS
+ * (as when booting without a card), INSERTED moves it to the card. Until the commit
+ * no further event is reported.
+ */
+storage_sd_event_t storage_sd_poll(void);
+void storage_sd_commit(void);
+
+/** A microSD card is mounted and holds the books dir. */
+bool storage_sd_mounted(void);
+
 /** Absolute VFS dirs (no trailing slash). */
 const char *storage_books_dir(void);
 const char *storage_web_dir(void);

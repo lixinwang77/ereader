@@ -50,4 +50,24 @@ menu "eReader storage"
         default 21
         range 0 48
 
+    config EREADER_SD_CD_GPIO
+        int "microSD card-detect GPIO (-1 = none)"
+        depends on EREADER_SD_ENABLE
+        default 41
+        range -1 48
+        help
+            Main board v0.2 wires the TF-01A card-detect switch (SD_CD) to GPIO41
+            with a 1 MOhm pull-up. A change on this pin makes the firmware check or
+            mount the card, so books come back after the card is put back in. With -1
+            the card is still checked every 2 s and mounting is retried with backoff
+            (up to once a minute).
+
+    config EREADER_SD_CD_LOW_WHEN_INSERTED
+        bool "Card-detect reads low when a card is in"
+        depends on EREADER_SD_ENABLE
+        default y
+        help
+            Only a first guess: either edge triggers a check, and the level seen at
+            the first successful mount replaces this setting.
+
 endmenu

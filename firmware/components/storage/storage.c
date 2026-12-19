@@ -22,8 +22,11 @@
 #include "esp_vfs_fat.h"
 #include "sdkconfig.h"
 #if CONFIG_EREADER_SD_ENABLE
+#include "driver/gpio.h"
 #include "driver/sdmmc_host.h"
+#include "esp_timer.h"
 #include "sdmmc_cmd.h"
+#include "sd_hotplug.h"
 #endif
 
 static const char *TAG = "storage";
@@ -52,6 +55,9 @@ static const char *s_backend = "none";
 
 #if CONFIG_EREADER_SD_ENABLE
 static sdmmc_card_t *s_sd_card;
+static sd_hp_t s_hp;
+/* Change seen by storage_sd_poll(), applied by storage_sd_commit(). */
+static storage_sd_event_t s_sd_pending = STORAGE_SD_NO_CHANGE;
 #endif
 
 /* ---- CRC32 (IEEE) ---- */
@@ -158,6 +164,9 @@ static esp_err_t mount_storage_littlefs(void)
 
 static void use_littlefs_for_books(void)
 {
+    if (!s_lfs_storage_ok) {
+        return;
+    }
     s_lfs_books_ok = true;
     set_books_root(LFS_BOOKS_BASE, "littlefs");
     ESP_LOGW(TAG, "books on LittleFS %s (no SD)", s_books_dir);
@@ -207,10 +216,54 @@ static esp_err_t mount_sd(void)
         return err;
     }
     s_sd_ok = true;
-    set_books_root(SD_BASE, "sd");
-    ESP_LOGI(TAG, "SD mounted; books at %s", s_books_dir);
     return ESP_OK;
 }
+
+static void use_sd_for_books(void)
+{
+    set_books_root(SD_BASE, "sd");
+    ESP_LOGI(TAG, "SD mounted; books at %s", s_books_dir);
+}
+
+static int64_t sd_now_ms(void)
+{
+    return esp_timer_get_time() / 1000;
+}
+
+static bool sd_has_cd(void)
+{
+    return CONFIG_EREADER_SD_CD_GPIO >= 0;
+}
+
+static int sd_cd_level(void)
+{
+    return sd_has_cd() ? gpio_get_level((gpio_num_t)CONFIG_EREADER_SD_CD_GPIO) : 0;
+}
+
+static void sd_cd_init(void)
+{
+    if (!sd_has_cd()) {
+        return;
+    }
+    /* The board has its own 1 MΩ pull-up (R40); an internal one would only waste
+     * current while the switch holds the line. */
+    gpio_config_t io = {
+        .pin_bit_mask = 1ULL << CONFIG_EREADER_SD_CD_GPIO,
+        .mode = GPIO_MODE_INPUT,
+        .pull_up_en = GPIO_PULLUP_DISABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    if (gpio_config(&io) != ESP_OK) {
+        ESP_LOGW(TAG, "SD card-detect GPIO%d config failed", CONFIG_EREADER_SD_CD_GPIO);
+    }
+}
+
+#if CONFIG_EREADER_SD_CD_LOW_WHEN_INSERTED
+#define SD_CD_PRESENT_LEVEL 0
+#else
+#define SD_CD_PRESENT_LEVEL 1
+#endif
 #endif
 
 /* Linked from EMBED_FILES demo.ebk */
@@ -253,7 +306,16 @@ esp_err_t storage_init(void)
     ESP_RETURN_ON_ERROR(mount_storage_littlefs(), TAG, "storage");
 
 #if CONFIG_EREADER_SD_ENABLE
-    if (mount_sd() != ESP_OK) {
+    sd_cd_init();
+    sd_hp_init(&s_hp, sd_has_cd(), sd_cd_level(), SD_CD_PRESENT_LEVEL, sd_now_ms());
+    esp_err_t sd_err = mount_sd();
+    sd_hp_mount_result(&s_hp, sd_now_ms(), sd_err == ESP_OK);
+    if (sd_has_cd()) {
+        ESP_LOGI(TAG, "SD card-detect GPIO%d level %d", CONFIG_EREADER_SD_CD_GPIO, s_hp.stable);
+    }
+    if (sd_err == ESP_OK) {
+        use_sd_for_books();
+    } else {
         use_littlefs_for_books();
     }
 #else
@@ -289,6 +351,80 @@ esp_err_t storage_get_status(storage_status_t *out)
         }
     }
     return ESP_OK;
+}
+
+#if CONFIG_EREADER_SD_ENABLE
+storage_sd_event_t storage_sd_poll(void)
+{
+    if (s_sd_pending != STORAGE_SD_NO_CHANGE || !s_lfs_storage_ok) {
+        return STORAGE_SD_NO_CHANGE; /* not initialised, or waiting for storage_sd_commit() */
+    }
+    int64_t now = sd_now_ms();
+    sd_hp_action_t act = sd_hp_step(&s_hp, now, sd_cd_level(), s_sd_ok);
+    if (act == SD_HP_CHECK) {
+        esp_err_t err = sdmmc_get_status(s_sd_card);
+        if (err == ESP_OK) {
+            return STORAGE_SD_NO_CHANGE;
+        }
+        ESP_LOGW(TAG, "SD card gone (%s, card-detect level %d)", esp_err_to_name(err),
+                 sd_cd_level());
+        sd_hp_card_lost(&s_hp, now);
+        /* From here on nothing may touch the card's files: books_dir still names the
+         * dead mount until storage_sd_commit(), so writes just fail. */
+        s_sd_ok = false;
+        s_sd_pending = STORAGE_SD_REMOVED;
+        return STORAGE_SD_REMOVED;
+    }
+    if (act == SD_HP_MOUNT) {
+        int64_t t0 = esp_timer_get_time();
+        esp_err_t err = mount_sd();
+        int64_t ms = (esp_timer_get_time() - t0) / 1000;
+        sd_hp_mount_result(&s_hp, sd_now_ms(), err == ESP_OK);
+        if (err != ESP_OK) {
+            ESP_LOGI(TAG, "SD mount attempt: %s in %lld ms (next in %lld ms)",
+                     esp_err_to_name(err), (long long)ms,
+                     s_hp.next_mount == SD_HP_NEVER ? -1LL
+                                                    : (long long)(s_hp.next_mount - sd_now_ms()));
+            return STORAGE_SD_NO_CHANGE;
+        }
+        ESP_LOGI(TAG, "SD card inserted, mounted in %lld ms", (long long)ms);
+        s_sd_pending = STORAGE_SD_INSERTED;
+        return STORAGE_SD_INSERTED;
+    }
+    return STORAGE_SD_NO_CHANGE;
+}
+
+void storage_sd_commit(void)
+{
+    storage_sd_event_t ev = s_sd_pending;
+    s_sd_pending = STORAGE_SD_NO_CHANGE;
+    if (ev == STORAGE_SD_REMOVED) {
+        if (s_sd_card) {
+            esp_err_t err = esp_vfs_fat_sdcard_unmount(SD_BASE, s_sd_card);
+            if (err != ESP_OK) {
+                ESP_LOGW(TAG, "SD unmount: %s", esp_err_to_name(err));
+            }
+            s_sd_card = NULL;
+        }
+        use_littlefs_for_books();
+    } else if (ev == STORAGE_SD_INSERTED) {
+        use_sd_for_books();
+    }
+}
+#else
+storage_sd_event_t storage_sd_poll(void)
+{
+    return STORAGE_SD_NO_CHANGE;
+}
+
+void storage_sd_commit(void)
+{
+}
+#endif
+
+bool storage_sd_mounted(void)
+{
+    return s_sd_ok;
 }
 
 const char *storage_books_dir(void)

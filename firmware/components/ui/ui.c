@@ -11,6 +11,7 @@
 #include "font.h"
 #include "font_data.h"
 #include "power.h"
+#include "sdkconfig.h"
 #include "transfer.h"
 
 static const char *TAG = "ui";
@@ -61,6 +62,11 @@ static const int k_clean_steps[] = {0, 5, 10, 20, 30, 50, 100}; /* menu cycle; 0
 static char s_shelf_open_err[72];
 static int64_t s_shelf_open_err_until_ms;
 static char s_shelf_loading_hint[72];
+/* Book on screen when the microSD card was pulled: reopened if the card comes back
+ * (with the page it was on, if that was not saved yet). */
+static char s_sd_lost_book[STORAGE_BOOK_ID_MAX];
+static uint32_t s_sd_lost_offset;
+static bool s_sd_lost_unsaved;
 static int64_t s_last_shelf_progress_us;
 static int64_t s_last_shelf_progress_log_us;
 #define UI_SHELF_PROGRESS_US (5 * 1000000LL)
@@ -692,6 +698,13 @@ static void render_bookshelf(ui_state_t *ui)
     hint_st.scale = ui_font(UI_PX_SMALL, 1);
     hint_st.fg = EPD_COLOR_BLACK;
     int hy = GFX_H - UI_FOOTER_H - font_cell_px(hint_st.scale) - 4;
+#if CONFIG_EREADER_SD_ENABLE
+    if (!storage_sd_mounted()) {
+        font_draw_text(g, UI_MARGIN_X, hy, "未检测到存储卡，插入后自动刷新", &hint_st,
+                       GFX_W - 2 * UI_MARGIN_X);
+        hy -= font_cell_px(hint_st.scale) + 4;
+    }
+#endif
     if (s_shelf_loading_hint[0]) {
         font_draw_text(g, UI_MARGIN_X, hy, s_shelf_loading_hint, &hint_st, GFX_W - 2 * UI_MARGIN_X);
         hy -= font_cell_px(hint_st.scale) + 4;
@@ -1504,6 +1517,7 @@ static esp_err_t load_book(ui_state_t *ui, const storage_book_info_t *book, cons
         return ESP_ERR_INVALID_ARG;
     }
     persist_progress(ui); /* previous book, if any, before its id is overwritten */
+    s_sd_lost_book[0] = '\0'; /* another book chosen: don't jump back on card insert */
     ui->progress_saved_valid = false;
     ui->progress_unsaved_turns = 0;
     ui->reading_id[0] = '\0';
@@ -2350,6 +2364,56 @@ static void handle_event(ui_state_t *ui, const input_event_t *ev)
     }
 }
 
+/*
+ * microSD pulled or put back (storage_sd_poll). Pulled: the open book's file is dead,
+ * so drop it without saving (the card is gone) and show the shelf, now on LittleFS as
+ * after a boot without a card. Put back: rescan, and return to the book that was on
+ * screen when the card was pulled, at the page it was on.
+ */
+static void handle_sd_change(ui_state_t *ui)
+{
+    storage_sd_event_t ev = storage_sd_poll();
+    if (ev == STORAGE_SD_NO_CHANGE) {
+        return;
+    }
+    bool in_book = ui->reading_id[0] && reader_has_body(&ui->rd) && screen_needs_book(ui->screen);
+    if (ev == STORAGE_SD_REMOVED) {
+        if (in_book) {
+            snprintf(s_sd_lost_book, sizeof(s_sd_lost_book), "%s", ui->reading_id);
+            s_sd_lost_offset = (uint32_t)ui->rd.text_offset;
+            s_sd_lost_unsaved = progress_dirty(ui);
+        }
+        ESP_LOGW(TAG, "SD card removed (book %s)", in_book ? ui->reading_id : "-");
+    } else {
+        /* A book opened from LittleFS is still readable: save it before the books dir
+         * moves to the card. */
+        persist_progress(ui);
+        ESP_LOGI(TAG, "SD card inserted");
+    }
+    clear_book(ui);
+    s_shelf_loading_hint[0] = '\0';
+    storage_sd_commit();
+
+    if (ev == STORAGE_SD_INSERTED && s_sd_lost_book[0]) {
+        char id[STORAGE_BOOK_ID_MAX];
+        memcpy(id, s_sd_lost_book, sizeof(id));
+        s_sd_lost_book[0] = '\0';
+        (void)ui_reload_books(ui);
+        if (shelf_find(ui, id) >= 0) {
+            if (s_sd_lost_unsaved) {
+                esp_err_t err = storage_save_progress(id, s_sd_lost_offset);
+                ESP_LOGI(TAG, "SD back: progress %s @%u: %s", id, (unsigned)s_sd_lost_offset,
+                         esp_err_to_name(err));
+            }
+            if (ui_open_book_by_id(ui, id) == ESP_OK) {
+                ESP_LOGI(TAG, "SD back: reopened %s", id);
+                return;
+            }
+        }
+    }
+    (void)ui_show_bookshelf(ui);
+}
+
 void ui_tick(ui_state_t *ui)
 {
     if (!ui) {
@@ -2381,6 +2445,12 @@ void ui_tick(ui_state_t *ui)
             (void)ui_exit_transfer(ui);
         }
         return;
+    }
+
+    /* Not in 传书 (returned above: the web server uses the books dir from its own task)
+     * nor 息屏 (deep sleep is next; the wake remounts from scratch). */
+    if (ui->screen != UI_SCREEN_BLANK && !ui->transfer_active) {
+        handle_sd_change(ui);
     }
 
     if (reader_index_pending(&ui->rd) && !ui->flush_pending &&
