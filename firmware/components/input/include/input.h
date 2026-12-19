@@ -44,7 +44,8 @@ void input_config_defaults(input_config_t *cfg);
 esp_err_t input_init(const input_config_t *cfg);
 
 /**
- * Poll keys; may return at most one event per call.
+ * Next key event, if any; at most one per call. Keys are sampled by a timer,
+ * so presses made while the caller was busy (a page refresh) are kept.
  * Call frequently from the app loop (~10–20 ms).
  */
 bool input_poll(input_event_t *out);
@@ -68,7 +69,7 @@ bool input_key_from_gpio_mask(uint64_t mask, input_key_t *out);
  */
 void input_inject_wake(input_key_t key);
 
-/** True while any key is physically down or still being tracked. */
+/** True while any key is down, still settling, or has events waiting. */
 bool input_any_down(void);
 
 #ifdef __cplusplus
