@@ -5,7 +5,7 @@ menu "eReader storage"
         default y
         help
             When enabled, storage tries SDMMC then falls back to LittleFS for books.
-            Pin map is draft until M2 wiring is finalized (docs §3.4).
+            Defaults match main board v0.2 (docs §3.4).
 
     config EREADER_SD_CLK_GPIO
         int "SDMMC CLK GPIO"

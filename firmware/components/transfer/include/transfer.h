@@ -47,7 +47,7 @@ typedef struct {
 
 /**
  * SoftAP TRANSFER_AP_SSID + HTTP at http://TRANSFER_AP_IP/
- * Serves LittleFS static page and docs §6 /api/ routes.
+ * Serves the embedded 传书 page (web/index.html, gzipped) and docs §6 /api/ routes.
  */
 esp_err_t transfer_start(const transfer_config_t *cfg);
 esp_err_t transfer_stop(void);

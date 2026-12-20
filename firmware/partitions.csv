@@ -1,7 +1,8 @@
 # N16R8V 16MB flash
-# - factory: app (font ~350KB GB2312+sample-books + WiFi SoftAP)
-# - web: LittleFS static transfer page
-# - storage: LittleFS books fallback when SD is absent
+# - factory: app (built-in 16 px font, Wi-Fi SoftAP, gzipped 传书 page embedded)
+# - web: LittleFS, still mounted but empty (the 传书 page is embedded in the app)
+# - storage: LittleFS /storage: native fonts, reading settings, lock image;
+#   books / progress / bookmarks when no SD card is present
 # Name,   Type, SubType,  Offset,   Size,     Flags
 nvs,      data, nvs,      0x9000,   0x6000,
 phy_init, data, phy,      0xf000,   0x1000,
