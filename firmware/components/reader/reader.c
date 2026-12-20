@@ -347,6 +347,24 @@ size_t reader_page_for_offset(const reader_t *rd, uint32_t off)
     return lo;
 }
 
+/* Last chapter whose start is <= off. A plain scan (at most READER_CHAPTERS_MAX entries, run
+ * once when the TOC opens) so an out-of-order TOC still lands on the nearest heading above. */
+size_t reader_chapter_for_offset(const reader_t *rd, uint32_t off)
+{
+    size_t best = 0;
+    uint32_t best_pos = 0;
+    bool found = false;
+    for (size_t i = 0; i < rd->chapter_count; i++) {
+        uint32_t pos = rd->chapters[i].text_pos;
+        if (pos <= off && (!found || pos >= best_pos)) {
+            best = i;
+            best_pos = pos;
+            found = true;
+        }
+    }
+    return best;
+}
+
 /* ---- Lazy pagination of streaming (file-backed) books ----------------------
  * Wrapping a 15 MB body takes minutes on ESP32-S3 + SD, so streaming books are
  * never paginated up front. The body is cut into sections: every TOC chapter
