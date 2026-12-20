@@ -436,6 +436,8 @@
     let jobs = [];
     let cancelFlag = false;
     let idSeq = 0;
+    /* every book id this page has handed out (see makeId) */
+    const issuedIds = new Set();
     let shelfBooks = [];
 
     function showScreen(name) {
@@ -641,10 +643,33 @@
       if (p >= 100) return "已读完";
       return "读到 " + p + "%";
     }
+    /* 32 random bits; crypto.getRandomValues works on plain http (only crypto.subtle needs https). */
+    function randomU32() {
+      try {
+        const r = new Uint32Array(1);
+        crypto.getRandomValues(r);
+        return r[0];
+      } catch (_) {
+        return Math.floor(Math.random() * 0x100000000) >>> 0;
+      }
+    }
+    /**
+     * Device file name for a new book: the ASCII part of the title plus 8 random hex digits.
+     * A Chinese title is all "_" here, so the random part alone has to tell books apart;
+     * it is checked against the ids on the reader and every id this page has handed out,
+     * so two books in one batch can never share a name (the second would overwrite the first).
+     */
     function makeId(name) {
       const base = (name || "book").replace(/\.[^.]+$/, "").replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 24);
-      idSeq = (idSeq + 1) & 0xffff;
-      return base + "-" + hex8(((Date.now() & 0xffff) << 16 | idSeq) >>> 0).slice(0, 6);
+      const taken = new Set(shelfBooks.map((b) => b && b.id));
+      for (;;) {
+        idSeq = (idSeq + 1) & 0xffff;
+        const id = base + "-" + hex8((randomU32() ^ idSeq) >>> 0);
+        if (!taken.has(id) && !issuedIds.has(id)) {
+          issuedIds.add(id);
+          return id;
+        }
+      }
     }
 
     /** UTF-16 by BOM, or by the NUL-byte pattern of mostly-ASCII BOM-less UTF-16. */
@@ -1856,6 +1881,7 @@
     /** Device error codes → wording a reader understands. */
     const ERROR_TEXT = {
       insufficient_space: "阅读器空间不足，请先删掉几本书",
+      id_exists: "阅读器上已有同名文件，请重新选择这本书再传",
       file_crc_mismatch: "传输出错，请点“继续上传”重试",
       chunk_crc_mismatch: "传输出错，请点“继续上传”重试",
       size_mismatch: "传输不完整，请点“继续上传”重试",
@@ -1918,7 +1944,7 @@
       }
     }
 
-    const NO_RETRY = /^(insufficient_space|not_ebk|begin_failed|bad_book_path|missing_fields|bad_crc32|bad_json)$/;
+    const NO_RETRY = /^(insufficient_space|id_exists|not_ebk|begin_failed|bad_book_path|missing_fields|bad_crc32|bad_json)$/;
 
     function sleep(ms) {
       return new Promise((resolve) => setTimeout(resolve, ms));

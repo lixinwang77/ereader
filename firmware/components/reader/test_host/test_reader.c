@@ -1294,6 +1294,48 @@ static void test_streaming_book_lazy_index(void)
     free(b.s);
 }
 
+
+/* The 传书 page deleted the streaming book while it was still open (or the card went):
+ * the background index stops instead of turning every byte into a page and a warning,
+ * and writes no cache file for the book that is gone. */
+static void test_index_stops_when_book_deleted(void)
+{
+    buf_t b = {0};
+    while (b.len <= READER_TEXT_RAM_MAX + 3 * 64 * 1024) {
+        make_book(&b, 10, 60);
+    }
+    write_ebk("gone", "删掉的书", b.s, b.len, NULL, 0);
+    free(b.s);
+
+    reader_t rd = {.layout = k_layout};
+    CHECK_EQ(reader_open(&rd, "gone", NULL, 0), ESP_OK);
+    CHECK(reader_is_lazy(&rd));
+    reader_goto(&rd, 0);
+    CHECK(reader_turn(&rd, +1));
+    CHECK(reader_index_pending(&rd));
+
+    char ebk[160], pages[176];
+    storage_book_path("gone", ebk, sizeof(ebk));
+    snprintf(pages, sizeof(pages), "%s/gone.pages", g_dir);
+    unlink(ebk);
+    unlink(pages);
+
+    int ticks = 0;
+    while (ticks < 1000 && reader_index_pending(&rd)) {
+        reader_index_tick(&rd);
+        ticks++;
+    }
+    CHECK(!reader_index_pending(&rd));
+    CHECK(ticks <= 2);
+    reader_lazy_pos_t pos;
+    reader_lazy_pos(&rd, &pos);
+    CHECK_EQ(pos.total, 0); /* never claimed to have counted the whole book */
+    reader_save_index(&rd);
+    struct stat st;
+    CHECK(stat(pages, &st) != 0);
+    reader_close(&rd);
+}
+
 int main(void)
 {
     snprintf(g_dir, sizeof(g_dir), "/tmp/reader-test-XXXXXX");
@@ -1344,6 +1386,7 @@ int main(void)
     RUN(test_ebk_toc);
     RUN(test_open_errors);
     RUN(test_streaming_book_lazy_index);
+    RUN(test_index_stops_when_book_deleted);
 
     remove_book("ram1");
     remove_book("cache1");

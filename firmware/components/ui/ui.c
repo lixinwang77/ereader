@@ -1336,6 +1336,11 @@ static void on_transfer_sta_change(int sta_count, void *user)
 
 esp_err_t ui_enter_transfer(ui_state_t *ui)
 {
+    /* The book read last stays loaded on the shelf (a big one keeps counting pages in
+     * the background). The 传书 page can delete or replace it, so save it and close it
+     * now; otherwise the indexer would keep reading a file that is gone. */
+    persist_progress(ui);
+    clear_book(ui);
     transfer_config_t cfg = {
         .on_committed = on_transfer_committed,
         .on_sta_change = on_transfer_sta_change,
