@@ -161,6 +161,7 @@ static void ram_reader(reader_t *rd, const char *text, size_t len, int lines)
     rd->layout = k_layout;
     rd->layout.lines = lines;
     rd_line_cache_reset();
+    rd_book_reset();
 }
 
 /* End of the page starting at 0. */
@@ -721,6 +722,149 @@ static void test_indented_block_joins_without_indent(void)
     free(b.s);
 }
 
+/* Newlines of text that reader_soft_break() joins. */
+static int joined_newlines(const char *text)
+{
+    reader_t rd;
+    ram_reader(&rd, text, strlen(text), 13);
+    int n = 0;
+    for (const char *p = strchr(text, '\n'); p; p = strchr(p + 1, '\n')) {
+        n += reader_soft_break(&rd, (uint32_t)(p - text)) != READER_NO_BREAK;
+    }
+    reader_close(&rd);
+    return n;
+}
+
+/* One paragraph per line of 5..64 CJK, uneven like a novel's: many paragraphs are longer
+ * than the ones around them, which the old local width rule took for wrapped lines. */
+static void make_par_per_line(buf_t *b, int paras, bool indent)
+{
+    for (int p = 0; p < paras; p++) {
+        if (indent) {
+            puts_(b, "　　");
+        }
+        rep(b, CJK, 5 + (p * 37) % 60);
+        puts_(b, "。\n");
+    }
+}
+
+static void test_par_per_line_never_joins(void)
+{
+    buf_t a = {0}, b = {0};
+    make_par_per_line(&a, 60, true);
+    make_par_per_line(&b, 60, false);
+    CHECK_EQ(joined_newlines(a.s), 0);
+    CHECK_EQ(joined_newlines(b.s), 0);
+    free(a.s);
+    free(b.s);
+}
+
+/* Hard-wrapped book (24 CJK a line), indented paragraphs: one that fits on a single full line is
+ * still its own paragraph when the next is indented too. */
+static void test_indented_par_after_full_line_breaks(void)
+{
+    buf_t b = {0};
+    for (int p = 0; p < 10; p++) {
+        puts_(&b, "　　");
+        rep(&b, CJK, 22);
+        puts_(&b, "\n");
+        rep(&b, CJK, 24);
+        puts_(&b, "\n");
+        rep(&b, CJK, 3 + p);
+        puts_(&b, "。\n");
+    }
+    size_t one_line = b.len;
+    puts_(&b, "　　");
+    rep(&b, CJK, 21);
+    puts_(&b, "。\n　　");
+    rep(&b, CJK, 22);
+    puts_(&b, "\n");
+    rep(&b, CJK, 10);
+    puts_(&b, "。\n");
+    /* Every wrap joins (2 per paragraph, 1 in the last); the one-line paragraph stays. */
+    CHECK_EQ(joined_newlines(b.s), 21);
+    reader_t rd;
+    ram_reader(&rd, b.s, b.len, 13);
+    uint32_t nl = (uint32_t)(strchr(b.s + one_line, '\n') - b.s);
+    CHECK_EQ(reader_soft_break(&rd, nl), READER_NO_BREAK);
+    reader_close(&rd);
+    free(b.s);
+}
+
+static void test_two_wrap_widths_join(void)
+{
+    /* Parts wrapped at 30, 35 and 40 CJK (no width has half the lines): still hard-wrapped. */
+    static const int widths[] = {30, 35, 40};
+    buf_t b = {0};
+    for (int part = 0; part < 3; part++) {
+        for (int p = 0; p < 4; p++) {
+            puts_(&b, "　　");
+            rep(&b, CJK, widths[part] - 2);
+            puts_(&b, "\n");
+            rep(&b, CJK, widths[part]);
+            puts_(&b, "\n");
+            rep(&b, CJK, 5);
+            puts_(&b, "。\n");
+        }
+    }
+    CHECK_EQ(joined_newlines(b.s), 24);
+    free(b.s);
+}
+
+static void test_unindented_pars_get_indent(void)
+{
+    const int scale = k_layout.font_scale;
+    buf_t b = {0};
+    puts_(&b, "第一章 开始\n");
+    make_par_per_line(&b, 12, false);
+    reader_t rd;
+    ram_reader(&rd, b.s, b.len, 13);
+    const char *second = strchr(b.s, '\n') + 1;
+    const char *third = strchr(second, '\n') + 1;
+    CHECK_EQ(reader_para_indent(&rd, 0, scale), 0); /* the heading */
+    CHECK_EQ(reader_para_indent(&rd, (uint32_t)(second - b.s), scale), 2 * scale);
+    CHECK_EQ(reader_para_indent(&rd, (uint32_t)(third - b.s), scale), 2 * scale);
+    CHECK_EQ(reader_para_indent(&rd, (uint32_t)(third - b.s) + CJK_BYTES, scale), 0);
+    /* The page wraps after the indent: a 12 + 2 cell first line (third line: 42 CJK). */
+    uint32_t p = (uint32_t)(third - b.s);
+    rd.layout.lines = 1;
+    CHECK_EQ(rd_paginate_one(&rd, p, (uint32_t)rd.text_len), p + 12 * CJK_BYTES);
+    reader_close(&rd);
+    free(b.s);
+
+    /* Paragraphs that carry their own indent get none added. */
+    buf_t c = {0};
+    make_par_per_line(&c, 12, true);
+    ram_reader(&rd, c.s, c.len, 13);
+    const char *l2 = strchr(c.s, '\n') + 1;
+    CHECK_EQ(reader_para_indent(&rd, (uint32_t)(l2 - c.s), scale), 0);
+    reader_close(&rd);
+    free(c.s);
+
+    /* Hard-wrapped and unindented: the paragraph start is indented, its wrapped lines are not
+     * starts at all. */
+    buf_t d = {0};
+    for (int i = 0; i < 10; i++) {
+        rep(&d, CJK, 25);
+        puts_(&d, "\n");
+        rep(&d, CJK, 25);
+        puts_(&d, "\n");
+        rep(&d, CJK, 4);
+        puts_(&d, "。\n\n");
+    }
+    ram_reader(&rd, d.s, d.len, 13);
+    const char *wrap = strchr(d.s, '\n') + 1;
+    const char *par2 = strstr(d.s, "\n\n") + 2;
+    CHECK_EQ(reader_para_indent(&rd, 0, scale), 2 * scale);
+    CHECK_EQ(reader_para_indent(&rd, (uint32_t)(wrap - d.s), scale), 0);
+    CHECK_EQ(reader_para_indent(&rd, (uint32_t)(par2 - d.s), scale), 2 * scale);
+    reader_close(&rd);
+    free(d.s);
+
+    /* A short text (fewer than 8 paragraphs) is left as written. */
+    CHECK_EQ(first_page_end("字字字字字字字字字字字字字字字字", 1), LINE_CHARS * CJK_BYTES);
+}
+
 static void test_non_cjk_lines_break(void)
 {
     buf_t a = {0};
@@ -1184,6 +1328,10 @@ int main(void)
     RUN(test_paragraph_end_breaks);
     RUN(test_indent_starts_paragraph);
     RUN(test_indented_block_joins_without_indent);
+    RUN(test_par_per_line_never_joins);
+    RUN(test_indented_par_after_full_line_breaks);
+    RUN(test_two_wrap_widths_join);
+    RUN(test_unindented_pars_get_indent);
     RUN(test_non_cjk_lines_break);
     RUN(test_crlf_wrapped_lines_join);
     RUN(test_first_line_joins);

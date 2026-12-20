@@ -21,6 +21,9 @@ typedef struct {
 /* reader_layout.c */
 const char *rd_text_at(reader_t *rd, uint32_t off);
 void rd_line_cache_reset(void);
+/** Forget / work out how the open book is laid out (hard-wrapped lines, paragraph indents). */
+void rd_book_reset(void);
+void rd_book_scan(reader_t *rd);
 bool rd_is_cjk_digit(uint32_t cp);
 bool rd_is_chapter_unit(uint32_t cp);
 /** Wrap one page starting at p; returns the offset after it (never past limit). */
