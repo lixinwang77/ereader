@@ -169,7 +169,7 @@ static bool boot_resume(ui_state_t *ui, bool after_low_battery)
  *   posterpll HEX           OTP PLL for the lock-screen poster (0 = dynamic)
  *   inv                     next fast refresh drives every pixel
  *   cleanevery [N]          show / set the black/white wash every N page turns (0 = off)
- *   sleep 0|1               disable / enable the idle sleep
+ *   sleep 0|1               disable / enable deep sleep (idle and POWER) until reboot
  *   bat                     battery voltage, charge and USB state
  *   lowbat                  run the low-battery path now (screen + sleep)
  */
