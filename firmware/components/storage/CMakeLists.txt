@@ -1,5 +1,5 @@
 idf_component_register(
-    SRCS "storage.c" "sd_hotplug.c"
+    SRCS "storage.c" "sd_hotplug.c" "font_file.c"
     INCLUDE_DIRS "include"
     REQUIRES
         fatfs

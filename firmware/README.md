@@ -8,12 +8,12 @@ ESP-IDF project for 合宙 **ESP32-S3 N16R8V** + Huawei panel `SE0398NZ07-FNG-A1
 
 | 用途 | 介质 | 说明 |
 |------|------|------|
-| 传书静态页 | **LittleFS** partition `web` (1MB) | 源码 `web/`；首次启动从固件内嵌种子写入 |
-| 原生字库 | LittleFS partition `storage` → `/storage/fonts` | **始终挂载**（有 SD 时书在卡上，字库仍在 Flash） |
+| 传书静态页 | 嵌在 app 固件里 | 源码 `web/index.html`，构建时 gzip 嵌入（`components/transfer/CMakeLists.txt`）；`web` LittleFS 分区（1MB）仍挂载，但现在不放东西 |
+| 原生字库 | LittleFS partition `storage` → `/storage/fonts` | **始终挂载**（有 SD 时书在卡上，字库仍在 Flash）；从传书网页「字库」上传安装，见 docs/字体.md §5 |
 | 书籍 `.ebk` | **SD / FATFS**（优先） | SDMMC 1-bit 草案脚：CLK=14 CMD=15 D0=16（避开 EPD 11/12/10/9/8/13） |
 | 书籍回退 | 同上 `storage` → `/storage/books` | 无卡或挂载失败时；`/api/info` 的 `storage` 字段标明 |
 
-SPIFFS 已弃用，不采用。完整书架仍属后续里程碑；本切片只把文件落到 `books/`。
+SPIFFS 已弃用，不采用。
 
 ## Main board v0.2
 
@@ -27,14 +27,14 @@ SPIFFS 已弃用，不采用。完整书架仍属后续里程碑；本切片只�
 ## Build & flash (Ubuntu)
 
 ```bash
-source ~/.espressif/v5.x/esp-idf/export.sh   # or your IDF install
+source ~/esp/esp-idf/export.sh   # ESP-IDF v6.1 (CI builds with espressif/idf:v6.1.1)
 cd firmware
 idf.py set-target esp32s3
 idf.py build
 idf.py -p /dev/ttyACM1 flash monitor
 ```
 
-Serial is usually the QinHeng CH343/CH9102 ACM device (`/dev/serial/by-id/usb-1a86_*`).
+On the 合宙 dev board the serial port is the QinHeng CH343/CH9102 ACM device (`/dev/serial/by-id/usb-1a86_*`); main board v0.2 uses the native USB-C port (see above).
 
 ## How to test SoftAP transfer
 
@@ -48,8 +48,10 @@ Serial is usually the QinHeng CH343/CH9102 ACM device (`/dev/serial/by-id/usb-1a
 curl http://192.168.7.1/api/info
 curl http://192.168.7.1/api/books
 
-# Upload a minimal .ebk via begin/chunk/commit (see web/index.html for CRC helpers).
-# Or use the page button “TXT 临时打成最小 .ebk” then upload.
+curl http://192.168.7.1/api/fonts
+
+# Upload a .ebk via begin/chunk/commit (see web/index.html for the CRC helpers),
+# or pick a .txt / .epub on the page: it converts in the browser and uploads.
 ```
 
 5. Panel (if e-ink init OK): **传书** screen in two steps: ① Wi-Fi name and password, ② page address with its QR code (no Wi-Fi join QR), status badge in the header (`等待连接` black frame, `已连接` white on black; black and white only, the fast refresh shows no yellow; a status change redraws the whole screen with the fast refresh), “此网络无法上网” tip (layout in `components/ui/ui_transfer.c`; host test `make -C firmware/components/ui/test_host` checks every line stays inside the margins, with and without font files); any key exits; 5 min idle (no keys / SoftAP / HTTP) auto-closes SoftAP.
@@ -66,11 +68,15 @@ curl http://192.168.7.1/api/books
 | POST | `/api/books/{id}/commit` | Verify size+CRC, require `EBK1` magic, rename into place |
 | GET | `/api/books/{id}/status` | Resume helper |
 | DELETE | `/api/books/{id}` | Delete book (+ placeholder cache/progress files) |
+| GET | `/api/books/{id}/meta` | Chapter offsets + saved progress (the page moves progress onto a replaced book) |
+| POST | `/api/books/{id}/progress` | JSON `{offset}` → `{id}.progress` |
 | GET | `/api/lockscreen` | `{custom, bytes, width, height}` — is a user lock image set |
 | PUT | `/api/lockscreen` | Body = packed 2bpp BWRY 552×768 (exactly 105984 bytes) → `/storage/lockscreen.bin` (temp file + rename) |
 | DELETE | `/api/lockscreen` | Remove it → default poster |
+| GET | `/api/fonts` | `{fonts:[{px,glyphs,size,pending}], free_bytes, total_bytes}` — font files in `/storage/fonts` and free space of the `storage` partition |
+| POST / PUT / POST / GET | `/api/fonts/{px}/begin`, `/chunk?offset=N`, `/commit`, `/status` | Upload `f{px}.bin` (8–64 px) like a book. Commit checks size, CRC and the `EFN1` header (`not_font` if wrong) and leaves `f{px}.new`; the UI task closes the open fonts and moves it over `f{px}.bin` (`components/storage/font_file.c`, host tests in `components/storage/test_host`). Books and progress are untouched |
 
-`protocol_version` is **1**. M7 will expand `web/` with full TXT→`.ebk` conversion; M6 page already exercises the chunked API and ships a temporary minimal packer for lab tests.
+`protocol_version` is **1**. The page converts TXT (encoding detection, clean-up, chapters) and EPUB to `.ebk` in the browser; see docs §8.
 
 ## EPD defaults (Kconfig)
 

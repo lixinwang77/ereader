@@ -39,6 +39,7 @@ static ext_font_t *s_cur = &s_slots[0];
 static uint32_t s_tick;
 #define s_ext (*s_cur)
 static uint64_t s_ext_fail_mask; /* bit px set: no file for that size */
+static uint64_t s_ext_ok_mask;   /* bit px set: file seen by font_ext_available() */
 
 static void *big_alloc(size_t n)
 {
@@ -180,7 +181,6 @@ static const uint8_t *ext_glyph(uint32_t cp)
 bool font_ext_available(int px)
 {
     /* Probe without switching the loaded size (the 字号 menu asks for all). */
-    static uint64_t ok_mask;
     if (px < FONT_EXT_MIN_PX || px > EXT_MAX_PX) {
         return false;
     }
@@ -188,7 +188,7 @@ bool font_ext_available(int px)
     for (int i = 0; i < EXT_SLOTS; i++) {
         open |= (s_slots[i].f && s_slots[i].px == px);
     }
-    if (open || (ok_mask & (1ULL << px))) {
+    if (open || (s_ext_ok_mask & (1ULL << px))) {
         return true;
     }
     if (s_ext_fail_mask & (1ULL << px)) {
@@ -200,8 +200,19 @@ bool font_ext_available(int px)
         return false;
     }
     fclose(f);
-    ok_mask |= 1ULL << px;
+    s_ext_ok_mask |= 1ULL << px;
     return true;
+}
+
+void font_ext_reset(void)
+{
+    for (int i = 0; i < EXT_SLOTS; i++) {
+        s_cur = &s_slots[i];
+        ext_close();
+    }
+    s_cur = &s_slots[0];
+    s_ext_fail_mask = 0;
+    s_ext_ok_mask = 0;
 }
 
 /* Built-in scale used when a native size is requested but missing. */

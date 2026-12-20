@@ -1156,6 +1156,21 @@ static esp_err_t flush_screen_mode(ui_state_t *ui, flush_mode_t mode)
     return err;
 }
 
+/* Native fonts replace the scaled 16 px font for the reading body: map an old (or
+ * no-font) ×1/×2/×3 setting onto 32/36/40 px when the file exists. True if it changed. */
+static bool adopt_native_font(ui_state_t *ui)
+{
+    if (ui->font_scale >= FONT_EXT_MIN_PX) {
+        return false;
+    }
+    int px = ui->font_scale <= 1 ? 32 : (ui->font_scale == 2 ? NATIVE_PX_DEFAULT : 40);
+    if (!font_ext_available(px)) {
+        return false;
+    }
+    ui->font_scale = px;
+    return true;
+}
+
 esp_err_t ui_init(ui_state_t *ui)
 {
     if (!ui) {
@@ -1183,14 +1198,7 @@ esp_err_t ui_init(ui_state_t *ui)
         ui->line_extra = s.line_extra;
         ui->clean_every = s.clean_every;
     }
-    /* Native fonts replace the scaled 16 px font for the reading body:
-     * map old ×1/×2/×3 settings onto 32/36/40 px when the files exist. */
-    if (ui->font_scale < FONT_EXT_MIN_PX) {
-        int px = ui->font_scale <= 1 ? 32 : (ui->font_scale == 2 ? NATIVE_PX_DEFAULT : 40);
-        if (font_ext_available(px)) {
-            ui->font_scale = px;
-        }
-    }
+    (void)adopt_native_font(ui);
     return ESP_OK;
 }
 
@@ -1320,6 +1328,16 @@ static void on_transfer_committed(const char *book_id, const char *title, size_t
     }
 }
 
+static void on_transfer_font(int px, void *user)
+{
+    ui_state_t *ui = user;
+    ESP_LOGI(TAG, "font f%d.bin uploaded", px);
+    /* Installing replaces files the font module may have open: do it on the UI task. */
+    if (ui) {
+        ui->transfer_fonts_dirty = true;
+    }
+}
+
 static void on_transfer_sta_change(int sta_count, void *user)
 {
     ui_state_t *ui = user;
@@ -1334,11 +1352,26 @@ static void on_transfer_sta_change(int sta_count, void *user)
 }
 
 
+/* A font file came in over 传书: close the open fonts, move the upload into place and
+ * redraw the transfer screen with it. A setting still on the built-in font moves to
+ * the native size (as at boot), so the next book opens with the new font. */
+static void install_uploaded_fonts(ui_state_t *ui)
+{
+    font_ext_reset();
+    int n = storage_fonts_install_pending();
+    ESP_LOGI(TAG, "installed %d uploaded font file(s)", n);
+    if (adopt_native_font(ui)) {
+        persist_settings(ui);
+    }
+    ui->transfer_status_dirty = true;
+}
+
 esp_err_t ui_enter_transfer(ui_state_t *ui)
 {
     transfer_config_t cfg = {
         .on_committed = on_transfer_committed,
         .on_sta_change = on_transfer_sta_change,
+        .on_font_committed = on_transfer_font,
         .user = ui,
     };
     esp_err_t err = transfer_start(&cfg);
@@ -1350,6 +1383,7 @@ esp_err_t ui_enter_transfer(ui_state_t *ui)
     ui->transfer_sta_count = transfer_get_sta_count();
     ui->transfer_status_dirty = false;
     ui->transfer_books_dirty = false;
+    ui->transfer_fonts_dirty = false;
     ui->last_input_ms = now_ms();
     ui->screen = UI_SCREEN_TRANSFER;
     return flush_screen_mode(ui, FLUSH_FAST);
@@ -1360,6 +1394,10 @@ esp_err_t ui_exit_transfer(ui_state_t *ui)
     if (ui->transfer_active) {
         (void)transfer_stop();
         ui->transfer_active = false;
+    }
+    if (ui->transfer_fonts_dirty) { /* uploaded just before leaving: install it now */
+        ui->transfer_fonts_dirty = false;
+        install_uploaded_fonts(ui);
     }
     ui->transfer_sta_count = 0;
     ui->transfer_status_dirty = false;
@@ -2125,6 +2163,10 @@ void ui_tick(ui_state_t *ui)
         if (ui->transfer_books_dirty) {
             ui->transfer_books_dirty = false;
             (void)ui_reload_books(ui);
+        }
+        if (ui->transfer_fonts_dirty) {
+            ui->transfer_fonts_dirty = false;
+            install_uploaded_fonts(ui);
         }
         if (ui->transfer_status_dirty) {
             /* Whole-screen fast refresh: the differential waveform only drives

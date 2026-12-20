@@ -20,6 +20,7 @@
 #include "esp_log.h"
 #include "esp_littlefs.h"
 #include "esp_vfs_fat.h"
+#include "font_file.h"
 #include "sdkconfig.h"
 #if CONFIG_EREADER_SD_ENABLE
 #include "driver/gpio.h"
@@ -38,6 +39,8 @@ static const char *TAG = "storage";
 #define META_EXT      ".meta"
 #define PART_EXT      ".part"
 #define EBK_EXT       ".ebk"
+#define FONT_DIR      LFS_BOOKS_BASE "/fonts"
+#define FONT_PATH_MAX 64
 
 typedef struct {
     size_t total;
@@ -277,6 +280,10 @@ esp_err_t storage_init(void)
 
     ESP_RETURN_ON_ERROR(mount_web_littlefs(), TAG, "web");
     ESP_RETURN_ON_ERROR(mount_storage_littlefs(), TAG, "storage");
+    /* A font uploaded just before a reset or sleep is still f<px>.new: no font is open
+     * yet, so put it in place now. */
+    (void)mkdir_p(FONT_DIR);
+    (void)storage_fonts_install_pending();
 
 #if CONFIG_EREADER_SD_ENABLE
     sd_cd_init();
@@ -1248,6 +1255,12 @@ static esp_err_t read_meta(const char *path, upload_meta_t *m)
 
 esp_err_t storage_cleanup_uploads(void)
 {
+    if (s_lfs_storage_ok) {
+        int fonts = font_file_cleanup_partials(FONT_DIR);
+        if (fonts > 0) {
+            ESP_LOGI(TAG, "removed %d unfinished font upload file(s)", fonts);
+        }
+    }
     DIR *d = opendir(s_tmp_dir);
     if (!d) {
         return ESP_OK;
@@ -1275,27 +1288,11 @@ esp_err_t storage_cleanup_uploads(void)
     return ESP_OK;
 }
 
-esp_err_t storage_upload_begin(const char *id, size_t total_size, uint32_t crc32, const char *title)
+/* ---- Upload steps shared by books ({id}.part → {id}.ebk) and fonts (f<px>.part → f<px>.new) ---- */
+
+static esp_err_t upload_begin_at(const char *part, const char *meta, size_t total_size,
+                                 uint32_t crc32, const char *title)
 {
-    if (!storage_valid_id(id) || total_size == 0 || total_size > MAX_UPLOAD) {
-        return ESP_ERR_INVALID_ARG;
-    }
-
-    storage_status_t st;
-    storage_get_status(&st);
-    /*
-     * total_bytes > 0 means the filesystem reported its size, so free_bytes is real —
-     * including 0 when the card/partition is full. (The old `free_bytes > 0` guard
-     * skipped the check exactly when storage was full.) If the size is unknown,
-     * let the upload proceed and fail at write time.
-     */
-    if (st.total_bytes > 0 && total_size + 4096 > st.free_bytes) {
-        return ESP_ERR_NO_MEM; /* mapped to insufficient_space by API */
-    }
-
-    char ebk[160], part[160], meta[160];
-    paths_for_id(id, ebk, sizeof(ebk), part, sizeof(part), meta, sizeof(meta));
-
     unlink(part);
     unlink(meta);
 
@@ -1310,27 +1307,22 @@ esp_err_t storage_upload_begin(const char *id, size_t total_size, uint32_t crc32
         .total = total_size,
         .crc32 = crc32,
     };
-    if (title && title[0]) {
+    if (title) {
         strncpy(m.title, title, sizeof(m.title) - 1);
-    } else {
-        strncpy(m.title, id, sizeof(m.title) - 1);
     }
     return write_meta(meta, &m);
 }
 
-esp_err_t storage_upload_chunk(const char *id, size_t offset, const uint8_t *data, size_t len,
-                               uint32_t chunk_crc32)
+static esp_err_t upload_chunk_at(const char *part, const char *meta, size_t offset,
+                                 const uint8_t *data, size_t len, uint32_t chunk_crc32)
 {
-    if (!storage_valid_id(id) || !data || len == 0 || len > (64 * 1024)) {
+    if (!data || len == 0 || len > (64 * 1024)) {
         return ESP_ERR_INVALID_ARG;
     }
     uint32_t got = crc32_update(0, data, len);
     if (got != chunk_crc32) {
         return ESP_ERR_INVALID_CRC;
     }
-
-    char ebk[160], part[160], meta[160];
-    paths_for_id(id, ebk, sizeof(ebk), part, sizeof(part), meta, sizeof(meta));
 
     upload_meta_t m;
     ESP_RETURN_ON_ERROR(read_meta(meta, &m), TAG, "meta");
@@ -1354,6 +1346,84 @@ esp_err_t storage_upload_chunk(const char *id, size_t offset, const uint8_t *dat
     return (wrote == len) ? ESP_OK : ESP_FAIL;
 }
 
+/* Received bytes of an upload in progress; ESP_ERR_NOT_FOUND if there is none. */
+static esp_err_t upload_progress_at(const char *part, const char *meta, size_t *received,
+                                    size_t *total)
+{
+    upload_meta_t m;
+    if (read_meta(meta, &m) != ESP_OK) {
+        return ESP_ERR_NOT_FOUND;
+    }
+    *total = m.total;
+    struct stat st;
+    if (stat(part, &st) == 0) {
+        *received = (size_t)st.st_size;
+    }
+    return ESP_OK;
+}
+
+/* Whole-file size + CRC against what begin announced. */
+static esp_err_t upload_verify_at(const char *part, const char *meta, size_t *len_out)
+{
+    upload_meta_t m;
+    ESP_RETURN_ON_ERROR(read_meta(meta, &m), TAG, "meta");
+
+    FILE *f = fopen(part, "rb");
+    if (!f) {
+        return ESP_ERR_NOT_FOUND;
+    }
+    size_t len = 0;
+    uint32_t crc = crc32_file(f, &len);
+    fclose(f);
+
+    if (len != m.total) {
+        ESP_LOGW(TAG, "commit size mismatch %s got=%u want=%u", part, (unsigned)len,
+                 (unsigned)m.total);
+        return ESP_ERR_INVALID_SIZE;
+    }
+    if (crc != m.crc32) {
+        ESP_LOGW(TAG, "commit crc mismatch %s got=%08lx want=%08lx", part,
+                 (unsigned long)crc, (unsigned long)m.crc32);
+        return ESP_ERR_INVALID_CRC;
+    }
+    *len_out = len;
+    return ESP_OK;
+}
+
+esp_err_t storage_upload_begin(const char *id, size_t total_size, uint32_t crc32, const char *title)
+{
+    if (!storage_valid_id(id) || total_size == 0 || total_size > MAX_UPLOAD) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    storage_status_t st;
+    storage_get_status(&st);
+    /*
+     * total_bytes > 0 means the filesystem reported its size, so free_bytes is real —
+     * including 0 when the card/partition is full. (The old `free_bytes > 0` guard
+     * skipped the check exactly when storage was full.) If the size is unknown,
+     * let the upload proceed and fail at write time.
+     */
+    if (st.total_bytes > 0 && total_size + 4096 > st.free_bytes) {
+        return ESP_ERR_NO_MEM; /* mapped to insufficient_space by API */
+    }
+
+    char ebk[160], part[160], meta[160];
+    paths_for_id(id, ebk, sizeof(ebk), part, sizeof(part), meta, sizeof(meta));
+    return upload_begin_at(part, meta, total_size, crc32, (title && title[0]) ? title : id);
+}
+
+esp_err_t storage_upload_chunk(const char *id, size_t offset, const uint8_t *data, size_t len,
+                               uint32_t chunk_crc32)
+{
+    if (!storage_valid_id(id)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    char ebk[160], part[160], meta[160];
+    paths_for_id(id, ebk, sizeof(ebk), part, sizeof(part), meta, sizeof(meta));
+    return upload_chunk_at(part, meta, offset, data, len, chunk_crc32);
+}
+
 esp_err_t storage_upload_status(const char *id, size_t *received, size_t *total, bool *exists)
 {
     if (!storage_valid_id(id) || !received || !total || !exists) {
@@ -1373,16 +1443,7 @@ esp_err_t storage_upload_status(const char *id, size_t *received, size_t *total,
         *total = (size_t)st.st_size;
         return ESP_OK;
     }
-
-    upload_meta_t m;
-    if (read_meta(meta, &m) != ESP_OK) {
-        return ESP_ERR_NOT_FOUND;
-    }
-    *total = m.total;
-    if (stat(part, &st) == 0) {
-        *received = (size_t)st.st_size;
-    }
-    return ESP_OK;
+    return upload_progress_at(part, meta, received, total);
 }
 
 esp_err_t storage_upload_commit(const char *id)
@@ -1393,30 +1454,11 @@ esp_err_t storage_upload_commit(const char *id)
     char ebk[160], part[160], meta[160];
     paths_for_id(id, ebk, sizeof(ebk), part, sizeof(part), meta, sizeof(meta));
 
-    upload_meta_t m;
-    ESP_RETURN_ON_ERROR(read_meta(meta, &m), TAG, "meta");
-
-    FILE *f = fopen(part, "rb");
-    if (!f) {
-        return ESP_ERR_NOT_FOUND;
-    }
     size_t len = 0;
-    uint32_t crc = crc32_file(f, &len);
-    fclose(f);
-
-    if (len != m.total) {
-        ESP_LOGW(TAG, "commit size mismatch id=%s got=%u want=%u", id, (unsigned)len,
-                 (unsigned)m.total);
-        return ESP_ERR_INVALID_SIZE;
-    }
-    if (crc != m.crc32) {
-        ESP_LOGW(TAG, "commit crc mismatch id=%s got=%08lx want=%08lx", id,
-                 (unsigned long)crc, (unsigned long)m.crc32);
-        return ESP_ERR_INVALID_CRC;
-    }
+    ESP_RETURN_ON_ERROR(upload_verify_at(part, meta, &len), TAG, "verify %s", id);
 
     /* Require EBK1 magic so half-baked TXT is rejected until M7 converter lands. */
-    f = fopen(part, "rb");
+    FILE *f = fopen(part, "rb");
     if (!f) {
         return ESP_FAIL;
     }
@@ -1434,6 +1476,151 @@ esp_err_t storage_upload_commit(const char *id)
     unlink(meta);
     ESP_LOGI(TAG, "committed %s (%u bytes)", ebk, (unsigned)len);
     return ESP_OK;
+}
+
+/* ---- Native fonts uploaded from the 传书 page (font_file.h) ---- */
+
+static bool font_px_ok(int px)
+{
+    return px >= FONT_FILE_PX_MIN && px <= FONT_FILE_PX_MAX;
+}
+
+static void font_paths(int px, char *part, char *meta, char *fresh, char *installed)
+{
+    (void)font_file_path(part, FONT_PATH_MAX, FONT_DIR, px, FONT_FILE_PART_EXT);
+    (void)font_file_path(meta, FONT_PATH_MAX, FONT_DIR, px, FONT_FILE_META_EXT);
+    (void)font_file_path(fresh, FONT_PATH_MAX, FONT_DIR, px, FONT_FILE_NEW_EXT);
+    (void)font_file_path(installed, FONT_PATH_MAX, FONT_DIR, px, FONT_FILE_EXT);
+}
+
+esp_err_t storage_fonts_space(size_t *free_bytes, size_t *total_bytes)
+{
+    size_t total = 0, used = 0;
+    *free_bytes = 0;
+    *total_bytes = 0;
+    if (!s_lfs_storage_ok) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    ESP_RETURN_ON_ERROR(esp_littlefs_info("storage", &total, &used), TAG, "littlefs info");
+    *total_bytes = total;
+    *free_bytes = total > used ? total - used : 0;
+    return ESP_OK;
+}
+
+size_t storage_list_fonts(storage_font_info_t *out, size_t max)
+{
+    font_file_info_t found[STORAGE_FONTS_MAX];
+    size_t n = font_file_list(FONT_DIR, found, STORAGE_FONTS_MAX);
+    if (n > STORAGE_FONTS_MAX) {
+        n = STORAGE_FONTS_MAX;
+    }
+    size_t k = 0;
+    for (size_t i = 0; i < n && k < max; i++, k++) {
+        out[k] = (storage_font_info_t){
+            .px = found[i].px,
+            .glyphs = found[i].glyphs,
+            .bytes = found[i].bytes,
+            .pending = found[i].pending,
+        };
+    }
+    return k;
+}
+
+esp_err_t storage_font_upload_begin(int px, size_t total_size, uint32_t crc32)
+{
+    if (!font_px_ok(px) || total_size <= FONT_FILE_HDR_BYTES || total_size > MAX_UPLOAD) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (!s_lfs_storage_ok || mkdir_p(FONT_DIR) != ESP_OK) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    char part[FONT_PATH_MAX], meta[FONT_PATH_MAX], fresh[FONT_PATH_MAX], inst[FONT_PATH_MAX];
+    font_paths(px, part, meta, fresh, inst);
+    /* An unfinished upload of this size gives its space back first. */
+    unlink(part);
+    unlink(meta);
+    size_t free_b = 0, total = 0;
+    if (storage_fonts_space(&free_b, &total) == ESP_OK && total > 0 &&
+        total_size + 8192 > free_b) {
+        return ESP_ERR_NO_MEM;
+    }
+    return upload_begin_at(part, meta, total_size, crc32, "");
+}
+
+esp_err_t storage_font_upload_chunk(int px, size_t offset, const uint8_t *data, size_t len,
+                                    uint32_t chunk_crc32)
+{
+    if (!font_px_ok(px)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    char part[FONT_PATH_MAX], meta[FONT_PATH_MAX], fresh[FONT_PATH_MAX], inst[FONT_PATH_MAX];
+    font_paths(px, part, meta, fresh, inst);
+    return upload_chunk_at(part, meta, offset, data, len, chunk_crc32);
+}
+
+esp_err_t storage_font_upload_status(int px, size_t *received, size_t *total, bool *exists)
+{
+    if (!font_px_ok(px) || !received || !total || !exists) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    *received = 0;
+    *total = 0;
+    *exists = false;
+    char part[FONT_PATH_MAX], meta[FONT_PATH_MAX], fresh[FONT_PATH_MAX], inst[FONT_PATH_MAX];
+    font_paths(px, part, meta, fresh, inst);
+    /* The size is usually installed already (replacing a font), so an upload in
+     * progress wins over the existing file. */
+    if (upload_progress_at(part, meta, received, total) == ESP_OK) {
+        return ESP_OK;
+    }
+    struct stat st;
+    if (stat(fresh, &st) == 0 || stat(inst, &st) == 0) {
+        *exists = true;
+        *received = (size_t)st.st_size;
+        *total = (size_t)st.st_size;
+        return ESP_OK;
+    }
+    return ESP_ERR_NOT_FOUND;
+}
+
+esp_err_t storage_font_upload_commit(int px, uint32_t *glyphs_out)
+{
+    if (!font_px_ok(px)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    char part[FONT_PATH_MAX], meta[FONT_PATH_MAX], fresh[FONT_PATH_MAX], inst[FONT_PATH_MAX];
+    font_paths(px, part, meta, fresh, inst);
+
+    size_t len = 0;
+    ESP_RETURN_ON_ERROR(upload_verify_at(part, meta, &len), TAG, "verify f%d", px);
+    font_file_err_t ferr = font_file_check(part, px, glyphs_out);
+    if (ferr != FONT_FILE_OK) {
+        ESP_LOGW(TAG, "f%d upload is not a %d px font file (check %d)", px, px, (int)ferr);
+        unlink(part);
+        unlink(meta);
+        return ESP_ERR_INVALID_ARG;
+    }
+    /* f<px>.bin may be open in the font module; the UI task swaps it in
+     * (storage_fonts_install_pending) after closing the fonts. */
+    unlink(fresh);
+    if (rename(part, fresh) != 0) {
+        return ESP_FAIL;
+    }
+    unlink(meta);
+    ESP_LOGI(TAG, "font f%d.bin uploaded (%u bytes), waiting to install", px, (unsigned)len);
+    return ESP_OK;
+}
+
+int storage_fonts_install_pending(void)
+{
+    if (!s_lfs_storage_ok) {
+        return 0;
+    }
+    int n = font_file_install_pending(FONT_DIR);
+    if (n > 0) {
+        ESP_LOGI(TAG, "installed %d uploaded font file(s) in %s", n, FONT_DIR);
+    }
+    return n;
 }
 
 #define LOCKSCREEN_TMP LFS_BOOKS_BASE "/lockscreen.tmp"

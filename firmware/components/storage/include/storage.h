@@ -143,10 +143,49 @@ esp_err_t storage_upload_chunk(const char *id, size_t offset, const uint8_t *dat
 esp_err_t storage_upload_status(const char *id, size_t *received, size_t *total, bool *exists);
 esp_err_t storage_upload_commit(const char *id);
 /**
- * Delete every unfinished upload (*.part / *.meta) in the temp dir. Called when a
+ * Delete every unfinished upload (books: *.part / *.meta in the temp dir; fonts:
+ * f*.part / f*.upl in /storage/fonts). Called when a
  * transfer session starts, so cancelled or abandoned uploads do not eat space forever.
  */
 esp_err_t storage_cleanup_uploads(void);
+
+/* ---- Native font files (docs/字体.md), uploaded from the 传书 page ---- */
+
+#define STORAGE_FONTS_MAX 16
+
+typedef struct {
+    int px;          /* pixel size: /storage/fonts/f<px>.bin */
+    uint32_t glyphs; /* characters in the file */
+    size_t bytes;
+    bool pending;    /* uploaded, installed at the next UI tick (or boot) */
+} storage_font_info_t;
+
+/** Free / total bytes of the `storage` partition, where fonts always live. */
+esp_err_t storage_fonts_space(size_t *free_bytes, size_t *total_bytes);
+
+/** Valid font files, smallest size first (pending uploads included). Returns the count. */
+size_t storage_list_fonts(storage_font_info_t *out, size_t max);
+
+/**
+ * Upload f<px>.bin like a book: begin (size + CRC32), chunks, commit. Books and
+ * progress are not touched. Commit checks size, CRC and the EFN1 header (pixel size,
+ * length, code point order; ESP_ERR_INVALID_ARG if it is not a px font file) and
+ * leaves the file as f<px>.new: the font module may have f<px>.bin open, so the UI
+ * task closes the fonts and calls storage_fonts_install_pending().
+ * status: an upload in progress reports its bytes; otherwise exists = the size is
+ * installed or pending.
+ */
+esp_err_t storage_font_upload_begin(int px, size_t total_size, uint32_t crc32);
+esp_err_t storage_font_upload_chunk(int px, size_t offset, const uint8_t *data, size_t len,
+                                    uint32_t chunk_crc32);
+esp_err_t storage_font_upload_status(int px, size_t *received, size_t *total, bool *exists);
+esp_err_t storage_font_upload_commit(int px, uint32_t *glyphs_out);
+
+/**
+ * Move uploaded fonts (f<px>.new) over the old files. No font file may be open
+ * (call font_ext_reset() first). Also runs once in storage_init(). Returns how many.
+ */
+int storage_fonts_install_pending(void);
 
 bool storage_valid_id(const char *id);
 

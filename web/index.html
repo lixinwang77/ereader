@@ -298,13 +298,14 @@
     .lock-actions > * { flex: 1; text-align: center; padding: 0.8rem 0.5rem; font-size: 0.95rem; }
     .lock-actions label.btn-soft { background: #efebe3; color: var(--ink); }
     .lock-actions.busy { opacity: 0.6; pointer-events: none; }
-    #lockFile { position: absolute; width: 1px; height: 1px; opacity: 0; overflow: hidden; clip: rect(0,0,0,0); }
-    #lockStatus {
+    #lockFile, #fontFile { position: absolute; width: 1px; height: 1px; opacity: 0; overflow: hidden; clip: rect(0,0,0,0); }
+    #lockStatus, #fontStatus {
       min-height: 1.1rem; margin: 0.65rem 0 0; font-size: 0.84rem; line-height: 1.4;
       color: var(--muted); text-align: center; white-space: pre-wrap;
     }
-    #lockStatus.err { color: var(--warn); }
-    #lockStatus.ok { color: var(--ok); }
+    #lockStatus.err, #fontStatus.err { color: var(--warn); }
+    #lockStatus.ok, #fontStatus.ok { color: var(--ok); }
+    .font-card code { font-size: 0.78rem; }
     #lockReset { margin-top: 0.7rem; }
   </style>
 </head>
@@ -366,6 +367,20 @@
       <input id="lockFile" type="file" accept="image/*" />
       <button type="button" class="link-cancel" id="lockReset">恢复默认海报</button>
       <p id="lockStatus" aria-live="polite"></p>
+    </section>
+
+    <section class="card lock-card font-card" id="fontCard" aria-label="字库">
+      <div class="storage-head">
+        <span class="label">字库</span>
+        <span class="usage" id="fontState">—</span>
+      </div>
+      <p class="storage-hint">装上字库，正文和菜单用清晰的原生字体；没装时是放大的 16 px 方块字。</p>
+      <p class="storage-hint">在电脑上用 <code>tools/gen_font_bin.py</code> 生成 f24.bin、f32.bin、f36.bin、f40.bin，在这里一次全选上传。书和阅读进度不受影响，以后换字库也一样。</p>
+      <div class="lock-actions" id="fontActions">
+        <label class="btn-soft" for="fontFile">选择字库文件</label>
+      </div>
+      <input id="fontFile" type="file" accept=".bin,application/octet-stream" multiple />
+      <p id="fontStatus" aria-live="polite"></p>
     </section>
 
     <p class="footer-tip">阅读器 5 分钟无操作会自动关闭热点</p>
@@ -684,6 +699,75 @@
       } catch (_) {}
       return utf8;
     }
+
+    /* <txt-clean> (tested by tools/test_txt_clean.mjs)
+       TXT clean-up before chapters are found (docs §8): one kind of line break, no BOM,
+       no trailing spaces, and no blank lines that only space out paragraphs (each would
+       take a whole line on the screen). Leading spaces / 　　 stay: they mark paragraphs
+       for the firmware's reflow of hard-wrapped lines (reader_soft_break). Blank lines
+       that end a multi-line paragraph (hard-wrapped books such as Project Gutenberg's)
+       stay too, one per gap, because they are the only paragraph mark there. */
+    const TXT_SPACING_SINGLE_MIN = 0.8; /* share of one-line paragraphs that means "spacing" */
+    function cleanTxt(text) {
+      const lines = String(text)
+        .replace(/\uFEFF/g, "")
+        .replace(/\r\n?|[\u2028\u2029\f\v]/g, "\n")
+        .split("\n")
+        .map((l) => l.replace(/[ \t\u3000\u00a0]+$/, ""));
+      /* blocks of text lines and the blank gaps between them */
+      const blocks = [];   /* line count of each text block */
+      const gaps = [];     /* blank lines before block i (0 for the first) */
+      let run = 0, blank = 0;
+      for (const l of lines) {
+        if (l === "") {
+          if (run) { blocks.push(run); run = 0; }
+          blank++;
+        } else {
+          if (!run) { gaps.push(blocks.length ? blank : 0); blank = 0; }
+          run++;
+        }
+      }
+      if (run) blocks.push(run);
+      const singles = blocks.filter((n) => n === 1).length;
+      const inner = gaps.slice(1).sort((a, b) => a - b); /* every gap between blocks is ≥ 1 */
+      /* Blank lines only space out one-line paragraphs: drop the usual gap, keep one blank
+         line where a gap is wider than usual (a scene break). */
+      const spacing = blocks.length >= 3 && singles >= blocks.length * TXT_SPACING_SINGLE_MIN;
+      const usual = inner.length ? inner[Math.floor(inner.length / 2)] : 0;
+      const out = [];
+      let b = 0;
+      for (let i = 0; i < lines.length;) {
+        if (lines[i] === "") { i++; continue; }
+        const g = gaps[b];
+        if (out.length && g > 0 && (!spacing || g > usual)) out.push("");
+        for (let k = 0; k < blocks[b]; k++) out.push(lines[i++]);
+        b++;
+      }
+      return out.join("\n");
+    }
+    /* </txt-clean> */
+
+    /* <font-file> (tested by tools/test_txt_clean.mjs)
+       Native font file f<px>.bin from tools/gen_font_bin.py ("EFN1", docs/字体.md §4).
+       Same checks as the device (font_file.c), so a wrong file is refused before upload. */
+    const FONT_PX_MIN = 8, FONT_PX_MAX = 64, FONT_GLYPHS_MAX = 70000;
+    function parseFontHeader(bytes, fileName) {
+      const name = String(fileName || "");
+      const fail = (why) => { throw new Error(name + "：" + why); };
+      if (bytes.length < 16 || bytes[0] !== 0x45 || bytes[1] !== 0x46 || bytes[2] !== 0x4e || bytes[3] !== 0x31) {
+        fail("不是字库文件（要用 tools/gen_font_bin.py 生成的 f24.bin、f36.bin 这类文件）");
+      }
+      const px = bytes[4] | (bytes[5] << 8);
+      const rowBytes = bytes[6] | (bytes[7] << 8);
+      const count = (bytes[8] | (bytes[9] << 8) | (bytes[10] << 16) | (bytes[11] << 24)) >>> 0;
+      if (px < FONT_PX_MIN || px > FONT_PX_MAX || rowBytes !== ((px + 7) >> 3)) fail("字号不对（支持 8～64 px）");
+      if (count < 1 || count > FONT_GLYPHS_MAX) fail("字数不对，文件可能坏了");
+      if (bytes.length !== 16 + count * 4 + count * rowBytes * px) fail("文件不完整，请重新生成");
+      const m = /^f(\d+)\.bin$/i.exec(name.replace(/^.*[\\/]/, ""));
+      if (m && Number(m[1]) !== px) fail("文件名是 " + m[1] + " px，内容却是 " + px + " px");
+      return { px, glyphs: count };
+    }
+    /* </font-file> */
 
     function detectChapters(text) {
       const titles = [];
@@ -1640,7 +1724,7 @@
             conflict: null,
           });
         } else {
-          const text = decodeText(buf);
+          const text = cleanTxt(decodeText(buf));
           let detected = detectChapters(text);
           let auto = false;
           if (!detected.titles.length) {
@@ -1860,6 +1944,7 @@
       chunk_crc_mismatch: "传输出错，请点“继续上传”重试",
       size_mismatch: "传输不完整，请点“继续上传”重试",
       not_ebk: "文件格式不对",
+      not_font: "阅读器认为这不是这个字号的字库文件",
       busy: "阅读器正忙，请稍后重试",
     };
     function friendlyError(msg) {
@@ -1918,7 +2003,7 @@
       }
     }
 
-    const NO_RETRY = /^(insufficient_space|not_ebk|begin_failed|bad_book_path|missing_fields|bad_crc32|bad_json)$/;
+    const NO_RETRY = /^(insufficient_space|not_ebk|not_font|begin_failed|bad_book_path|bad_font_path|missing_fields|bad_crc32|bad_json)$/;
 
     function sleep(ms) {
       return new Promise((resolve) => setTimeout(resolve, ms));
@@ -1950,7 +2035,7 @@
     async function uploadBytes(job, onProgress) {
       const bytes = job.payload;
       const total = bytes.length;
-      const base = "/api/books/" + encodeURIComponent(job.id);
+      const base = job.base || "/api/books/" + encodeURIComponent(job.id);
       if (job.fileCrc == null) job.fileCrc = crc32(bytes);
 
       let start = 0;
@@ -2723,6 +2808,81 @@
       } finally {
         setLockBusy(false);
       }
+    });
+
+    /* ---------- 字库: f<px>.bin uploads (same begin / chunk / commit as books) ---------- */
+    const fontCard = document.getElementById("fontCard");
+    const fontFile = document.getElementById("fontFile");
+    const fontActions = document.getElementById("fontActions");
+    const fontStatusEl = document.getElementById("fontStatus");
+    let fontBusy = false;
+
+    function setFontStatus(msg, kind) {
+      fontStatusEl.textContent = msg || "";
+      fontStatusEl.className = kind === "err" ? "err" : kind === "ok" ? "ok" : "";
+    }
+
+    function setFontBusy(on) {
+      fontBusy = on;
+      fontActions.classList.toggle("busy", on);
+      fontFile.disabled = on;
+      setBusy(on); /* no book import while a font goes up, and the other way round */
+    }
+
+    function showFonts(st) {
+      const list = (st && Array.isArray(st.fonts)) ? st.fonts : [];
+      document.getElementById("fontState").textContent = list.length
+        ? "已装 " + list.map((f) => f.px).join(" · ") + " px"
+        : "未安装";
+    }
+
+    async function loadFonts() {
+      const st = await api("/api/fonts");
+      showFonts(st);
+      return st;
+    }
+
+    fontFile.addEventListener("change", async () => {
+      const files = Array.prototype.slice.call(fontFile.files || [], 0);
+      fontFile.value = "";
+      if (!files.length || fontBusy || busy) return;
+      setFontBusy(true);
+      cancelFlag = false;
+      setFontStatus("正在检查文件…");
+      try {
+        const items = [];
+        for (const f of files) {
+          const bytes = new Uint8Array(await f.arrayBuffer());
+          const h = parseFontHeader(bytes, f.name);
+          if (items.some((it) => it.px === h.px)) throw new Error("选了两个 " + h.px + " px 的字库文件");
+          items.push({ px: h.px, bytes });
+        }
+        items.sort((a, b) => a.px - b.px);
+        const total = items.reduce((n, it) => n + it.bytes.length, 0);
+        let before = 0;
+        for (const it of items) {
+          const job = { base: "/api/fonts/" + it.px, payload: it.bytes, title: "" };
+          setFontStatus("正在上传 " + it.px + " px…");
+          await uploadBytes(job, (p) => {
+            const pct = Math.min(99, Math.floor(((before + p.sent) / total) * 100));
+            setFontStatus("正在上传 " + it.px + " px（共 " + pct + "%）…");
+          });
+          before += it.bytes.length;
+        }
+        await loadFonts().catch(() => {});
+        setFontStatus("已装好 " + items.map((it) => it.px).join("、") + " px，阅读器马上就会用上", "ok");
+      } catch (e) {
+        const msg = e && e.message ? e.message : String(e);
+        setFontStatus("没装上：" + friendlyError(msg), "err");
+        await loadFonts().catch(() => {});
+      } finally {
+        setFontBusy(false);
+      }
+    });
+
+    loadFonts().catch((e) => {
+      /* older firmware has no /api/fonts */
+      if (e && e.status === 404) fontCard.hidden = true;
     });
 
     api("/api/lockscreen").then(showLockState).catch((e) => {

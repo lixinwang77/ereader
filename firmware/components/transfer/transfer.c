@@ -1004,6 +1004,223 @@ static esp_err_t handle_books_dispatch(httpd_req_t *req)
     return send_err(req, 404, "not_found", req->uri);
 }
 
+/* ---- Native fonts: GET /api/fonts, /api/fonts/<px>/begin|chunk|commit|status ---- */
+
+static esp_err_t handle_fonts_list(httpd_req_t *req)
+{
+    transfer_touch_activity();
+    storage_font_info_t fonts[STORAGE_FONTS_MAX];
+    size_t n = storage_list_fonts(fonts, STORAGE_FONTS_MAX);
+    size_t free_b = 0, total = 0;
+    (void)storage_fonts_space(&free_b, &total);
+    cJSON *o = cJSON_CreateObject();
+    cJSON *arr = cJSON_AddArrayToObject(o, "fonts");
+    for (size_t i = 0; i < n && arr; i++) {
+        cJSON *f = cJSON_CreateObject();
+        if (!f) {
+            break;
+        }
+        cJSON_AddNumberToObject(f, "px", fonts[i].px);
+        cJSON_AddNumberToObject(f, "glyphs", fonts[i].glyphs);
+        cJSON_AddNumberToObject(f, "size", (double)fonts[i].bytes);
+        cJSON_AddBoolToObject(f, "pending", fonts[i].pending);
+        cJSON_AddItemToArray(arr, f);
+    }
+    cJSON_AddNumberToObject(o, "free_bytes", (double)free_b);
+    cJSON_AddNumberToObject(o, "total_bytes", (double)total);
+    return send_json(req, 200, o);
+}
+
+/* /api/fonts/<px>/<action> → px (8..64) and action; false if the shape is wrong. */
+static bool parse_font_path(const char *uri, int *px, char *action, size_t action_len)
+{
+    const char *prefix = "/api/fonts/";
+    if (strncmp(uri, prefix, strlen(prefix)) != 0) {
+        return false;
+    }
+    const char *p = uri + strlen(prefix);
+    int v = 0;
+    int digits = 0;
+    while (*p >= '0' && *p <= '9' && digits < 3) {
+        v = v * 10 + (*p - '0');
+        p++;
+        digits++;
+    }
+    if (digits == 0 || *p != '/') {
+        return false;
+    }
+    p++;
+    size_t n = strcspn(p, "?");
+    if (n == 0 || n >= action_len) {
+        return false;
+    }
+    memcpy(action, p, n);
+    action[n] = '\0';
+    *px = v;
+    return true;
+}
+
+static esp_err_t font_begin(httpd_req_t *req, int px)
+{
+    cJSON *body = NULL;
+    esp_err_t err = read_body_json(req, &body);
+    if (err != ESP_OK) {
+        return send_err(req, 400, "bad_json", esp_err_to_name(err));
+    }
+    cJSON *size_j = cJSON_GetObjectItem(body, "size");
+    cJSON *crc_j = cJSON_GetObjectItem(body, "crc32");
+    bool ok = cJSON_IsNumber(size_j);
+    uint32_t crc = 0;
+    if (cJSON_IsString(crc_j)) {
+        crc = parse_hex_u32(crc_j->valuestring, &ok);
+        ok = ok && cJSON_IsNumber(size_j);
+    } else if (cJSON_IsNumber(crc_j)) {
+        crc = (uint32_t)crc_j->valuedouble;
+    } else {
+        ok = false;
+    }
+    size_t size = ok ? (size_t)size_j->valuedouble : 0;
+    cJSON_Delete(body);
+    if (!ok) {
+        return send_err(req, 400, "missing_fields", "need size and crc32");
+    }
+    if (xSemaphoreTake(s_lock, pdMS_TO_TICKS(5000)) != pdTRUE) {
+        return send_err(req, 503, "busy", NULL);
+    }
+    err = storage_font_upload_begin(px, size, crc);
+    xSemaphoreGive(s_lock);
+    if (err == ESP_ERR_NO_MEM) {
+        return send_err(req, 507, "insufficient_space", NULL);
+    }
+    if (err != ESP_OK) {
+        return send_err(req, 400, "begin_failed", esp_err_to_name(err));
+    }
+    ESP_LOGI(TAG, "font begin f%d size=%u", px, (unsigned)size);
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "ok", true);
+    cJSON_AddNumberToObject(o, "px", px);
+    cJSON_AddNumberToObject(o, "size", (double)size);
+    return send_json(req, 200, o);
+}
+
+static esp_err_t font_chunk(httpd_req_t *req, int px)
+{
+    char query[96] = {0};
+    char offset_s[16] = {0};
+    char crc_s[16] = {0};
+    if (httpd_req_get_url_query_str(req, query, sizeof(query)) != ESP_OK ||
+        httpd_query_key_value(query, "offset", offset_s, sizeof(offset_s)) != ESP_OK) {
+        return send_err(req, 400, "missing_offset", NULL);
+    }
+    size_t offset = (size_t)strtoul(offset_s, NULL, 10);
+    bool crc_ok = false;
+    uint32_t chunk_crc = 0;
+    if (httpd_req_get_hdr_value_str(req, "X-CRC32", crc_s, sizeof(crc_s)) == ESP_OK ||
+        httpd_query_key_value(query, "crc32", crc_s, sizeof(crc_s)) == ESP_OK) {
+        chunk_crc = parse_hex_u32(crc_s, &crc_ok);
+    }
+    if (!crc_ok) {
+        return send_err(req, 400, "missing_chunk_crc32", "set X-CRC32 or ?crc32=");
+    }
+    uint8_t *data = NULL;
+    size_t len = 0;
+    esp_err_t err = read_body_raw(req, &data, &len);
+    if (err != ESP_OK) {
+        return send_err(req, 400, "bad_body", esp_err_to_name(err));
+    }
+    if (xSemaphoreTake(s_lock, pdMS_TO_TICKS(15000)) != pdTRUE) {
+        free(data);
+        return send_err(req, 503, "busy", NULL);
+    }
+    err = storage_font_upload_chunk(px, offset, data, len, chunk_crc);
+    xSemaphoreGive(s_lock);
+    free(data);
+    if (err == ESP_ERR_INVALID_CRC) {
+        return send_err(req, 400, "chunk_crc_mismatch", NULL);
+    }
+    if (err != ESP_OK) {
+        return send_err(req, 400, "chunk_failed", esp_err_to_name(err));
+    }
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "ok", true);
+    cJSON_AddNumberToObject(o, "offset", (double)offset);
+    cJSON_AddNumberToObject(o, "bytes", (double)len);
+    return send_json(req, 200, o);
+}
+
+static esp_err_t font_commit(httpd_req_t *req, int px)
+{
+    if (xSemaphoreTake(s_lock, pdMS_TO_TICKS(15000)) != pdTRUE) {
+        return send_err(req, 503, "busy", NULL);
+    }
+    uint32_t glyphs = 0;
+    esp_err_t err = storage_font_upload_commit(px, &glyphs);
+    xSemaphoreGive(s_lock);
+    if (err == ESP_ERR_INVALID_CRC) {
+        return send_err(req, 400, "file_crc_mismatch", NULL);
+    }
+    if (err == ESP_ERR_INVALID_SIZE) {
+        return send_err(req, 400, "size_mismatch", NULL);
+    }
+    if (err == ESP_ERR_INVALID_ARG) {
+        return send_err(req, 400, "not_font", "not an EFN1 font file of this pixel size");
+    }
+    if (err != ESP_OK) {
+        return send_err(req, 400, "commit_failed", esp_err_to_name(err));
+    }
+    if (s_cfg.on_font_committed) {
+        s_cfg.on_font_committed(px, s_cfg.user);
+    }
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "ok", true);
+    cJSON_AddNumberToObject(o, "px", px);
+    cJSON_AddNumberToObject(o, "glyphs", glyphs);
+    return send_json(req, 200, o);
+}
+
+static esp_err_t font_status(httpd_req_t *req, int px)
+{
+    size_t received = 0, total = 0;
+    bool exists = false;
+    esp_err_t err = storage_font_upload_status(px, &received, &total, &exists);
+    if (err == ESP_ERR_NOT_FOUND) {
+        return send_err(req, 404, "not_found", NULL);
+    }
+    if (err != ESP_OK) {
+        return send_err(req, 400, "status_failed", esp_err_to_name(err));
+    }
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddNumberToObject(o, "px", px);
+    cJSON_AddNumberToObject(o, "received", (double)received);
+    cJSON_AddNumberToObject(o, "size", (double)total);
+    cJSON_AddBoolToObject(o, "complete", exists);
+    return send_json(req, 200, o);
+}
+
+static esp_err_t handle_fonts_dispatch(httpd_req_t *req)
+{
+    transfer_touch_activity();
+    ESP_LOGI(TAG, "HTTP method=%d %s", (int)req->method, req->uri);
+    int px = 0;
+    char action[16];
+    if (!parse_font_path(req->uri, &px, action, sizeof(action))) {
+        return send_err(req, 400, "bad_font_path", req->uri);
+    }
+    if (req->method == HTTP_GET && !strcmp(action, "status")) {
+        return font_status(req, px);
+    }
+    if (req->method == HTTP_POST && !strcmp(action, "begin")) {
+        return font_begin(req, px);
+    }
+    if (req->method == HTTP_PUT && !strcmp(action, "chunk")) {
+        return font_chunk(req, px);
+    }
+    if (req->method == HTTP_POST && !strcmp(action, "commit")) {
+        return font_commit(req, px);
+    }
+    return send_err(req, 404, "not_found", req->uri);
+}
+
 /* ---- Lock-screen image: GET status / PUT raw packed frame / DELETE → default poster ---- */
 
 static esp_err_t send_lockscreen_state(httpd_req_t *req)
@@ -1083,7 +1300,7 @@ static httpd_handle_t start_httpd(void)
     /* Shorter than default so stalled SoftAP POSTs fail fast (see TRANSFER_RECV_TIMEOUT_MAX). */
     config.recv_wait_timeout = 5;
     config.send_wait_timeout = 10;
-    config.max_uri_handlers = 16;
+    config.max_uri_handlers = 20;
     /* Phones open several sockets; keep low + LRU purge so SoftAP stays responsive. */
     config.max_open_sockets = 4;
     /* Heap books[] alone is not enough — handlers + cJSON still need headroom. */
@@ -1110,6 +1327,13 @@ static httpd_handle_t start_httpd(void)
         .uri = "/api/lockscreen", .method = HTTP_PUT, .handler = handle_lockscreen};
     const httpd_uri_t lock_del = {
         .uri = "/api/lockscreen", .method = HTTP_DELETE, .handler = handle_lockscreen};
+    const httpd_uri_t fonts = {.uri = "/api/fonts", .method = HTTP_GET, .handler = handle_fonts_list};
+    const httpd_uri_t font_wild_get = {
+        .uri = "/api/fonts/*", .method = HTTP_GET, .handler = handle_fonts_dispatch};
+    const httpd_uri_t font_wild_post = {
+        .uri = "/api/fonts/*", .method = HTTP_POST, .handler = handle_fonts_dispatch};
+    const httpd_uri_t font_wild_put = {
+        .uri = "/api/fonts/*", .method = HTTP_PUT, .handler = handle_fonts_dispatch};
     const httpd_uri_t root = {.uri = "/", .method = HTTP_GET, .handler = handle_static};
     const httpd_uri_t static_wild = {.uri = "/*", .method = HTTP_GET, .handler = handle_static};
 
@@ -1122,12 +1346,17 @@ static httpd_handle_t start_httpd(void)
     httpd_register_uri_handler(s_httpd, &lock_get);
     httpd_register_uri_handler(s_httpd, &lock_put);
     httpd_register_uri_handler(s_httpd, &lock_del);
+    httpd_register_uri_handler(s_httpd, &fonts);
+    httpd_register_uri_handler(s_httpd, &font_wild_get);
+    httpd_register_uri_handler(s_httpd, &font_wild_post);
+    httpd_register_uri_handler(s_httpd, &font_wild_put);
     httpd_register_uri_handler(s_httpd, &root);
     httpd_register_uri_handler(s_httpd, &static_wild);
 
     ESP_LOGI(TAG, "HTTP :80 — GET /  GET /api/info|/api/books  "
                   "POST/PUT begin|chunk|commit|status  DELETE /api/books/{id}  "
-                  "GET/PUT/DELETE /api/lockscreen");
+                  "GET/PUT/DELETE /api/lockscreen  GET /api/fonts  "
+                  "POST/PUT /api/fonts/{px}/begin|chunk|commit|status");
     return s_httpd;
 }
 
