@@ -4,9 +4,9 @@
  *
  * Power / resume (docs §4–5):
  *   - Cold boot → reopen the last-read book at its saved offset (else bookshelf).
- *   - Idle for CONFIG_EREADER_DEEP_SLEEP_IDLE_MS → snapshot UI to RTC memory,
- *     flush progress, deep sleep with the page left on the e-ink; any key wakes.
- *   - 息屏 (POWER) → lock poster, then deep sleep with only POWER as wake source.
+ *   - 息屏 (POWER) → lock poster, then deep sleep with only POWER as wake source
+ *     (always, unless the debug build option EREADER_DEBUG_NO_SLEEP is set).
+ *   - Idle for CONFIG_EREADER_DEEP_SLEEP_IDLE_MS (default 1 min) → same as 息屏.
  *   - Wake → rebuild UI from RTC without redrawing, then replay the wake key.
  *   - Battery low (no USB) → save progress, low-battery screen, deep sleep with
  *     only POWER as wake source. POWER wakes it once charged (or on USB) and
@@ -372,6 +372,7 @@ void app_main(void)
     }
     power_rtc_clear();
 
+    const bool sleep_enabled = power_sleep_enabled();
     const uint32_t idle_sleep_ms = power_idle_sleep_ms();
     int64_t last_activity = now_ms();
 
@@ -395,12 +396,13 @@ void app_main(void)
             last_activity = now_ms();
         }
 
-        if (idle_sleep_ms > 0 && !s_bench_nosleep && ui_can_sleep(ui) && !input_any_down()) {
+        if (sleep_enabled && !s_bench_nosleep && ui_can_sleep(ui) && !input_any_down()) {
             if (ui->screen == UI_SCREEN_BLANK) {
-                /* 息屏: poster is already on the panel; only POWER may wake. */
+                /* 息屏: poster is already on the panel; only POWER may wake.
+                 * Not tied to the idle timeout: POWER must always sleep. */
                 enter_deep_sleep(ui, true);
                 last_activity = now_ms();
-            } else if (now_ms() - last_activity >= (int64_t)idle_sleep_ms) {
+            } else if (idle_sleep_ms > 0 && now_ms() - last_activity >= (int64_t)idle_sleep_ms) {
                 /* Idle: same as pressing POWER — show the lock-screen poster, then
                  * the 息屏 branch above puts us to sleep (POWER wakes, back to the page). */
                 ESP_LOGI(TAG, "idle %u ms → 息屏", (unsigned)idle_sleep_ms);

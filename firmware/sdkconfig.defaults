@@ -33,5 +33,6 @@ CONFIG_EREADER_SD_ENABLE=y
 # Long-press threshold for all four keys (Home long = back to shelf).
 CONFIG_EREADER_KEY_LONG_MS=500
 
-# Keep USB serial visible while debugging (no idle 息屏 → deep sleep).
-CONFIG_EREADER_DEEP_SLEEP_ENABLE=n
+# Idle 息屏 and POWER both deep sleep (Kconfig defaults). To keep the USB serial
+# port while debugging, set CONFIG_EREADER_DEBUG_NO_SLEEP=y in your local sdkconfig
+# (menuconfig → eReader power), or send `sleep 0` on the bench console.

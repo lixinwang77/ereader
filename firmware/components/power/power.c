@@ -166,9 +166,18 @@ void power_rtc_clear(void)
     memset(&s_rtc, 0, sizeof(s_rtc));
 }
 
+bool power_sleep_enabled(void)
+{
+#if CONFIG_EREADER_DEBUG_NO_SLEEP
+    return false;
+#else
+    return true;
+#endif
+}
+
 uint32_t power_idle_sleep_ms(void)
 {
-#if CONFIG_EREADER_DEEP_SLEEP_ENABLE
+#if CONFIG_EREADER_IDLE_SLEEP_ENABLE && !CONFIG_EREADER_DEBUG_NO_SLEEP
     return (uint32_t)CONFIG_EREADER_DEEP_SLEEP_IDLE_MS;
 #else
     return 0;

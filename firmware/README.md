@@ -131,13 +131,19 @@ TOC: EBK chapter table when `chapter_cnt ≥ 2`; else heuristic lines matching `
 | Event | Behaviour |
 |-------|-----------|
 | Cold boot (USB plug / reset) | Reopens the last-read book (`last_book.txt` in the books dir) at its saved `{id}.progress` offset; bookshelf if none / missing |
-| Idle `CONFIG_EREADER_DEEP_SLEEP_IDLE_MS` (default 8 s) | Flush dirty progress → snapshot screen / book id / offset / cursors to RTC slow memory → deep sleep, page stays on e-ink. ext1 wake on **any** key (GPIO 4–7, any-low, internal pull-ups held) |
-| POWER (息屏) | Lock poster (OTP full) → deep sleep with **only POWER** as ext1 source |
-| Wake | Rebuild UI from RTC **without** redrawing, then replay the wake key as a press (short if already released, long-press logic if still held) |
+| POWER (息屏) | Flush dirty progress → lock poster (OTP full) → snapshot screen / book id / offset / cursors to RTC slow memory → deep sleep with **only POWER** as ext1 source (internal pull-up held). Always sleeps, whatever the idle setting |
+| Idle `CONFIG_EREADER_DEEP_SLEEP_IDLE_MS` (default 1 min) | Same as pressing POWER: lock poster → deep sleep, only POWER wakes |
+| Wake (POWER) | Rebuild UI from RTC **without** redrawing, then replay POWER as a press, which brings back the screen and page shown before 息屏 |
+| Battery low, no USB | Save progress → low-battery screen → deep sleep, only POWER wakes (once charged or on USB); see the battery note above |
 
 No sleep while in 传书 (SoftAP), while a coalesced redraw is pending, or while a key is held.
 Page turns keep the offset in RAM/RTC and write `{id}.progress` once before sleep / on leaving the book (docs §5 + risk table: merge writes).
-Disable with `menuconfig → eReader power → Enter deep sleep when idle` for serial debugging.
+Deep sleep drops the native USB serial port. `menuconfig → eReader power`:
+- `Go to sleep by itself when idle` (`EREADER_IDLE_SLEEP_ENABLE`, default on) turns only the idle timeout off; POWER still sleeps.
+- `Debug: never deep sleep` (`EREADER_DEBUG_NO_SLEEP`, default off) keeps the chip awake on POWER and idle too, for serial debugging; POWER then only shows the poster. Low-battery sleep is unaffected.
+- Bench console `sleep 0` does the same as the debug option until the next boot.
+
+An old local `sdkconfig` from before this option was renamed (it had `EREADER_DEEP_SLEEP_ENABLE`) picks up the new defaults by itself; set the debug option again if you relied on staying awake.
 
 字号 labels: 小 32 / 中 36 / 大 40 (native fonts in `/storage/fonts`, see docs/字体.md); without font files 小/中/大 = built-in 16 px × 1/2/3. 行距: 紧/标准/宽/更宽. 清屏: 关/每5/10/20/30/50/100页.
 
