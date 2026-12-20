@@ -142,7 +142,9 @@ static void shelf_open_err_clear(void)
 
 static void shelf_open_err_set(esp_err_t err, uint32_t text_len)
 {
-    if (err == ESP_ERR_INVALID_SIZE) {
+    if (err == READER_ERR_EMPTY) {
+        snprintf(s_shelf_open_err, sizeof(s_shelf_open_err), "这本书是空的");
+    } else if (err == ESP_ERR_INVALID_SIZE) {
         snprintf(s_shelf_open_err, sizeof(s_shelf_open_err),
                  "正文过大(限%uMB)", (unsigned)(READER_TEXT_STREAM_MAX / (1024u * 1024u)));
     } else if (err == ESP_ERR_NO_MEM) {
@@ -508,6 +510,13 @@ static void persist_progress(ui_state_t *ui)
         return;
     }
     esp_err_t err = storage_save_progress(ui->reading_id, (uint32_t)ui->rd.text_offset);
+    if (err == ESP_ERR_NOT_FOUND) {
+        /* The book file is gone: nothing to keep, and no point retrying. */
+        ui->progress_saved_offset = ui->rd.text_offset;
+        ui->progress_saved_valid = true;
+        ui->progress_unsaved_turns = 0;
+        return;
+    }
     if (err != ESP_OK) {
         /* Keep dirty; retry after another idle period (or on exit), not every tick. */
         ESP_LOGW(TAG, "save progress: %s", esp_err_to_name(err));

@@ -423,6 +423,8 @@
     /* Long web novels run to thousands of chapters. Keep in sync with UI_CHAPTERS_MAX (ui.c)
        and TRANSFER_META_CHAPTERS_MAX (transfer.c). */
     const CHAPTERS_MAX = 10000;
+    /* Largest .ebk the reader takes (storage MAX_UPLOAD, reader READER_TEXT_STREAM_MAX). */
+    const BOOK_MAX_BYTES = 16 * 1024 * 1024;
     /* Special sections (序章, 楔子, 番外二, 后记 …) count only when they open a short line
        of their own, so a sentence that merely starts with 尾声 is not a chapter. */
     const CHAPTER_KW = "序章|序幕|序言|前言|楔子|引子|番外篇|番外|外传|外傳|尾声|尾聲|终章|終章|后记|後記|完本感言";
@@ -1694,6 +1696,18 @@
       return { textLen: null, chapters: meta.chapters || { titles: [], offsets: [] }, title: meta.title };
     }
 
+    /* Size of the .ebk that packEbk() will make, without building it (title may change
+     * later on the confirm screen, so leave room for a long one). */
+    function ebkSizeEstimate(text, chapters, author) {
+      const enc = new TextEncoder();
+      let n = 4 + 2 + 2 + 2 + 1024 + 2 + enc.encode(author || "").length + 20;
+      for (const t of (chapters && chapters.titles) || []) n += 6 + enc.encode(t).length;
+      return n + enc.encode(text).length;
+    }
+    function tooBigReason(bytes) {
+      return "有 " + formatSize(bytes) + "，阅读器最多能放 16 MB 的书，可以拆成几本再传";
+    }
+
     async function prepareDrafts(fileList) {
       const files = Array.prototype.slice.call(fileList || [], 0);
       const drafts = [];
@@ -1716,6 +1730,11 @@
             drafts.failed.push({ name: file.name, reason });
             continue;
           }
+          const epubBytes = ebkSizeEstimate(book.text, book.chapters, book.author);
+          if (epubBytes > BOOK_MAX_BYTES) {
+            drafts.failed.push({ name: file.name, reason: tooBigReason(epubBytes) });
+            continue;
+          }
           drafts.push({
             kind: "txt",
             format: "epub",
@@ -1734,6 +1753,14 @@
         } else if (ext === "ebk" || isEbkMagic(buf)) {
           if (ext === "ebk" && !isEbkMagic(buf)) throw new Error("不是有效的 .ebk 文件：" + file.name);
           const meta = parseEbkMeta(buf);
+          if (buf.length > BOOK_MAX_BYTES) {
+            drafts.failed.push({ name: file.name, reason: tooBigReason(buf.length) });
+            continue;
+          }
+          if (meta && !meta.textLen) {
+            drafts.failed.push({ name: file.name, reason: "这本书没有正文" });
+            continue;
+          }
           const chapters = meta && meta.chapters && meta.chapters.titles.length
             ? meta.chapters
             : { titles: [], offsets: [] };
@@ -1750,11 +1777,20 @@
           });
         } else {
           const text = cleanTxt(decodeText(buf));
+          if (!text.trim()) {
+            drafts.failed.push({ name: file.name, reason: "文件是空的，没有文字" });
+            continue;
+          }
           let detected = detectChapters(text);
           let auto = false;
           if (!detected.titles.length) {
             detected = autoSplitChapters(text);
             auto = true;
+          }
+          const txtBytes = ebkSizeEstimate(text, detected, "");
+          if (txtBytes > BOOK_MAX_BYTES) {
+            drafts.failed.push({ name: file.name, reason: tooBigReason(txtBytes) });
+            continue;
           }
           drafts.push({
             kind: "txt",
@@ -1966,6 +2002,8 @@
     const ERROR_TEXT = {
       insufficient_space: "阅读器空间不足，请先删掉几本书",
       id_exists: "阅读器上已有同名文件，请重新选择这本书再传",
+      too_large: "书太大了，阅读器最多能放 16 MB 的书",
+      begin_failed: "阅读器没接收这本书，请重试；还不行就重启阅读器",
       file_crc_mismatch: "传输出错，请点“继续上传”重试",
       chunk_crc_mismatch: "传输出错，请点“继续上传”重试",
       size_mismatch: "传输不完整，请点“继续上传”重试",
@@ -2029,7 +2067,7 @@
       }
     }
 
-    const NO_RETRY = /^(insufficient_space|id_exists|not_ebk|not_font|begin_failed|bad_book_path|bad_font_path|missing_fields|bad_crc32|bad_json)$/;
+    const NO_RETRY = /^(insufficient_space|id_exists|too_large|not_ebk|not_font|begin_failed|bad_book_path|bad_font_path|missing_fields|bad_crc32|bad_json)$/;
 
     function sleep(ms) {
       return new Promise((resolve) => setTimeout(resolve, ms));

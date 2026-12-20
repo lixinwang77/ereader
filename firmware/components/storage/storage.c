@@ -32,9 +32,16 @@
 
 static const char *TAG = "storage";
 
+/* Mount points; host tests point them at folders of their own. */
+#ifndef WEB_BASE
 #define WEB_BASE      "/www"
+#endif
+#ifndef LFS_BOOKS_BASE
 #define LFS_BOOKS_BASE "/storage"
+#endif
+#ifndef SD_BASE
 #define SD_BASE       "/sdcard"
+#endif
 #define MAX_UPLOAD    (16 * 1024 * 1024)
 #define META_EXT      ".meta"
 #define PART_EXT      ".part"
@@ -470,6 +477,9 @@ static esp_err_t read_title_from_ebk(const char *path, char *title, size_t title
         return ESP_FAIL;
     }
     title[keep] = '\0';
+    if (keep < title_field) {
+        title[storage_utf8_fit(title, keep)] = '\0';
+    }
     if (text_len_out) {
         /* skip rest of title + author, then chapter_cnt/toc_offset/text_offset → text_len */
         uint16_t author_len = 0;
@@ -965,6 +975,14 @@ esp_err_t storage_save_progress(const char *id, uint32_t offset)
     if (!storage_valid_id(id)) {
         return ESP_ERR_INVALID_ARG;
     }
+    /* No progress file for a book that is not there (a stale id from the 传书 page, or
+     * the book open on screen was just deleted): it would only be left behind. */
+    char ebk[160];
+    struct stat est;
+    snprintf(ebk, sizeof(ebk), "%s/%s%s", s_books_dir, id, EBK_EXT);
+    if (stat(ebk, &est) != 0) {
+        return ESP_ERR_NOT_FOUND;
+    }
     /* Keep the book's place in the reading order: only opening a book moves it up
      * (a remapped offset from the 传书 page must not). */
     progress_rec_t rec;
@@ -1053,6 +1071,17 @@ static bool read_settings_check(const void *buf, size_t len)
            len == sizeof(storage_read_settings_t) || len == sizeof(storage_read_settings_t) + 1;
 }
 
+/* Reading settings belong to the reader, not to a card: keep them in internal storage
+ * (where the fonts are), so taking the card out does not change font size or spacing. */
+static void settings_path(char *path, size_t len)
+{
+    if (s_lfs_storage_ok) {
+        snprintf(path, len, "%s/read_settings.bin", LFS_BOOKS_BASE);
+    } else {
+        snprintf(path, len, "%s/read_settings.bin", s_books_dir);
+    }
+}
+
 esp_err_t storage_load_read_settings(storage_read_settings_t *out)
 {
     if (!out) {
@@ -1062,7 +1091,7 @@ esp_err_t storage_load_read_settings(storage_read_settings_t *out)
     out->line_extra = 0;
     out->clean_every = STORAGE_CLEAN_EVERY_DEFAULT;
     char path[96];
-    snprintf(path, sizeof(path), "%s/read_settings.bin", s_books_dir);
+    settings_path(path, sizeof(path));
     /* Room for the ignored 4th byte; a short file leaves the later fields at default. */
     union {
         storage_read_settings_t s;
@@ -1070,6 +1099,16 @@ esp_err_t storage_load_read_settings(storage_read_settings_t *out)
     } u = {.s = *out};
     size_t len = 0;
     esp_err_t err = read_state_file(path, u.raw, sizeof(u.raw), &len, read_settings_check);
+    if (err == ESP_ERR_NOT_FOUND && s_lfs_storage_ok) {
+        /* Older firmware kept the file next to the books (on the card when there was
+         * one). Take that copy once and keep it in internal storage from now on. */
+        char old_path[96];
+        snprintf(old_path, sizeof(old_path), "%s/read_settings.bin", s_books_dir);
+        err = read_state_file(old_path, u.raw, sizeof(u.raw), &len, read_settings_check);
+        if (err == ESP_OK && write_state_file(path, u.raw, len) == ESP_OK) {
+            ESP_LOGI(TAG, "reading settings moved from %s to %s", old_path, path);
+        }
+    }
     if (err != ESP_OK) {
         return err;
     }
@@ -1099,7 +1138,7 @@ esp_err_t storage_save_read_settings(const storage_read_settings_t *in)
         s.line_extra = 24;
     }
     char path[96];
-    snprintf(path, sizeof(path), "%s/read_settings.bin", s_books_dir);
+    settings_path(path, sizeof(path));
     return write_state_file(path, &s, sizeof(s));
 }
 
@@ -1392,8 +1431,11 @@ static esp_err_t upload_verify_at(const char *part, const char *meta, size_t *le
 
 esp_err_t storage_upload_begin(const char *id, size_t total_size, uint32_t crc32, const char *title)
 {
-    if (!storage_valid_id(id) || total_size == 0 || total_size > MAX_UPLOAD) {
+    if (!storage_valid_id(id) || total_size == 0) {
         return ESP_ERR_INVALID_ARG;
+    }
+    if (total_size > MAX_UPLOAD) {
+        return ESP_ERR_INVALID_SIZE; /* too_large: the reader opens books up to 16 MB */
     }
 
     storage_status_t st;
