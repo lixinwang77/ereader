@@ -14,13 +14,13 @@
 #include "sdkconfig.h"
 #include "transfer.h"
 #include "ui_layout.h"
+#include "ui_menu.h"
 #include "ui_transfer.h"
 
 static const char *TAG = "ui";
 
 /* Design metrics (墨水屏阅读器 UI 设计稿 · 书架); margins, header, footer and
  * font sizes are in ui_layout.h. */
-#define UI_ROW_H         64
 #define UI_ROWS          UI_SHELF_ROWS /* 10 */
 #define UI_FLUSH_IDLE_MS 400
 #define UI_TRANSFER_IDLE_MS (5 * 60 * 1000) /* 5 min no key / SoftAP / HTTP */
@@ -128,7 +128,6 @@ static void on_toc_scan_progress(void *ctx, uint32_t done, uint32_t total)
 }
 
 #define UI_MENU_ROWS  7
-#define UI_LIST_ROWS  10
 
 static int64_t now_ms(void)
 {
@@ -851,109 +850,23 @@ static void render_reading(ui_state_t *ui)
     render_reading_footer(ui);
 }
 
-static void draw_menu_row(gfx_t *g, int y, const char *left, const char *right, bool selected)
-{
-    font_style_t st, rst;
-    reading_style_bw(&st, 2);
-    reading_style_bw(&rst, 1);
-    if (selected) {
-        /* Selection only: inverted row (white glyphs on black). */
-        gfx_fill_rect(g, 0, y, GFX_W, UI_ROW_H, EPD_COLOR_BLACK);
-        st.fg = EPD_COLOR_WHITE;
-        st.bg = EPD_COLOR_BLACK;
-        rst.fg = EPD_COLOR_WHITE;
-        rst.bg = EPD_COLOR_BLACK;
-    } else {
-        gfx_draw_hline(g, UI_MARGIN_X, y + UI_ROW_H - 1, GFX_W - 2 * UI_MARGIN_X, EPD_COLOR_BLACK);
-    }
-    int text_y = y + (UI_ROW_H - 32) / 2;
-    font_draw_text(g, UI_MARGIN_X, text_y, left, &st, GFX_W - UI_MARGIN_X - 100);
-    if (right && right[0]) {
-        font_draw_text_right(g, GFX_W - UI_MARGIN_X, text_y + 8, right, &rst);
-    }
-}
-
 static void render_read_menu(ui_state_t *ui)
 {
     /* Bottom panel over reading (redraw full for now; flush region covers panel). */
     render_reading(ui);
-    gfx_t *g = &ui->gfx;
-    int panel_top = GFX_H - UI_FOOTER_H - UI_MENU_ROWS * UI_ROW_H;
-    if (panel_top < READ_TOP) {
-        panel_top = READ_TOP;
-    }
-    gfx_fill_rect(g, 0, panel_top, GFX_W, GFX_H - panel_top, EPD_COLOR_WHITE);
-    gfx_draw_hline(g, UI_MARGIN_X, panel_top + 1, GFX_W - 2 * UI_MARGIN_X, EPD_COLOR_BLACK);
-    gfx_draw_hline(g, UI_MARGIN_X, panel_top + 2, GFX_W - 2 * UI_MARGIN_X, EPD_COLOR_BLACK);
-
-    font_style_t hdr;
-    reading_style_bw(&hdr, 1);
-    font_draw_text(g, UI_MARGIN_X, panel_top + 8, "阅读菜单", &hdr, 0);
-
-    const char *labels[UI_MENU_ROWS] = {"目录", "书签", "跳转进度", "字号", "行距", "清屏",
-                                        "返回阅读"};
-    char right[24];
-    for (int i = 0; i < UI_MENU_ROWS; i++) {
-        int y = panel_top + 28 + i * UI_ROW_H;
-        right[0] = '\0';
-        if (i == 3) {
-            snprintf(right, sizeof(right), "%s", scale_label(ui->font_scale));
-        } else if (i == 4) {
-            snprintf(right, sizeof(right), "%s", spacing_label(ui->line_extra));
-        } else if (i == 5) {
-            clean_label(ui->clean_every, right, sizeof(right));
-        }
-        draw_menu_row(g, y, labels[i], right, ui->menu_cursor == i);
-    }
+    static const char *const labels[UI_MENU_ROWS] = {"目录", "书签", "跳转进度", "字号",
+                                                     "行距", "清屏", "返回阅读"};
+    char font_val[24], spacing_val[24], clean_val[24];
+    snprintf(font_val, sizeof(font_val), "%s", scale_label(ui->font_scale));
+    snprintf(spacing_val, sizeof(spacing_val), "%s", spacing_label(ui->line_extra));
+    clean_label(ui->clean_every, clean_val, sizeof(clean_val));
+    const char *values[UI_MENU_ROWS] = {NULL, NULL, NULL, font_val, spacing_val, clean_val, NULL};
+    ui_menu_draw_panel(&ui->gfx, labels, values, UI_MENU_ROWS, ui->menu_cursor);
 }
 
-static void render_list_screen(ui_state_t *ui, const char *title, int total, int cursor, int page,
-                               void (*row_text)(ui_state_t *, int index, char *buf, size_t buflen))
+static void toc_row_text(void *ctx, int index, char *buf, size_t buflen)
 {
-    gfx_t *g = &ui->gfx;
-    gfx_clear(g, EPD_COLOR_WHITE);
-    font_style_t title_st, meta;
-    reading_style_bw(&title_st, 2);
-    reading_style_bw(&meta, 1);
-    font_draw_text(g, UI_MARGIN_X, 20, title, &title_st, 0);
-    char cnt[24];
-    snprintf(cnt, sizeof(cnt), "%d", total);
-    font_draw_text_right(g, GFX_W - UI_MARGIN_X, 28, cnt, &meta);
-    gfx_draw_hline(g, UI_MARGIN_X, UI_HEADER_H - 2, GFX_W - 2 * UI_MARGIN_X, EPD_COLOR_BLACK);
-
-    int pages = total <= 0 ? 1 : (total + UI_LIST_ROWS - 1) / UI_LIST_ROWS;
-    if (page < 0) {
-        page = 0;
-    }
-    if (page >= pages) {
-        page = pages - 1;
-    }
-    int start = page * UI_LIST_ROWS;
-    int n = total - start;
-    if (n > UI_LIST_ROWS) {
-        n = UI_LIST_ROWS;
-    }
-    if (n < 0) {
-        n = 0;
-    }
-    for (int i = 0; i < n; i++) {
-        int idx = start + i;
-        int y = UI_HEADER_H + i * UI_ROW_H;
-        char buf[64];
-        row_text(ui, idx, buf, sizeof(buf));
-        draw_menu_row(g, y, buf, NULL, idx == cursor);
-    }
-
-    char foot[24];
-    snprintf(foot, sizeof(foot), "%d / %d", page + 1, pages);
-    font_style_t foot_st;
-    reading_style_bw(&foot_st, 1);
-    int fw = font_text_width(foot, foot_st.scale);
-    font_draw_text(g, (GFX_W - fw) / 2, GFX_H - UI_FOOTER_H + 12, foot, &foot_st, 0);
-}
-
-static void toc_row_text(ui_state_t *ui, int index, char *buf, size_t buflen)
-{
+    ui_state_t *ui = ctx;
     if (index < 0 || (size_t)index >= ui->rd.chapter_count) {
         snprintf(buf, buflen, "-");
         return;
@@ -961,8 +874,9 @@ static void toc_row_text(ui_state_t *ui, int index, char *buf, size_t buflen)
     snprintf(buf, buflen, "%s", ui->rd.chapters[index].title);
 }
 
-static void bm_row_text(ui_state_t *ui, int index, char *buf, size_t buflen)
+static void bm_row_text(void *ctx, int index, char *buf, size_t buflen)
 {
+    ui_state_t *ui = ctx;
     if (index == 0) {
         snprintf(buf, buflen, "添加此处书签");
         return;
@@ -976,7 +890,8 @@ static void bm_row_text(ui_state_t *ui, int index, char *buf, size_t buflen)
     char pct[12];
     format_read_pct(pct, sizeof(pct), off, ui->rd.text_len);
     if (reader_is_lazy(&ui->rd)) {
-        snprintf(buf, buflen, "%s", pct);        return;
+        snprintf(buf, buflen, "%s", pct);
+        return;
     }
     size_t pg = reader_page_for_offset(&ui->rd, off);
     snprintf(buf, buflen, "页%u · %s", (unsigned)(pg + 1), pct);
@@ -984,30 +899,24 @@ static void bm_row_text(ui_state_t *ui, int index, char *buf, size_t buflen)
 
 static void render_toc(ui_state_t *ui)
 {
-    render_list_screen(ui, "目录", (int)ui->rd.chapter_count, ui->chapter_cursor, ui->chapter_page,
-                       toc_row_text);
+    char meta[24];
+    snprintf(meta, sizeof(meta), "共 %u 章", (unsigned)ui->rd.chapter_count);
+    ui_list_draw(&ui->gfx, "目录", meta, (int)ui->rd.chapter_count, ui->chapter_cursor,
+                 ui->chapter_page, toc_row_text, ui);
 }
 
 static void render_bookmarks(ui_state_t *ui)
 {
     int total = 1 + (int)ui->bookmark_count;
     int page = ui->bookmark_cursor / UI_LIST_ROWS;
-    render_list_screen(ui, "书签", total, ui->bookmark_cursor, page, bm_row_text);
+    char meta[24];
+    snprintf(meta, sizeof(meta), "共 %u 个", (unsigned)ui->bookmark_count);
+    ui_list_draw(&ui->gfx, "书签", meta, total, ui->bookmark_cursor, page, bm_row_text, ui);
 }
 
 static void render_jump(ui_state_t *ui)
 {
-    gfx_t *g = &ui->gfx;
-    gfx_clear(g, EPD_COLOR_WHITE);
-    font_style_t t, s;
-    reading_style_bw(&t, 2);
-    reading_style_bw(&s, 1);
-    font_draw_text(g, UI_MARGIN_X, 40, "跳转进度", &t, 0);
-    char buf[32];
-    snprintf(buf, sizeof(buf), "%d%%", ui->jump_pct);
-    font_draw_text(g, UI_MARGIN_X, 160, buf, &t, 0);
-    font_draw_text(g, UI_MARGIN_X, 280, "左右调 确认跳", &s, 0);
-    font_draw_text(g, UI_MARGIN_X, 320, "长按左返回", &s, 0);
+    ui_jump_draw(&ui->gfx, ui->jump_pct);
 }
 
 static void render_transfer(ui_state_t *ui)

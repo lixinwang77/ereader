@@ -77,12 +77,12 @@ jobs:
         run: make -C firmware/components/storage/test_host
 
   ui-tests:
-    name: Transfer screen layout (host)
+    name: Transfer screen and reading menu layout (host)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      - name: Text stays inside the margins, with and without font files
+      - name: Text stays inside the margins and readable, with and without font files
         run: make -C firmware/components/ui/test_host
 
   web:

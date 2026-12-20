@@ -1,10 +1,11 @@
-# Host test for the 传书 screen layout (no ESP-IDF needed):
+# Host tests for the 传书 screen and the reading menu screens (no ESP-IDF needed):
 #   make -C firmware/components/ui/test_host
-# Runs with test fonts at the native sizes and again without font files.
+# Each runs with test fonts at the native sizes and again without font files.
 #
 # Screenshots with real glyphs (the QR code is a same-size placeholder):
-#   make -C firmware/components/ui/test_host test_transfer
+#   make -C firmware/components/ui/test_host test_transfer test_menu
 #   cd DIR_WITH_fonts_SUBDIR && /path/to/test_transfer fonts --out /abs/prefix
+#   cd DIR_WITH_fonts_SUBDIR && /path/to/test_menu fonts --out /abs/prefix
 # where DIR_WITH_fonts_SUBDIR/fonts holds tools/gen_font_bin.py output (24 32 36 40).
 
 CC ?= cc
@@ -25,16 +26,28 @@ SRCS := test_transfer.c ../ui_transfer.c $(COMPONENTS)/font/font.c \
 DEPS := $(SRCS) $(wildcard ../*.h stubs/*.h $(COMPONENTS)/font/include/*.h \
         $(COMPONENTS)/gfx/include/*.h $(COMPONENTS)/transfer/include/*.h)
 
+MENU_SRCS := test_menu.c ../ui_menu.c $(COMPONENTS)/font/font.c \
+             $(COMPONENTS)/font/font_data.c $(COMPONENTS)/gfx/gfx.c \
+             stubs/qrcode_host.c stubs/epd_host.c
+MENU_DEPS := $(MENU_SRCS) $(wildcard ../*.h stubs/*.h $(COMPONENTS)/font/include/*.h \
+             $(COMPONENTS)/gfx/include/*.h)
+MENU_WRAP := -Wl,--wrap=font_draw_text -Wl,--wrap=font_draw_text_right
+
 all: run
 
 test_transfer: $(DEPS)
 	$(CC) $(CFLAGS) $(SAN) $(DEFS) $(INCLUDES) -o $@ $(SRCS) $(WRAP)
 
-run: test_transfer
+test_menu: $(MENU_DEPS)
+	$(CC) $(CFLAGS) $(SAN) $(DEFS) $(INCLUDES) -o $@ $(MENU_SRCS) $(MENU_WRAP)
+
+run: test_transfer test_menu
 	./test_transfer block
 	./test_transfer fallback
+	./test_menu block
+	./test_menu fallback
 
 clean:
-	rm -f test_transfer
+	rm -f test_transfer test_menu
 
 .PHONY: all run clean
