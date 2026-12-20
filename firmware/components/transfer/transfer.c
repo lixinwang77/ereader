@@ -821,6 +821,9 @@ static esp_err_t handle_begin(httpd_req_t *req, const char *id)
         ESP_LOGW(TAG, "begin insufficient_space id=%s size=%u", id, (unsigned)size);
         return send_err(req, 507, "insufficient_space", NULL);
     }
+    if (err == ESP_ERR_INVALID_STATE) {
+        return send_err(req, 409, "id_exists", "a book with this id is already on the reader");
+    }
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "begin_failed id=%s err=%s", id, esp_err_to_name(err));
         return send_err(req, 400, "begin_failed", esp_err_to_name(err));
@@ -912,6 +915,9 @@ static esp_err_t handle_commit(httpd_req_t *req, const char *id)
     }
     if (err == ESP_ERR_INVALID_ARG) {
         return send_err(req, 400, "not_ebk", "file must start with EBK1 (M7 converter in web/)");
+    }
+    if (err == ESP_ERR_INVALID_STATE) {
+        return send_err(req, 409, "id_exists", "a book with this id is already on the reader");
     }
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "commit_failed id=%s err=%s", id, esp_err_to_name(err));

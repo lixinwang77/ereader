@@ -138,6 +138,7 @@ esp_err_t storage_save_last_book(const char *id);
 esp_err_t storage_book_path(const char *id, char *buf, size_t buflen);
 
 /** Upload session helpers (temp → final .ebk). */
+/** begin / commit return ESP_ERR_INVALID_STATE when {id}.ebk already exists (never overwritten). */
 esp_err_t storage_upload_begin(const char *id, size_t total_size, uint32_t crc32, const char *title);
 esp_err_t storage_upload_chunk(const char *id, size_t offset, const uint8_t *data, size_t len, uint32_t chunk_crc32);
 esp_err_t storage_upload_status(const char *id, size_t *received, size_t *total, bool *exists);
