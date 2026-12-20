@@ -1,21 +1,36 @@
 menu "eReader power (deep sleep)"
 
-config EREADER_DEEP_SLEEP_ENABLE
-    bool "Enter deep sleep when idle"
+config EREADER_IDLE_SLEEP_ENABLE
+    bool "Go to sleep by itself when idle"
     default y
     help
         After the idle timeout (no key, no pending refresh, not in 传书) the
         app does the same as pressing POWER: shows the lock-screen poster (息屏),
         saves state to RTC memory and enters deep sleep. POWER wakes it and
-        returns to the screen and page shown before. Disable for serial debugging.
+        returns to the screen and page shown before.
+        POWER (息屏) always deep sleeps, whatever this is set to; only
+        EREADER_DEBUG_NO_SLEEP below keeps the chip awake.
+        (Was EREADER_DEEP_SLEEP_ENABLE, which also gated the POWER sleep.)
 
 config EREADER_DEEP_SLEEP_IDLE_MS
     int "Idle time before deep sleep (ms)"
-    depends on EREADER_DEEP_SLEEP_ENABLE
+    depends on EREADER_IDLE_SLEEP_ENABLE
     default 60000
     range 2000 600000
     help
         Idle time with no key press before 息屏 + deep sleep (default 1 min).
+
+config EREADER_DEBUG_NO_SLEEP
+    bool "Debug: never deep sleep (keep the USB serial port)"
+    default n
+    help
+        Debug builds only. Deep sleep drops the native USB serial port, so with
+        this on neither the idle timeout nor POWER (息屏) puts the chip to sleep:
+        POWER only shows the lock-screen poster, and POWER again brings back the
+        page. Battery life suffers, so leave it off on a reader that runs on
+        the battery. Low-battery protection (below) still sleeps; turn off
+        EREADER_BAT_LOW_PROTECT as well if that gets in the way. The bench
+        console's `sleep 0` does the same for one boot without a rebuild.
 
 config EREADER_EPD_PWR_EN_GPIO
     int "EPD power switch GPIO (low = on, -1 = none)"

@@ -59,7 +59,11 @@ esp_err_t power_rtc_save(const void *data, size_t size);
 /** Forget the RTC snapshot (next wake behaves like a cold boot). */
 void power_rtc_clear(void);
 
-/** Idle time before automatic deep sleep (Kconfig, ms). 0 = disabled. */
+/** False only in debug builds (EREADER_DEBUG_NO_SLEEP): POWER (息屏) and the idle
+ *  timeout then leave the chip awake. Low-battery sleep is not affected. */
+bool power_sleep_enabled(void);
+
+/** Idle time before automatic 息屏 + deep sleep (Kconfig, ms). 0 = disabled. */
 uint32_t power_idle_sleep_ms(void);
 
 /**
