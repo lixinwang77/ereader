@@ -7,6 +7,7 @@
 #define UI_MARGIN_X 24
 #define UI_HEADER_H 72
 #define UI_FOOTER_H 44
+#define UI_ROW_H    64 /* list and menu rows */
 
 /* Native font sizes for the bookshelf and transfer screens. */
 #define UI_PX_TITLE 40 /* screen titles: 书架, 传书 */
