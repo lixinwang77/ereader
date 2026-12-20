@@ -413,6 +413,145 @@ static bool line_is_heading_at(reader_t *rd, uint32_t off)
     return false;
 }
 
+/* ---- How the whole book is laid out in its source ----
+ * Worked out once per book from the lines of its first BOOK_SCAN_BYTES:
+ *  - hard-wrapped (TXT that breaks every line at a fixed width): at least half of the long CJK
+ *    lines sit at one or two widths. Only such books get their line ends joined; a book with one paragraph per line
+ *    (EPUB, most web TXT) never does, however long a paragraph is.
+ *  - indent starts paragraphs: indented lines are often followed by unindented ones (the rest
+ *    of a hard-wrapped paragraph), so an indented line always starts a new paragraph. Without
+ *    that (every line indented: verse, quotations) indented lines may join.
+ *  - unindented: its paragraphs almost never start with spaces (EPUB import strips them), so
+ *    every paragraph gets a two-cell indent when laid out. */
+#define BOOK_SCAN_BYTES     (96u * 1024u)
+#define BOOK_WRAP_COLS_MAX  240 /* widest source wrap considered, in half-width columns */
+#define BOOK_INDENT_MIN_PAR 8   /* paragraphs needed before adding indents */
+
+typedef struct {
+    bool scanned;
+    bool hard_wrapped;
+    bool indent_starts_par;
+    bool auto_indent;
+} book_shape_t;
+
+static book_shape_t s_book;
+
+void rd_book_reset(void)
+{
+    memset(&s_book, 0, sizeof(s_book));
+}
+
+/* Line that can start a paragraph of body text: CJK, or an opening mark before CJK. */
+static bool cp_starts_cjk_text(uint32_t cp)
+{
+    if ((cp >= 0x3400 && cp <= 0x9FFF) || (cp >= 0xF900 && cp <= 0xFAFF) || cp >= 0x20000) {
+        return true;
+    }
+    switch (cp) {
+    case 0x300C: /* 「 */
+    case 0x300E: /* 『 */
+    case 0x201C: /* “ */
+    case 0x2018: /* ‘ */
+    case 0x300A: /* 《 */
+    case 0x3008: /* 〈 */
+    case 0xFF08: /* （ */
+    case 0x3010: /* 【 */
+    case 0x2014: /* — */
+    case 0x2026: /* … */
+        return true;
+    default:
+        return false;
+    }
+}
+
+static void book_scan(reader_t *rd)
+{
+    static uint16_t hist[BOOK_WRAP_COLS_MAX + 1];
+    memset(hist, 0, sizeof(hist));
+    uint32_t n_long = 0, n_par = 0, n_indented = 0, n_cont = 0;
+    bool prev_indent = false;
+    uint32_t end = rd->text_len < BOOK_SCAN_BYTES ? (uint32_t)rd->text_len : BOOK_SCAN_BYTES;
+    (void)reader_text_ensure(rd, 0, end);
+    uint32_t off = 0;
+    while (off < end) {
+        line_info_t li = line_info_at(rd, off);
+        if (li.cjk && li.width >= REFLOW_MIN_COLS) {
+            n_long++;
+            if (li.width <= BOOK_WRAP_COLS_MAX) {
+                hist[li.width]++;
+            }
+        }
+        uint32_t cp = 0;
+        (void)reader_next_cp(rd, off, &cp);
+        if (li.indent) {
+            n_par++;
+            n_indented++;
+        } else if (cp_starts_cjk_text(cp) && !line_is_heading_at(rd, off)) {
+            n_par++;
+            n_cont += prev_indent;
+        }
+        prev_indent = li.indent;
+        uint32_t q = li.stop_off;
+        while (q < rd->text_len) {
+            const char *c = rd_text_at(rd, q);
+            if (!c || *c == '\n') {
+                break;
+            }
+            q++;
+        }
+        if (q < off) {
+            break;
+        }
+        off = q + 1;
+    }
+    /* Lines within REFLOW_SLACK_COLS below a width, for the two busiest widths (some books are
+     * wrapped at two widths, e.g. 66 and 70 columns). One paragraph per line spreads out. */
+    uint32_t best = 0, best2 = 0;
+    int best_w = 0;
+    for (int pass = 0; pass < 2; pass++) {
+        for (int w = REFLOW_MIN_COLS; w <= BOOK_WRAP_COLS_MAX; w++) {
+            if (pass && w >= best_w - REFLOW_SLACK_COLS && w - REFLOW_SLACK_COLS <= best_w) {
+                continue;
+            }
+            uint32_t n = 0;
+            for (int k = w - REFLOW_SLACK_COLS; k <= w; k++) {
+                n += hist[k];
+            }
+            if (!pass && n > best) {
+                best = n;
+                best_w = w;
+            } else if (pass && n > best2) {
+                best2 = n;
+            }
+        }
+    }
+    s_book.hard_wrapped = best >= 2 && (best + best2) * 2 >= n_long;
+    s_book.indent_starts_par = n_cont >= BOOK_INDENT_MIN_PAR && n_cont * 10 >= n_indented;
+    s_book.auto_indent = n_par >= BOOK_INDENT_MIN_PAR && n_indented * 10 < n_par;
+    s_book.scanned = true;
+    rd_line_cache_reset();
+    ESP_LOGI(TAG, "book shape: hard_wrapped=%d (%u of %u long lines at the wrap widths), "
+             "indent_starts_par=%d (%u indented lines go on unindented), "
+             "auto_indent=%d (%u of %u lines indented)",
+             s_book.hard_wrapped, (unsigned)(best + best2), (unsigned)n_long,
+             s_book.indent_starts_par, (unsigned)n_cont, s_book.auto_indent,
+             (unsigned)n_indented, (unsigned)n_par);
+}
+
+void rd_book_scan(reader_t *rd)
+{
+    rd_book_reset();
+    book_scan(rd);
+}
+
+static const book_shape_t *book_shape(reader_t *rd)
+{
+    if (!s_book.scanned) {
+        book_scan(rd);
+    }
+    return &s_book;
+}
+
 /* Soft wrap past nl_off, or READER_NO_BREAK for a hard break. */
 uint32_t reader_soft_break(reader_t *rd, uint32_t nl_off)
 {
@@ -422,6 +561,9 @@ uint32_t reader_soft_break(reader_t *rd, uint32_t nl_off)
     }
     const char *nc = rd_text_at(rd, next);
     if (!nc || *nc == '\n' || *nc == '\r' || line_is_heading_at(rd, next)) {
+        return READER_NO_BREAK;
+    }
+    if (!book_shape(rd)->hard_wrapped) {
         return READER_NO_BREAK;
     }
     uint32_t ps_off = 0;
@@ -444,7 +586,7 @@ uint32_t reader_soft_break(reader_t *rd, uint32_t nl_off)
             s_line_cache[i].before_off = ps_off;
         }
     }
-    if (nx.indent && !prev.indent) {
+    if (nx.indent && (!prev.indent || s_book.indent_starts_par)) {
         return READER_NO_BREAK;
     }
     int wl = nx.width;
@@ -478,6 +620,25 @@ uint32_t reader_soft_break(reader_t *rd, uint32_t nl_off)
         }
     }
     return next;
+}
+
+int reader_para_indent(reader_t *rd, uint32_t off, int scale)
+{
+    if (off >= rd->text_len || !book_shape(rd)->auto_indent) {
+        return 0;
+    }
+    if (off > 0) {
+        const char *c = rd_text_at(rd, off - 1);
+        if (!c || *c != '\n' || reader_soft_break(rd, off - 1) != READER_NO_BREAK) {
+            return 0;
+        }
+    }
+    uint32_t cp = 0;
+    (void)reader_next_cp(rd, off, &cp);
+    if (!cp_starts_cjk_text(cp) || line_is_heading_at(rd, off)) {
+        return 0;
+    }
+    return 2 * font_glyph_advance(0x3000, scale);
 }
 
 /* ---- Line breaking ----
@@ -602,7 +763,8 @@ uint32_t reader_layout_line(reader_t *rd, uint32_t p, uint32_t limit, int max_w,
     bool have_brk = false;
     bool ink = false;
     uint32_t prev_cp = 0;
-    int x = 0;
+    int indent = reader_para_indent(rd, start, scale);
+    int x = indent;
     for (;;) {
         if (p >= limit) {
             end = p;
@@ -669,7 +831,7 @@ uint32_t reader_layout_line(reader_t *rd, uint32_t p, uint32_t limit, int max_w,
         return end;
     }
     /* Second pass: hand out the glyphs of [start, end), joining lines as above. */
-    x = 0;
+    x = indent;
     p = start;
     while (p < end) {
         uint32_t cp = 0;
