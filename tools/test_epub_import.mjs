@@ -185,6 +185,23 @@ const EXPECT = {
   "not-a-zip.epub": (r) => check(!r.ok && r.epubError && /不是有效的 EPUB/.test(r.message), "not a zip: " + r.message),
 };
 
+/* Book ids: a batch of Chinese titles of the same length must never share an id (the
+ * device would keep only the last one), and ids already on the reader are avoided. */
+async function checkBookIds(rt) {
+  const r = await rt.evaluate(() => {
+    shelfBooks = [{ id: "___-00000000" }];
+    const names = ["西游记", "红楼梦", "水浒传", "三国演义", "聊斋志异"];
+    const ids = [];
+    for (let i = 0; i < 400; i++) ids.push(makeId(names[i % names.length]));
+    shelfBooks = [];
+    return ids;
+  });
+  check(new Set(r).size === r.length, "400 book ids in one batch are all different");
+  check(r.every((id) => /^[A-Za-z0-9_-]{1,63}$/.test(id)), "ids use only the characters the device accepts");
+  check(r.every((id) => /-[0-9a-f]{8}$/.test(id)), "ids end in 8 hex digits: " + r.slice(0, 3).join(","));
+  check(!r.includes("___-00000000"), "id already on the reader is not reused");
+}
+
 async function checkTxtChapters(rt) {
   const r = await rt.evaluate(([t]) => detectChapters(t).titles, [
     "序章 风起\n正文。\n楔子\n正文。\n第一章 开始\n尾声渐渐消失在远处，这是一句很长的正文而不是标题，所以不应该被当成章节。\n" +
@@ -231,6 +248,7 @@ for (const f of files) {
   if (r.ok && !EXPECT[f]) console.log("  " + r.titles.slice(0, 6).join(" | "));
 }
 await checkTxtChapters(rt);
+await checkBookIds(rt);
 if (rt.kind === "chromium") await checkConfirmScreen(rt);
 else console.log("confirm-screen test skipped (needs Chromium)");
 await rt.close();

@@ -1203,7 +1203,7 @@ esp_err_t storage_delete_book(const char *id)
  * Older firmware copied a built-in sample book, demo.ebk titled 演示小说, onto any
  * empty shelf (SD card or the internal storage partition). The sample is gone from the
  * firmware; delete the copy it left behind, with its progress and bookmarks. Book ids
- * from the transfer page always end in "-xxxxxx", so the id "demo" plus the exact old
+ * from the transfer page always end in "-" and hex digits, so the id "demo" plus the exact old
  * title and size only ever match that copy.
  */
 #define OLD_DEMO_ID    "demo"
@@ -1410,6 +1410,15 @@ esp_err_t storage_upload_begin(const char *id, size_t total_size, uint32_t crc32
 
     char ebk[160], part[160], meta[160];
     paths_for_id(id, ebk, sizeof(ebk), part, sizeof(part), meta, sizeof(meta));
+
+    /* Never write over a book that is already there: two uploads that end up with the
+     * same id (the page once made colliding ids for Chinese titles) would otherwise
+     * silently replace the first book. Replacing a book is upload-new + delete-old. */
+    struct stat est;
+    if (stat(ebk, &est) == 0) {
+        ESP_LOGW(TAG, "begin: %s already exists", ebk);
+        return ESP_ERR_INVALID_STATE;
+    }
     return upload_begin_at(part, meta, total_size, crc32, (title && title[0]) ? title : id);
 }
 
@@ -1469,7 +1478,13 @@ esp_err_t storage_upload_commit(const char *id)
         return ESP_ERR_INVALID_ARG;
     }
 
-    unlink(ebk);
+    /* Same rule as begin: never replace an existing book (and never leave a moment where
+     * neither the old book nor the new one is under its name). */
+    struct stat est;
+    if (stat(ebk, &est) == 0) {
+        ESP_LOGW(TAG, "commit: %s already exists", ebk);
+        return ESP_ERR_INVALID_STATE;
+    }
     if (rename(part, ebk) != 0) {
         return ESP_FAIL;
     }

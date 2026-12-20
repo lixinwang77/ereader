@@ -402,6 +402,7 @@ typedef struct {
     uint32_t idx_sec;    /* sections [0, idx_sec) are counted */
     uint32_t total;      /* all pages, once idx_sec == sec_count */
     bool idx_busy;       /* indexer is inside idx_sec */
+    bool idx_failed;     /* the body could not be read (file gone): stop counting */
     uint32_t idx_p, idx_hi, idx_n;
     bool dirty;
     int64_t saved_us;
@@ -684,7 +685,7 @@ static uint32_t lz_page_number(void)
 void reader_save_index(reader_t *rd)
 {
     char path[176];
-    if (!reader_is_lazy(rd) || !s_lz.dirty || !rd->id[0] ||
+    if (!reader_is_lazy(rd) || !s_lz.dirty || s_lz.idx_failed || !rd->id[0] ||
         !cache_path(rd->id, path, sizeof(path))) {
         return;
     }
@@ -810,6 +811,14 @@ static bool lz_index_slice(reader_t *rd)
             s_lz.idx_busy = true;
         }
         uint32_t p = s_lz.idx_p;
+        if (!reader_text_ensure(rd, p, p + 1)) {
+            /* The book was deleted or the card went away under us. Counting on would
+             * turn every byte into a "page" (and a warning) and write a cache for a
+             * book that is gone; stop until the book is opened again. */
+            ESP_LOGW(TAG, "lazy index: body unreadable at %u, stopped", (unsigned)p);
+            s_lz.idx_failed = true;
+            break;
+        }
         uint32_t q = rd_paginate_one(rd, p, s_lz.idx_hi);
         q = q > p ? q : p + 1;
         s_lz.busy_bytes += q - p;
@@ -872,6 +881,7 @@ void reader_relayout(reader_t *rd)
         memset(s_lz.sec_pages, 0, s_lz.sec_count * sizeof(uint16_t));
         s_lz.idx_sec = 0;
         s_lz.idx_busy = false;
+        s_lz.idx_failed = false;
         s_lz.total = 0;
         s_lz.cur_sec = UINT32_MAX;
         s_lz.n_pages = 0;
@@ -1089,7 +1099,7 @@ void reader_lazy_pos(const reader_t *rd, reader_lazy_pos_t *out)
 
 bool reader_index_pending(const reader_t *rd)
 {
-    return reader_is_lazy(rd) && !lz_index_done();
+    return reader_is_lazy(rd) && !lz_index_done() && !s_lz.idx_failed;
 }
 
 void reader_index_tick(reader_t *rd)
