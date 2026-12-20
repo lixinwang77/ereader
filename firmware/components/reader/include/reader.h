@@ -4,7 +4,7 @@
  * Book reader: opens an .ebk body (in RAM, or streamed from the file for large
  * books), builds the table of contents, wraps the text into pages and keeps the
  * page index cache ({id}.pages) next to the book. No drawing: the UI asks for
- * the current page range and walks it with reader_next_cp() / reader_soft_break().
+ * the current page range and draws it line by line with reader_layout_line().
  *
  * One book is open at a time (the lazy page index of streaming books is module
  * state, see reader.c).
@@ -122,6 +122,10 @@ bool reader_page_range(reader_t *rd, uint32_t *start, uint32_t *end);
 /** Page holding `off` (in-RAM books: last page whose start is <= off). */
 size_t reader_page_for_offset(const reader_t *rd, uint32_t off);
 
+/** Chapter holding `off`: the last one starting at or before it (0 before the first chapter
+ *  or when the book has no TOC). */
+size_t reader_chapter_for_offset(const reader_t *rd, uint32_t off);
+
 void reader_lazy_pos(const reader_t *rd, reader_lazy_pos_t *out);
 
 /** Streaming book whose page count is still being worked out. */
@@ -150,12 +154,25 @@ uint32_t reader_soft_break(reader_t *rd, uint32_t nl_off);
 /**
  * Indent in px for a displayed line starting at `off`: two full-width cells at the start of a
  * paragraph in a book whose paragraphs carry no indent of their own (EPUB imports), else 0.
- * Pagination and drawing both start every line with it so they wrap the same way.
+ * reader_layout_line() starts every line with it, so pagination and drawing agree.
  */
 int reader_para_indent(reader_t *rd, uint32_t off, int scale);
 
 /** Closing punctuation that may hang past the right margin. */
 bool reader_is_hanging_punct(uint32_t cp);
+
+/** One glyph of a laid-out line: code point and x in px from the line start. */
+typedef void (*reader_glyph_fn)(void *ctx, uint32_t cp, int x);
+
+/**
+ * Lay out the display line starting at `p` (never past `limit`), `max_w` px wide at font
+ * scale `scale`: Latin words stay whole, CJK punctuation keeps to the line-start / line-end
+ * rules, wrapped lines join. Pagination and drawing both use it, so pages break the same way.
+ * Calls `glyph` (when not NULL) for each glyph to draw, spaces left out. Returns the offset
+ * where the next line starts.
+ */
+uint32_t reader_layout_line(reader_t *rd, uint32_t p, uint32_t limit, int max_w, int scale,
+                            reader_glyph_fn glyph, void *ctx);
 
 #ifdef __cplusplus
 }

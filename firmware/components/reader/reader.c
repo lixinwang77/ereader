@@ -162,10 +162,11 @@ static uint32_t cache_fw_key(void)
 static uint32_t cache_layout_key(const reader_t *rd)
 {
     /* Last entry: layout rules version (2 = reflow of hard-wrapped lines, 3 = last line without
-     * bottom spacing, 4 = the book's first line can join the next, 5 = only hard-wrapped books
-     * join lines, unindented paragraphs get an indent). */
+     * bottom spacing, 4 = the book's first line can join the next, 5 = Latin words stay whole,
+     * opening / closing punctuation rules, 4-byte UTF-8,
+     * 6 = only hard-wrapped books join lines, unindented paragraphs get an indent). */
     const reader_layout_t *l = &rd->layout;
-    int32_t v[6] = {l->font_scale, l->line_extra, l->lines, l->width, l->margin_x, 5};
+    int32_t v[6] = {l->font_scale, l->line_extra, l->lines, l->width, l->margin_x, 6};
     return fnv1a(2166136261u, v, sizeof(v));
 }
 
@@ -347,6 +348,24 @@ size_t reader_page_for_offset(const reader_t *rd, uint32_t off)
         }
     }
     return lo;
+}
+
+/* Last chapter whose start is <= off. A plain scan (at most READER_CHAPTERS_MAX entries, run
+ * once when the TOC opens) so an out-of-order TOC still lands on the nearest heading above. */
+size_t reader_chapter_for_offset(const reader_t *rd, uint32_t off)
+{
+    size_t best = 0;
+    uint32_t best_pos = 0;
+    bool found = false;
+    for (size_t i = 0; i < rd->chapter_count; i++) {
+        uint32_t pos = rd->chapters[i].text_pos;
+        if (pos <= off && (!found || pos >= best_pos)) {
+            best = i;
+            best_pos = pos;
+            found = true;
+        }
+    }
+    return best;
 }
 
 /* ---- Lazy pagination of streaming (file-backed) books ----------------------
