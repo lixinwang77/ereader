@@ -702,6 +702,36 @@ static void reading_style_bw(font_style_t *st, int scale)
     st->scale = scale < 1 ? 1 : scale;
 }
 
+typedef struct {
+    gfx_t *g;
+    const font_style_t *st;
+    int x0, y;
+} body_glyph_ctx_t;
+
+/* reader_layout_line() glyph callback: any code point, 4-byte UTF-8 included (CJK Ext. B,
+ * emoji); glyphs missing from the font draw as a hollow box. */
+static void draw_body_glyph(void *ctx, uint32_t cp, int x)
+{
+    const body_glyph_ctx_t *c = ctx;
+    char tmp[5] = {0};
+    if (cp < 0x80) {
+        tmp[0] = (char)cp;
+    } else if (cp < 0x800) {
+        tmp[0] = (char)(0xC0 | (cp >> 6));
+        tmp[1] = (char)(0x80 | (cp & 0x3F));
+    } else if (cp < 0x10000) {
+        tmp[0] = (char)(0xE0 | (cp >> 12));
+        tmp[1] = (char)(0x80 | ((cp >> 6) & 0x3F));
+        tmp[2] = (char)(0x80 | (cp & 0x3F));
+    } else {
+        tmp[0] = (char)(0xF0 | (cp >> 18));
+        tmp[1] = (char)(0x80 | ((cp >> 12) & 0x3F));
+        tmp[2] = (char)(0x80 | ((cp >> 6) & 0x3F));
+        tmp[3] = (char)(0x80 | (cp & 0x3F));
+    }
+    font_draw_text(c->g, c->x0 + x, c->y, tmp, c->st, 0);
+}
+
 static void render_reading_body(ui_state_t *ui)
 {
     gfx_t *g = &ui->gfx;
@@ -716,48 +746,12 @@ static void render_reading_body(ui_state_t *ui)
     uint32_t page_start = p;
     (void)reader_text_ensure(&ui->rd, p, page_end);
     int max_w = GFX_W - 2 * READ_MARGIN_X;
-    int y = READ_TOP;
     int lh = read_line_h(ui);
     int lines = read_lines(ui);
+    body_glyph_ctx_t dc = {.g = g, .st = &body, .x0 = READ_MARGIN_X, .y = READ_TOP};
     for (int line = 0; line < lines && p < page_end; line++) {
-        int x = READ_MARGIN_X;
-        while (p < page_end) {
-            uint32_t cp = 0;
-            uint32_t next = reader_next_cp(&ui->rd, p, &cp);
-            if (cp == '\n') {
-                uint32_t cont = reader_soft_break(&ui->rd, p);
-                if (cont != READER_NO_BREAK && cont <= page_end) {
-                    p = cont;
-                    continue;
-                }
-                p = next;
-                break;
-            }
-            if (cp == '\r') {
-                p = next;
-                continue;
-            }
-            int adv = font_glyph_advance(cp, body.scale);
-            if (x > READ_MARGIN_X && x + adv > READ_MARGIN_X + max_w &&
-                !(x <= READ_MARGIN_X + max_w && reader_is_hanging_punct(cp))) {
-                break;
-            }
-            char tmp[5] = {0};
-            if (cp < 0x80) {
-                tmp[0] = (char)cp;
-            } else if (cp < 0x800) {
-                tmp[0] = (char)(0xC0 | (cp >> 6));
-                tmp[1] = (char)(0x80 | (cp & 0x3F));
-            } else {
-                tmp[0] = (char)(0xE0 | (cp >> 12));
-                tmp[1] = (char)(0x80 | ((cp >> 6) & 0x3F));
-                tmp[2] = (char)(0x80 | (cp & 0x3F));
-            }
-            font_draw_text(g, x, y, tmp, &body, 0);
-            x += adv;
-            p = next;
-        }
-        y += lh;
+        p = reader_layout_line(&ui->rd, p, page_end, max_w, body.scale, draw_body_glyph, &dc);
+        dc.y += lh;
     }
     ui->rd.text_offset = page_start;
 }
