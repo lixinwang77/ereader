@@ -2005,9 +2005,10 @@ static void handle_event(ui_state_t *ui, const input_event_t *ev)
             ui_request_flush(ui);
         } else if (ev->type == INPUT_EVT_SHORT && ev->key == INPUT_KEY_OK) {
             switch (ui->menu_cursor) {
-            case 0: /* TOC */
-                ui->chapter_cursor = 0;
-                ui->chapter_page = 0;
+            case 0: /* TOC: open on the chapter being read */
+                ui->chapter_cursor =
+                    (int)reader_chapter_for_offset(&ui->rd, (uint32_t)ui->rd.text_offset);
+                ui->chapter_page = ui->chapter_cursor / UI_LIST_ROWS;
                 ui->screen = UI_SCREEN_TOC;
                 (void)flush_screen_mode(ui, FLUSH_FAST);
                 break;

@@ -122,6 +122,10 @@ bool reader_page_range(reader_t *rd, uint32_t *start, uint32_t *end);
 /** Page holding `off` (in-RAM books: last page whose start is <= off). */
 size_t reader_page_for_offset(const reader_t *rd, uint32_t off);
 
+/** Chapter holding `off`: the last one starting at or before it (0 before the first chapter
+ *  or when the book has no TOC). */
+size_t reader_chapter_for_offset(const reader_t *rd, uint32_t off);
+
 void reader_lazy_pos(const reader_t *rd, reader_lazy_pos_t *out);
 
 /** Streaming book whose page count is still being worked out. */

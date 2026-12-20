@@ -617,6 +617,32 @@ static void test_stream_window_matches_ram(void)
     free(b.s);
 }
 
+/* ---- Chapter holding an offset (目录 opens on the chapter being read) ---- */
+
+static void test_chapter_for_offset(void)
+{
+    reader_chapter_t ch[4] = {
+        {.text_pos = 100}, {.text_pos = 500}, {.text_pos = 500}, {.text_pos = 2000}};
+    reader_t rd = {.chapters = ch, .chapter_count = 4};
+    CHECK_EQ(reader_chapter_for_offset(&rd, 0), 0);    /* preface before chapter 1 */
+    CHECK_EQ(reader_chapter_for_offset(&rd, 100), 0);
+    CHECK_EQ(reader_chapter_for_offset(&rd, 499), 0);
+    CHECK_EQ(reader_chapter_for_offset(&rd, 500), 2);  /* empty chapter: the later one */
+    CHECK_EQ(reader_chapter_for_offset(&rd, 1999), 2);
+    CHECK_EQ(reader_chapter_for_offset(&rd, 2000), 3);
+    CHECK_EQ(reader_chapter_for_offset(&rd, 900000), 3);
+
+    /* TOC listed out of order: still the nearest heading above. */
+    reader_chapter_t mix[3] = {{.text_pos = 0}, {.text_pos = 3000}, {.text_pos = 1000}};
+    reader_t m = {.chapters = mix, .chapter_count = 3};
+    CHECK_EQ(reader_chapter_for_offset(&m, 1500), 2);
+    CHECK_EQ(reader_chapter_for_offset(&m, 3500), 1);
+    CHECK_EQ(reader_chapter_for_offset(&m, 500), 0);
+
+    reader_t none = {0};
+    CHECK_EQ(reader_chapter_for_offset(&none, 1234), 0);
+}
+
 /* ---- Opening books: page index, cache, TOC, turning ---- */
 
 static void test_open_ram_book(void)
@@ -643,6 +669,12 @@ static void test_open_ram_book(void)
         CHECK(strcmp(rd.chapters[0].title, "第一章 标题1") == 0);
         CHECK(strcmp(rd.chapters[2].title, "第三章 标题3") == 0);
         CHECK(memcmp(b.s + rd.chapters[1].text_pos, "第二章", strlen("第二章")) == 0);
+
+        /* Reading the last page: the TOC opens on 第三章, not 第一章. */
+        reader_goto(&rd, (uint32_t)rd.text_len - 1);
+        CHECK_EQ(reader_chapter_for_offset(&rd, (uint32_t)rd.text_offset), 2);
+        reader_goto(&rd, (rd.chapters[1].text_pos + rd.chapters[2].text_pos) / 2);
+        CHECK_EQ(reader_chapter_for_offset(&rd, (uint32_t)rd.text_offset), 1);
     }
 
     /* Each page holds no more than lines × 14 CJK of text. */
@@ -886,6 +918,7 @@ int main(void)
     RUN(test_page_uses_joined_lines);
 
     RUN(test_stream_window_matches_ram);
+    RUN(test_chapter_for_offset);
     RUN(test_open_ram_book);
     RUN(test_page_cache_reused);
     RUN(test_ebk_toc);
