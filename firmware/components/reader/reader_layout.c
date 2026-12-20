@@ -62,6 +62,8 @@ bool reader_is_hanging_punct(uint32_t cp)
     }
 }
 
+/* One code point; malformed bytes decode one at a time as U+FFFD, so a broken
+ * sequence never swallows the newline or letter after it. */
 static const char *utf8_next_cp(const char *s, const char *end, uint32_t *cp)
 {
     const uint8_t *p = (const uint8_t *)s;
@@ -69,18 +71,41 @@ static const char *utf8_next_cp(const char *s, const char *end, uint32_t *cp)
         *cp = 0;
         return s;
     }
-    if (p[0] < 0x80) {
-        *cp = p[0];
+    uint8_t c = p[0];
+    if (c < 0x80) {
+        *cp = c;
         return s + 1;
     }
-    if ((p[0] & 0xE0) == 0xC0 && s + 1 < end) {
-        *cp = ((uint32_t)(p[0] & 0x1F) << 6) | (p[1] & 0x3F);
-        return s + 2;
+    int n;
+    uint32_t v;
+    if (c >= 0xC2 && c < 0xE0) {
+        n = 1;
+        v = c & 0x1F;
+    } else if (c >= 0xE0 && c < 0xF0) {
+        n = 2;
+        v = c & 0x0F;
+    } else if (c >= 0xF0 && c < 0xF5) {
+        n = 3; /* CJK Extension B and up, emoji */
+        v = c & 0x07;
+    } else {
+        goto bad;
     }
-    if ((p[0] & 0xF0) == 0xE0 && s + 2 < end) {
-        *cp = ((uint32_t)(p[0] & 0x0F) << 12) | ((uint32_t)(p[1] & 0x3F) << 6) | (p[2] & 0x3F);
-        return s + 3;
+    if (end - s <= n) {
+        goto bad;
     }
+    for (int i = 1; i <= n; i++) {
+        if ((p[i] & 0xC0) != 0x80) {
+            goto bad;
+        }
+        v = (v << 6) | (p[i] & 0x3F);
+    }
+    if ((n == 2 && v < 0x800) || (n == 3 && (v < 0x10000 || v > 0x10FFFF)) ||
+        (v >= 0xD800 && v <= 0xDFFF)) {
+        goto bad;
+    }
+    *cp = v;
+    return s + n + 1;
+bad:
     *cp = 0xFFFD;
     return s + 1;
 }
@@ -455,6 +480,224 @@ uint32_t reader_soft_break(reader_t *rd, uint32_t nl_off)
     return next;
 }
 
+/* ---- Line breaking ----
+ *
+ * Greedy, with break opportunities:
+ *   - after spaces (spaces never push a line over: they hang, unseen);
+ *   - between CJK characters, and between CJK and Latin text;
+ *   - not inside a Latin word ("hello," and "(see" stay whole), except after
+ *     a hyphen; a word wider than the line is cut where it overflows;
+ *   - never before closing punctuation (。，」）… : 行首禁则) and never after
+ *     opening punctuation (“「（《 : 行尾禁则), nor inside —— or …….
+ * When the character that overflows cannot start a line, the line ends at the
+ * last opportunity, so "字。」" or "“字" move down together. One closing mark
+ * may still hang past the margin (reader_is_hanging_punct), as before.
+ */
+
+/* Shown as nothing: zero-width spaces and joiners, variation selectors, BOM. */
+static bool cp_is_invisible(uint32_t cp)
+{
+    return (cp >= 0x200B && cp <= 0x200F) || (cp >= 0x2060 && cp <= 0x2064) ||
+           (cp >= 0xFE00 && cp <= 0xFE0F) || cp == 0xFEFF || (cp >= 0xE0100 && cp <= 0xE01EF);
+}
+
+/* May not start a line. */
+static bool cp_no_line_start(uint32_t cp)
+{
+    if (reader_is_hanging_punct(cp)) {
+        return true;
+    }
+    switch (cp) {
+    case '!':
+    case ')':
+    case ',':
+    case '.':
+    case ':':
+    case ';':
+    case '?':
+    case ']':
+    case '}':
+    case 0x2025: /* ‥ */
+    case 0x2026: /* … */
+    case 0x3011: /* 】 */
+    case 0x3015: /* 〕 */
+    case 0x3017: /* 〗 */
+    case 0x3019: /* 〙 */
+    case 0x301B: /* 〛 */
+    case 0x301E: /* 〞 */
+    case 0x301F: /* 〟 */
+    case 0xFF3D: /* ］ */
+    case 0xFF5D: /* ｝ */
+        return true;
+    default:
+        return false;
+    }
+}
+
+/* May not end a line. */
+static bool cp_no_line_end(uint32_t cp)
+{
+    switch (cp) {
+    case '(':
+    case '[':
+    case '{':
+    case 0x2018: /* ‘ */
+    case 0x201C: /* “ */
+    case 0x3008: /* 〈 */
+    case 0x300A: /* 《 */
+    case 0x300C: /* 「 */
+    case 0x300E: /* 『 */
+    case 0x3010: /* 【 */
+    case 0x3014: /* 〔 */
+    case 0x3016: /* 〖 */
+    case 0x3018: /* 〘 */
+    case 0x301A: /* 〚 */
+    case 0x301D: /* 〝 */
+    case 0xFF08: /* （ */
+    case 0xFF3B: /* ［ */
+    case 0xFF5B: /* ｛ */
+        return true;
+    default:
+        return false;
+    }
+}
+
+/* Part of a Latin word (Latin, Greek, Cyrillic, ASCII signs, curly quotes). */
+static bool cp_is_word(uint32_t cp)
+{
+    return (cp > ' ' && cp < 0x2000) || (cp >= 0x2018 && cp <= 0x201D);
+}
+
+static bool cp_is_letter(uint32_t cp)
+{
+    return (cp >= 'a' && cp <= 'z') || (cp >= 'A' && cp <= 'Z') || (cp >= 0xC0 && cp < 0x2000);
+}
+
+/* A line may end between a and b (both visible, not spaces). */
+static bool can_break_between(uint32_t a, uint32_t b)
+{
+    if (cp_no_line_start(b) || cp_no_line_end(a)) {
+        return false;
+    }
+    if (a == b && (a == 0x2014 || a == 0x2026 || a == 0x2025)) {
+        return false; /* —— and …… stay on one line */
+    }
+    if (cp_is_word(a) && cp_is_word(b)) {
+        return a == '-' && cp_is_letter(b);
+    }
+    return true;
+}
+
+static bool cp_is_space(uint32_t cp)
+{
+    return cp == ' ' || cp == '\t';
+}
+
+uint32_t reader_layout_line(reader_t *rd, uint32_t p, uint32_t limit, int max_w, int scale,
+                            reader_glyph_fn glyph, void *ctx)
+{
+    uint32_t start = p;
+    uint32_t end;
+    uint32_t brk = 0; /* last break opportunity, once the line has ink */
+    bool have_brk = false;
+    bool ink = false;
+    uint32_t prev_cp = 0;
+    int x = 0;
+    for (;;) {
+        if (p >= limit) {
+            end = p;
+            break;
+        }
+        uint32_t cp = 0;
+        uint32_t next = reader_next_cp(rd, p, &cp);
+        if (next == p) {
+            ESP_LOGW(TAG, "page index: byte stall at %u", (unsigned)p);
+            end = p + 1;
+            break;
+        }
+        if (cp == '\n') {
+            uint32_t cont = reader_soft_break(rd, p);
+            if (cont != READER_NO_BREAK && cont <= limit) {
+                p = cont;
+                continue;
+            }
+            end = next;
+            break;
+        }
+        if (cp == '\r' || cp_is_invisible(cp)) {
+            if (cp == 0x200B && ink) {
+                brk = next;
+                have_brk = true;
+            }
+            p = next;
+            continue;
+        }
+        int adv = font_glyph_advance(cp, scale);
+        if (cp_is_space(cp)) {
+            x += adv;
+            p = next;
+            if (ink) {
+                brk = p;
+                have_brk = true;
+            }
+            prev_cp = ' ';
+            continue;
+        }
+        if (ink && prev_cp != ' ' && can_break_between(prev_cp, cp)) {
+            brk = p;
+            have_brk = true;
+        }
+        if (ink && x + adv > max_w) {
+            if (x <= max_w && reader_is_hanging_punct(cp)) {
+                x += adv; /* hangs past the margin */
+                prev_cp = cp;
+                p = next;
+                continue;
+            }
+            end = have_brk ? brk : p;
+            break;
+        }
+        x += adv;
+        ink = true;
+        prev_cp = cp;
+        p = next;
+    }
+    if (end > limit) {
+        end = limit;
+    }
+    if (!glyph) {
+        return end;
+    }
+    /* Second pass: hand out the glyphs of [start, end), joining lines as above. */
+    x = 0;
+    p = start;
+    while (p < end) {
+        uint32_t cp = 0;
+        uint32_t next = reader_next_cp(rd, p, &cp);
+        if (next == p) {
+            break;
+        }
+        if (cp == '\n') {
+            uint32_t cont = reader_soft_break(rd, p);
+            if (cont == READER_NO_BREAK || cont > end) {
+                break;
+            }
+            p = cont;
+            continue;
+        }
+        if (cp == '\r' || cp_is_invisible(cp)) {
+            p = next;
+            continue;
+        }
+        if (!cp_is_space(cp)) {
+            glyph(ctx, cp, x);
+        }
+        x += font_glyph_advance(cp, scale);
+        p = next;
+    }
+    return end;
+}
+
 /* Wrap one page starting at p; returns the offset after it (never past limit). */
 uint32_t rd_paginate_one(reader_t *rd, uint32_t p, uint32_t limit)
 {
@@ -463,39 +706,7 @@ uint32_t rd_paginate_one(reader_t *rd, uint32_t p, uint32_t limit)
     int scale = rd->layout.font_scale;
     (void)reader_text_ensure(rd, p, p + 512u);
     for (int line = 0; line < lines && p < limit; line++) {
-        int x = 0;
-        bool first = true;
-        while (p < limit) {
-            uint32_t cp = 0;
-            uint32_t prev = p;
-            uint32_t next = reader_next_cp(rd, p, &cp);
-            if (next == prev) {
-                ESP_LOGW(TAG, "page index: byte stall at %u", (unsigned)p);
-                p++;
-                break;
-            }
-            if (cp == '\n') {
-                uint32_t cont = reader_soft_break(rd, p);
-                if (cont != READER_NO_BREAK && cont <= limit) {
-                    p = cont;
-                    continue;
-                }
-                p = next;
-                break;
-            }
-            if (cp == '\r') {
-                p = next;
-                continue;
-            }
-            int adv = font_glyph_advance(cp, scale);
-            if (!first && x + adv > max_w && !(x <= max_w && reader_is_hanging_punct(cp))) {
-                break;
-            }
-            x += adv;
-            first = false;
-            p = next;
-        }
+        p = reader_layout_line(rd, p, limit, max_w, scale, NULL, NULL);
     }
     return p > limit ? limit : p;
 }
-

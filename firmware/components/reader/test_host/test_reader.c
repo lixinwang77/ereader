@@ -131,11 +131,17 @@ static void put_cp(buf_t *b, uint32_t cp)
         t[0] = (char)(0xC0 | (cp >> 6));
         t[1] = (char)(0x80 | (cp & 0x3F));
         n = 2;
-    } else {
+    } else if (cp < 0x10000) {
         t[0] = (char)(0xE0 | (cp >> 12));
         t[1] = (char)(0x80 | ((cp >> 6) & 0x3F));
         t[2] = (char)(0x80 | (cp & 0x3F));
         n = 3;
+    } else {
+        t[0] = (char)(0xF0 | (cp >> 18));
+        t[1] = (char)(0x80 | ((cp >> 12) & 0x3F));
+        t[2] = (char)(0x80 | ((cp >> 6) & 0x3F));
+        t[3] = (char)(0x80 | (cp & 0x3F));
+        n = 4;
     }
     put(b, t, n);
 }
@@ -323,8 +329,8 @@ static void test_only_one_mark_hangs(void)
     buf_t b = {0};
     rep(&b, CJK, LINE_CHARS);
     puts_(&b, "。”字");
-    /* 。 hangs; ” would start past the margin, so it opens the next line. */
-    CHECK_EQ(first_page_end(b.s, 1), (LINE_CHARS + 1) * CJK_BYTES);
+    /* 。 could hang, but ” may not start a line either: the last 字 moves down with both. */
+    CHECK_EQ(first_page_end(b.s, 1), (LINE_CHARS - 1) * CJK_BYTES);
     free(b.s);
 }
 
@@ -335,6 +341,259 @@ static void test_ascii_width(void)
     rep(&b, "a", 40);
     CHECK_EQ(first_page_end(b.s, 1), 22);
     free(b.s);
+}
+
+/* ---- Line breaking: words, punctuation rules, 4-byte UTF-8 ---- */
+
+#define LINE_W (552 - 2 * 24)
+
+/* Line ends of text, laid out one line at a time. */
+static int line_ends(const char *text, uint32_t *ends, int max)
+{
+    reader_t rd;
+    ram_reader(&rd, text, strlen(text), 13);
+    int n = 0;
+    uint32_t p = 0;
+    while (p < rd.text_len && n < max) {
+        uint32_t q = reader_layout_line(&rd, p, (uint32_t)rd.text_len, LINE_W, 36, NULL, NULL);
+        if (q <= p) {
+            break;
+        }
+        ends[n++] = q;
+        p = q;
+    }
+    reader_close(&rd);
+    return n;
+}
+
+typedef struct {
+    uint32_t cp[64];
+    int x[64];
+    int n;
+} glyphs_t;
+
+static void collect_glyph(void *ctx, uint32_t cp, int x)
+{
+    glyphs_t *g = ctx;
+    if (g->n < 64) {
+        g->cp[g->n] = cp;
+        g->x[g->n] = x;
+        g->n++;
+    }
+}
+
+/* Glyphs of the first line of text. */
+static uint32_t first_line_glyphs(const char *text, glyphs_t *g)
+{
+    reader_t rd;
+    ram_reader(&rd, text, strlen(text), 13);
+    memset(g, 0, sizeof(*g));
+    uint32_t q = reader_layout_line(&rd, 0, (uint32_t)rd.text_len, LINE_W, 36, collect_glyph, g);
+    reader_close(&rd);
+    return q;
+}
+
+static bool is_alpha(char c)
+{
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+}
+
+static void test_english_words_stay_whole(void)
+{
+    const char *text = "The quick brown fox jumps over the lazy dog, and then the "
+                       "extraordinarily patient reader turns another page (slowly).";
+    uint32_t ends[32];
+    int n = line_ends(text, ends, 32);
+    CHECK(n >= 4);
+    size_t len = strlen(text);
+    for (int i = 0; i < n; i++) {
+        uint32_t e = ends[i];
+        if (e >= len) {
+            continue;
+        }
+        /* Every line ends after a space, never inside a word or before its comma. */
+        CHECK(text[e - 1] == ' ');
+        CHECK(text[e] != ' ');
+        CHECK(is_alpha(text[e]) || text[e] == '(');
+    }
+    CHECK_EQ(ends[n - 1], len);
+}
+
+static void test_long_word_is_cut(void)
+{
+    buf_t b = {0};
+    rep(&b, "a", 60);
+    uint32_t ends[8];
+    int n = line_ends(b.s, ends, 8);
+    CHECK_EQ(n, 3);
+    CHECK_EQ(ends[0], 22);
+    CHECK_EQ(ends[1], 44);
+    free(b.s);
+}
+
+static void test_word_moves_after_cjk(void)
+{
+    /* 12 CJK = 432 px; "hello" (110 px) would overflow: it starts the next line whole. */
+    buf_t b = {0};
+    rep(&b, CJK, 12);
+    puts_(&b, "hello world");
+    CHECK_EQ(first_page_end(b.s, 1), 12 * CJK_BYTES);
+    free(b.s);
+}
+
+static void test_hyphen_breaks(void)
+{
+    /* "aaaaaaaaaaaaaaaaaa-bbbbbbbbbb": the line may end after the hyphen. */
+    buf_t b = {0};
+    rep(&b, "a", 18);
+    puts_(&b, "-bbbbbbbbbb");
+    CHECK_EQ(first_page_end(b.s, 1), 19);
+    free(b.s);
+}
+
+static void test_opening_punct_moves_down(void)
+{
+    static const uint32_t open[] = {0x201C /* “ */, 0x300C /* 「 */, 0xFF08 /* （ */,
+                                    0x300A /* 《 */, 0x3010 /* 【 */};
+    for (size_t i = 0; i < sizeof(open) / sizeof(open[0]); i++) {
+        /* 13 字 + opener fill the line exactly; the next 字 does not fit. */
+        buf_t b = {0};
+        rep(&b, CJK, LINE_CHARS - 1);
+        put_cp(&b, open[i]);
+        rep(&b, CJK, 3);
+        CHECK_EQ(first_page_end(b.s, 1), (LINE_CHARS - 1) * CJK_BYTES);
+        free(b.s);
+    }
+}
+
+static void test_two_openers_move_down(void)
+{
+    buf_t b = {0};
+    rep(&b, CJK, LINE_CHARS - 2);
+    puts_(&b, "“「字字");
+    CHECK_EQ(first_page_end(b.s, 1), (LINE_CHARS - 2) * CJK_BYTES);
+    free(b.s);
+}
+
+static void test_closer_that_cannot_hang(void)
+{
+    /* 】 does not hang: the 字 before it moves down with it. */
+    buf_t b = {0};
+    rep(&b, CJK, LINE_CHARS);
+    puts_(&b, "】字");
+    CHECK_EQ(first_page_end(b.s, 1), (LINE_CHARS - 1) * CJK_BYTES);
+    free(b.s);
+}
+
+static void test_ellipsis_stays_together(void)
+{
+    /* 13 字 + …… : the second … does not fit, …… cannot be split nor start a line. */
+    buf_t b = {0};
+    rep(&b, CJK, LINE_CHARS - 1);
+    puts_(&b, "……字");
+    CHECK_EQ(first_page_end(b.s, 1), (LINE_CHARS - 2) * CJK_BYTES);
+    free(b.s);
+}
+
+static void test_no_line_starts_with_closer(void)
+{
+    /* Dialogue-heavy text: no line may start with closing or end with opening punctuation. */
+    buf_t b = {0};
+    for (int i = 0; i < 40; i++) {
+        rep(&b, CJK, i % 9 + 1);
+        puts_(&b, i % 3 ? "：“" : "，");
+        rep(&b, CJK, i % 7 + 2);
+        puts_(&b, i % 2 ? "。”" : "！」");
+    }
+    reader_t rd;
+    ram_reader(&rd, b.s, b.len, 13);
+    uint32_t p = 0;
+    int lines = 0;
+    while (p < rd.text_len) {
+        uint32_t q = reader_layout_line(&rd, p, (uint32_t)rd.text_len, LINE_W, 36, NULL, NULL);
+        CHECK(q > p);
+        if (q <= p) {
+            break;
+        }
+        uint32_t cp = 0;
+        if (q < rd.text_len) {
+            reader_next_cp(&rd, q, &cp);
+            CHECK(cp != 0x3002 && cp != 0x201D && cp != 0xFF0C && cp != 0xFF01 && cp != 0x300D &&
+                  cp != 0xFF1A);
+        }
+        /* Last character of the line. */
+        uint32_t s = q;
+        do {
+            s--;
+        } while (s > p && (b.s[s] & 0xC0) == 0x80);
+        reader_next_cp(&rd, s, &cp);
+        CHECK(cp != 0x201C && cp != 0x300C);
+        p = q;
+        lines++;
+    }
+    CHECK(lines > 20);
+    reader_close(&rd);
+    free(b.s);
+}
+
+static void test_four_byte_utf8(void)
+{
+    /* 𠮷 (U+20BB7) and an emoji are one glyph each, of 4 bytes. */
+    glyphs_t g;
+    const char *text = "字\xF0\xA0\xAE\xB7字\xF0\x9F\x98\x80字";
+    uint32_t end = first_line_glyphs(text, &g);
+    CHECK_EQ(end, strlen(text));
+    CHECK_EQ(g.n, 5);
+    CHECK_EQ(g.cp[1], 0x20BB7);
+    CHECK_EQ(g.cp[3], 0x1F600);
+    CHECK_EQ(g.x[1], 36);
+    CHECK_EQ(g.x[4], 4 * 36);
+
+    reader_t rd;
+    ram_reader(&rd, text, strlen(text), 13);
+    uint32_t cp = 0;
+    CHECK_EQ(reader_next_cp(&rd, 3, &cp), 7);
+    CHECK_EQ(cp, 0x20BB7);
+    reader_close(&rd);
+}
+
+static void test_bad_utf8_keeps_newline(void)
+{
+    /* A cut-off sequence decodes byte by byte; the newline after it still ends the line. */
+    reader_t rd;
+    const char *text = "\xE5\xAD\nab\xF0\x9F\n";
+    ram_reader(&rd, text, strlen(text), 13);
+    uint32_t cp = 0;
+    CHECK_EQ(reader_next_cp(&rd, 0, &cp), 1);
+    CHECK_EQ(cp, 0xFFFD);
+    uint32_t q = reader_layout_line(&rd, 0, (uint32_t)rd.text_len, LINE_W, 36, NULL, NULL);
+    CHECK_EQ(q, 3);
+    CHECK_EQ(reader_next_cp(&rd, 5, &cp), 6);
+    CHECK_EQ(cp, 0xFFFD);
+    reader_close(&rd);
+}
+
+static void test_invisible_marks_skipped(void)
+{
+    /* BOM, variation selector 16 and a zero-width joiner draw nothing and take no room. */
+    glyphs_t g;
+    first_line_glyphs("\xEF\xBB\xBF字\xEF\xB8\x8F\xE2\x80\x8D字", &g);
+    CHECK_EQ(g.n, 2);
+    CHECK_EQ(g.x[1], 36);
+}
+
+static void test_glyphs_match_line(void)
+{
+    /* The drawing pass hands out exactly the line pagination measured, spaces left out. */
+    glyphs_t g;
+    const char *text = "Hello world, this line wraps somewhere";
+    uint32_t end = first_line_glyphs(text, &g);
+    int letters = 0;
+    for (uint32_t i = 0; i < end; i++) {
+        letters += text[i] != ' ';
+    }
+    CHECK_EQ(g.n, letters);
+    CHECK(g.x[g.n - 1] + 22 <= LINE_W);
 }
 
 /* ---- Hard line breaks: when a newline only wraps a line ---- */
@@ -904,6 +1163,19 @@ int main(void)
     RUN(test_opening_punct_does_not_hang);
     RUN(test_only_one_mark_hangs);
     RUN(test_ascii_width);
+    RUN(test_english_words_stay_whole);
+    RUN(test_long_word_is_cut);
+    RUN(test_word_moves_after_cjk);
+    RUN(test_hyphen_breaks);
+    RUN(test_opening_punct_moves_down);
+    RUN(test_two_openers_move_down);
+    RUN(test_closer_that_cannot_hang);
+    RUN(test_ellipsis_stays_together);
+    RUN(test_no_line_starts_with_closer);
+    RUN(test_four_byte_utf8);
+    RUN(test_bad_utf8_keeps_newline);
+    RUN(test_invisible_marks_skipped);
+    RUN(test_glyphs_match_line);
 
     RUN(test_wrapped_lines_join);
     RUN(test_blank_line_breaks);

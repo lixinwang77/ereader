@@ -4,7 +4,7 @@
  * Book reader: opens an .ebk body (in RAM, or streamed from the file for large
  * books), builds the table of contents, wraps the text into pages and keeps the
  * page index cache ({id}.pages) next to the book. No drawing: the UI asks for
- * the current page range and walks it with reader_next_cp() / reader_soft_break().
+ * the current page range and draws it line by line with reader_layout_line().
  *
  * One book is open at a time (the lazy page index of streaming books is module
  * state, see reader.c).
@@ -153,6 +153,19 @@ uint32_t reader_soft_break(reader_t *rd, uint32_t nl_off);
 
 /** Closing punctuation that may hang past the right margin. */
 bool reader_is_hanging_punct(uint32_t cp);
+
+/** One glyph of a laid-out line: code point and x in px from the line start. */
+typedef void (*reader_glyph_fn)(void *ctx, uint32_t cp, int x);
+
+/**
+ * Lay out the display line starting at `p` (never past `limit`), `max_w` px wide at font
+ * scale `scale`: Latin words stay whole, CJK punctuation keeps to the line-start / line-end
+ * rules, wrapped lines join. Pagination and drawing both use it, so pages break the same way.
+ * Calls `glyph` (when not NULL) for each glyph to draw, spaces left out. Returns the offset
+ * where the next line starts.
+ */
+uint32_t reader_layout_line(reader_t *rd, uint32_t p, uint32_t limit, int max_w, int scale,
+                            reader_glyph_fn glyph, void *ctx);
 
 #ifdef __cplusplus
 }
