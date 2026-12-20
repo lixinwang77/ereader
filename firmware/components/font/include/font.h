@@ -26,6 +26,13 @@ typedef struct {
 /** True if a native font file of this pixel size can be opened. */
 bool font_ext_available(int px);
 
+/**
+ * Close every native font and forget which sizes were found or missing, so the next
+ * use reopens the files. Call before font files are replaced (LittleFS cannot replace
+ * an open file) and after new ones appear.
+ */
+void font_ext_reset(void);
+
 /** Height of the glyph cell in pixels for a style scale (see above). */
 int font_cell_px(int scale);
 

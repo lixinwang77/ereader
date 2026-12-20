@@ -31,9 +31,17 @@ typedef void (*transfer_upload_cb_t)(const char *book_id, const char *title, siz
 /** Fired when SoftAP station count changes (0 = 等待连接, >0 = 已连接). */
 typedef void (*transfer_sta_cb_t)(int sta_count, void *user);
 
+/**
+ * Fired (on the httpd task) when a font file f<px>.bin was uploaded. It waits as
+ * f<px>.new: the UI task closes the fonts (font_ext_reset) and installs it
+ * (storage_fonts_install_pending).
+ */
+typedef void (*transfer_font_cb_t)(int px, void *user);
+
 typedef struct {
     transfer_upload_cb_t on_committed;
     transfer_sta_cb_t on_sta_change;
+    transfer_font_cb_t on_font_committed;
     void *user;
 } transfer_config_t;
 
