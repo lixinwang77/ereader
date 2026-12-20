@@ -1,4 +1,4 @@
-idf_component_register(SRCS "ui.c" "ui_menu.c" "ui_transfer.c"
+idf_component_register(SRCS "ui.c" "ui_menu.c" "ui_transfer.c" "ui_bookmarks.c"
                        INCLUDE_DIRS "include"
                        EMBED_FILES "assets/lockscreen_dbg.bin"
                        REQUIRES gfx font input storage reader transfer power esp_timer heap esp_system)

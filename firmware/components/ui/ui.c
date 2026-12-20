@@ -14,6 +14,7 @@
 #include "sdkconfig.h"
 #include "transfer.h"
 #include "ui_layout.h"
+#include "ui_bookmarks.h"
 #include "ui_menu.h"
 #include "ui_transfer.h"
 
@@ -881,7 +882,11 @@ static void bm_row_text(void *ctx, int index, char *buf, size_t buflen)
 {
     ui_state_t *ui = ctx;
     if (index == 0) {
-        snprintf(buf, buflen, "添加此处书签");
+        if (ui->bookmark_count >= STORAGE_BOOKMARKS_MAX) {
+            snprintf(buf, buflen, "书签已满，长按右键删一个");
+        } else {
+            snprintf(buf, buflen, "添加此处书签");
+        }
         return;
     }
     int bi = index - 1;
@@ -889,15 +894,17 @@ static void bm_row_text(void *ctx, int index, char *buf, size_t buflen)
         snprintf(buf, buflen, "-");
         return;
     }
+    /* First long press on a row only asks: the second one deletes. */
+    const char *ask = (ui->bookmark_armed > 0 && ui->bookmark_armed == index) ? "再长按右键删除 · " : "";
     uint32_t off = ui->bookmarks[bi];
     char pct[12];
     format_read_pct(pct, sizeof(pct), off, ui->rd.text_len);
     if (reader_is_lazy(&ui->rd)) {
-        snprintf(buf, buflen, "%s", pct);
+        snprintf(buf, buflen, "%s%s", ask, pct);
         return;
     }
     size_t pg = reader_page_for_offset(&ui->rd, off);
-    snprintf(buf, buflen, "页%u · %s", (unsigned)(pg + 1), pct);
+    snprintf(buf, buflen, "%s页%u · %s", ask, (unsigned)(pg + 1), pct);
 }
 
 static void render_toc(ui_state_t *ui)
@@ -1665,22 +1672,14 @@ static void list_page(int *cursor, int *page, int total, int delta, int rows_per
     }
 }
 
+/* A full list (16) adds nothing: the add row says so, and a bookmark is deleted on
+ * purpose (two long presses) before a new one goes in. It used to drop one silently. */
 static void add_bookmark_here(ui_state_t *ui)
 {
-    uint32_t off = (uint32_t)ui->rd.text_offset;
-    for (size_t i = 0; i < ui->bookmark_count; i++) {
-        if (ui->bookmarks[i] == off) {
-            return;
-        }
+    if (ui_bm_add(ui->bookmarks, &ui->bookmark_count, STORAGE_BOOKMARKS_MAX,
+                  (uint32_t)ui->rd.text_offset) == UI_BM_ADDED) {
+        persist_bookmarks(ui);
     }
-    if (ui->bookmark_count >= STORAGE_BOOKMARKS_MAX) {
-        /* drop oldest */
-        memmove(ui->bookmarks, ui->bookmarks + 1,
-                (STORAGE_BOOKMARKS_MAX - 1) * sizeof(uint32_t));
-        ui->bookmark_count = STORAGE_BOOKMARKS_MAX - 1;
-    }
-    ui->bookmarks[ui->bookmark_count++] = off;
-    persist_bookmarks(ui);
 }
 
 static void delete_bookmark_at(ui_state_t *ui, size_t bi)
@@ -1688,9 +1687,7 @@ static void delete_bookmark_at(ui_state_t *ui, size_t bi)
     if (bi >= ui->bookmark_count) {
         return;
     }
-    memmove(&ui->bookmarks[bi], &ui->bookmarks[bi + 1],
-            (ui->bookmark_count - bi - 1) * sizeof(uint32_t));
-    ui->bookmark_count--;
+    ui_bm_remove(ui->bookmarks, &ui->bookmark_count, bi);
     persist_bookmarks(ui);
     int total = 1 + (int)ui->bookmark_count;
     if (ui->bookmark_cursor >= total) {
@@ -1969,6 +1966,7 @@ static void handle_event(ui_state_t *ui, const input_event_t *ev)
                 break;
             case 1: /* bookmarks */
                 ui->bookmark_cursor = 0;
+                ui->bookmark_armed = -1;
                 ui->screen = UI_SCREEN_BOOKMARKS;
                 (void)flush_screen_mode(ui, FLUSH_FAST);
                 break;
@@ -2030,6 +2028,12 @@ static void handle_event(ui_state_t *ui, const input_event_t *ev)
     case UI_SCREEN_BOOKMARKS: {
         int total = 1 + (int)ui->bookmark_count;
         int page = ui->bookmark_cursor / UI_LIST_ROWS;
+        bool long_next = ev->type == INPUT_EVT_LONG && ev->key == INPUT_KEY_NEXT;
+        if (!long_next && ev->type != INPUT_EVT_REPEAT && ui->bookmark_armed > 0) {
+            /* any other key takes back a pending delete (repeats of the held key don't) */
+            ui->bookmark_armed = -1;
+            ui_request_flush(ui);
+        }
         if (ev->type == INPUT_EVT_LONG && ev->key == INPUT_KEY_OK) {
             persist_progress(ui);
             (void)ui_show_bookshelf(ui);
@@ -2041,9 +2045,13 @@ static void handle_event(ui_state_t *ui, const input_event_t *ev)
         } else if (ev->type == INPUT_EVT_SHORT && ev->key == INPUT_KEY_NEXT) {
             list_move(&ui->bookmark_cursor, &page, total, +1, UI_LIST_ROWS);
             ui_request_flush(ui);
-        } else if (ev->type == INPUT_EVT_LONG && ev->key == INPUT_KEY_NEXT) {
+        } else if (long_next) {
             if (ui->bookmark_cursor > 0) {
-                delete_bookmark_at(ui, (size_t)(ui->bookmark_cursor - 1));
+                /* Long right is "keep turning pages" while reading: a single long press
+                 * here only asks, so a habit can't delete a bookmark. */
+                if (ui_bm_long_press(&ui->bookmark_armed, ui->bookmark_cursor)) {
+                    delete_bookmark_at(ui, (size_t)(ui->bookmark_cursor - 1));
+                }
                 ui_request_flush(ui);
             } else {
                 list_page(&ui->bookmark_cursor, &page, total, +1, UI_LIST_ROWS);
@@ -2141,6 +2149,10 @@ static void handle_sd_change(ui_state_t *ui)
     clear_book(ui);
     s_shelf_loading_hint[0] = '\0';
     storage_sd_commit();
+    /* Fonts may also live on the card (/sdcard/fonts): a pulled card leaves their file
+     * handles dead, and a card put back may bring sizes that were missing. Reopen
+     * them on next use (fonts in internal storage just reopen, ~20 ms each). */
+    font_ext_reset();
 
     if (ev == STORAGE_SD_INSERTED && s_sd_lost_book[0]) {
         char id[STORAGE_BOOK_ID_MAX];
