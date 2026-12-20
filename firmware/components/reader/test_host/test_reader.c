@@ -197,6 +197,18 @@ typedef struct {
     const char *title;
 } toc_entry_t;
 
+static uint32_t crc32_of(const char *p, size_t n)
+{
+    uint32_t c = 0xFFFFFFFFu;
+    for (size_t i = 0; i < n; i++) {
+        c ^= (uint8_t)p[i];
+        for (int k = 0; k < 8; k++) {
+            c = (c >> 1) ^ (0xEDB88320u & (0u - (c & 1u)));
+        }
+    }
+    return ~c;
+}
+
 /* Same layout as the 传书 page writes (see ebk_read_info / load_toc_from_ebk). */
 static void write_ebk(const char *id, const char *title, const char *text, size_t len,
                       const toc_entry_t *toc, uint32_t n_toc)
@@ -223,7 +235,7 @@ static void write_ebk(const char *id, const char *title, const char *text, size_
     }
     uint32_t text_off = (uint32_t)ftell(f);
     fwrite(text, 1, len, f);
-    uint32_t hdr[5] = {n_toc, toc_off, text_off, (uint32_t)len, 0};
+    uint32_t hdr[5] = {n_toc, toc_off, text_off, (uint32_t)len, crc32_of(text, len)};
     fseek(f, fields, SEEK_SET);
     fwrite(hdr, 4, 5, f);
     fclose(f);
@@ -1196,11 +1208,61 @@ static void test_open_errors(void)
     fclose(f);
     CHECK_EQ(reader_open(&rd, "junk", NULL, 0), ESP_ERR_INVALID_ARG);
 
+    /* An empty book says so (it used to read as "too big"). */
     write_ebk("empty", "空", "", 0, NULL, 0);
-    CHECK_EQ(reader_open(&rd, "empty", NULL, 0), ESP_ERR_INVALID_SIZE);
+    CHECK_EQ(reader_open(&rd, "empty", NULL, 0), READER_ERR_EMPTY);
+    CHECK(READER_ERR_EMPTY != ESP_ERR_INVALID_SIZE);
     reader_close(&rd);
     remove_book("junk");
     remove_book("empty");
+}
+
+
+/* A title longer than the buffer is cut before a whole character, never in the middle
+ * of one (the shelf showed a broken last character for titles of 43+ CJK characters). */
+static void test_long_title_cut_whole_chars(void)
+{
+    buf_t t = {0};
+    rep(&t, CJK, 60); /* 180 bytes: the 127-byte buffer ends inside the 43rd character */
+    write_ebk("longtitle", t.s, "正文\n", strlen("正文\n"), NULL, 0);
+    reader_t rd = {.layout = k_layout};
+    char title[128];
+    CHECK_EQ(reader_open(&rd, "longtitle", title, sizeof(title)), ESP_OK);
+    size_t n = strlen(title);
+    CHECK(n > 0 && n <= 127);
+    CHECK_EQ(n % CJK_BYTES, 0); /* whole 3-byte characters only */
+    CHECK(strncmp(title, t.s, n) == 0);
+    reader_close(&rd);
+    remove_book("longtitle");
+    free(t.s);
+}
+
+
+/* A book replaced by another one of exactly the same text length (same id) must not
+ * reuse the old one's cached TOC and pages: the cache is tied to the body's CRC. */
+static void test_cache_not_reused_for_other_text(void)
+{
+    buf_t a = {0}, b = {0};
+    rep(&a, "甲", 400);
+    rep(&b, "乙", 400);
+    CHECK_EQ(a.len, b.len);
+    toc_entry_t ta[2] = {{0, "旧书上"}, {600, "旧书下"}};
+    toc_entry_t tb[2] = {{0, "新书上"}, {300, "新书下"}};
+
+    write_ebk("swap", "书", a.s, a.len, ta, 2);
+    reader_t rd = {.layout = k_layout};
+    CHECK_EQ(reader_open(&rd, "swap", NULL, 0), ESP_OK);
+    CHECK(rd.chapter_count == 2 && strcmp(rd.chapters[1].title, "旧书下") == 0);
+    reader_close(&rd);
+
+    write_ebk("swap", "书", b.s, b.len, tb, 2); /* the .pages file of the old one stays */
+    CHECK_EQ(reader_open(&rd, "swap", NULL, 0), ESP_OK);
+    CHECK(rd.chapter_count == 2 && strcmp(rd.chapters[1].title, "新书下") == 0);
+    CHECK(rd.chapter_count == 2 && rd.chapters[1].text_pos == 300);
+    reader_close(&rd);
+    remove_book("swap");
+    free(a.s);
+    free(b.s);
 }
 
 /* ---- Streaming book: lazy sections and the background index ---- */
@@ -1385,6 +1447,8 @@ int main(void)
     RUN(test_page_cache_reused);
     RUN(test_ebk_toc);
     RUN(test_open_errors);
+    RUN(test_long_title_cut_whole_chars);
+    RUN(test_cache_not_reused_for_other_text);
     RUN(test_streaming_book_lazy_index);
     RUN(test_index_stops_when_book_deleted);
 

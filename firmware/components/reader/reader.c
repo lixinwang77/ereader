@@ -79,7 +79,6 @@ static esp_err_t ebk_read_info(FILE *f, ebk_info_t *info, char *title, size_t ti
     }
     (void)version;
     (void)flags;
-    (void)text_crc;
     if (title_len && title) {
         title[0] = '\0';
         size_t n = title_field;
@@ -91,6 +90,7 @@ static esp_err_t ebk_read_info(FILE *f, ebk_info_t *info, char *title, size_t ti
         }
         title[n] = '\0';
         if (title_field > n) {
+            title[storage_utf8_fit(title, n)] = '\0'; /* no half character at the cut */
             fseek(f, (long)(title_field - n), SEEK_CUR);
         }
     } else {
@@ -109,6 +109,7 @@ static esp_err_t ebk_read_info(FILE *f, ebk_info_t *info, char *title, size_t ti
     info->text_len = text_len;
     info->chapter_cnt = chapter_cnt;
     info->toc_offset = toc_offset;
+    info->text_crc = text_crc;
     return ESP_OK;
 }
 
@@ -133,7 +134,7 @@ static void log_load_book_fail(const char *id, const char *path, esp_err_t err,
  * Opening a long book re-scans the text for chapters and re-wraps every page
  * (~2.6 s for 红楼梦). Both depend only on the text, the layout settings and
  * the firmware (font / wrap rules), so keep them next to the book and reuse. */
-#define PAGE_CACHE_MAGIC 0x31434750u /* "PGC1" */
+#define PAGE_CACHE_MAGIC 0x32434750u /* "PGC2": + text_crc */
 
 typedef struct {
     uint32_t magic;
@@ -142,6 +143,7 @@ typedef struct {
     uint32_t layout_key;  /* font scale, spacing, lines, width */
     uint32_t chapter_count;
     uint32_t page_count;
+    uint32_t text_crc;    /* same length is not the same book: a replaced copy must not reuse it */
 } page_cache_hdr_t;
 
 static uint32_t fnv1a(uint32_t h, const void *data, size_t len)
@@ -197,6 +199,7 @@ static void cache_save(const reader_t *rd)
         .layout_key = cache_layout_key(rd),
         .chapter_count = (uint32_t)rd->chapter_count,
         .page_count = (uint32_t)rd->page_count,
+        .text_crc = rd->text_crc,
     };
     FILE *f = fopen(path, "wb");
     if (!f) {
@@ -234,7 +237,7 @@ static void cache_load(reader_t *rd, const char *id, bool *toc_ok, bool *pages_o
     }
     page_cache_hdr_t h;
     if (fread(&h, sizeof(h), 1, f) != 1 || h.magic != PAGE_CACHE_MAGIC ||
-        h.text_len != rd->text_len || h.fw_key != cache_fw_key() ||
+        h.text_len != rd->text_len || h.text_crc != rd->text_crc || h.fw_key != cache_fw_key() ||
         h.chapter_count > READER_CHAPTERS_MAX || h.page_count > rd->text_len + 1) {
         fclose(f);
         return;
@@ -378,7 +381,7 @@ size_t reader_chapter_for_offset(const reader_t *rd, uint32_t off)
  * every section (saved in {id}.pages as it goes) so the footer can show
  * "N / M" once all are known, and chapter + % until then. */
 #define LZ_SEC_BYTES      (64u * 1024u)
-#define LZ_CACHE_MAGIC    0x314C4750u /* "PGL1" */
+#define LZ_CACHE_MAGIC    0x324C4750u /* "PGL2": + text_crc */
 #define LZ_SLICE_US       30000       /* indexer budget per reader_index_tick() */
 #define LZ_SAVE_EVERY_US  (20 * 1000000LL)
 
@@ -391,6 +394,7 @@ typedef struct {
     uint32_t chapter_count;
     uint32_t sec_count;
     uint32_t idx_sec;
+    uint32_t text_crc;
 } lz_cache_hdr_t;
 
 typedef struct {
@@ -699,6 +703,7 @@ void reader_save_index(reader_t *rd)
         .chapter_count = (uint32_t)rd->chapter_count,
         .sec_count = s_lz.sec_count,
         .idx_sec = s_lz.idx_sec,
+        .text_crc = rd->text_crc,
     };
     FILE *f = fopen(path, "wb");
     if (!f) {
@@ -738,7 +743,7 @@ static void lz_cache_load(reader_t *rd, const char *id, bool *toc_ok)
     }
     lz_cache_hdr_t h;
     if (fread(&h, sizeof(h), 1, f) != 1 || h.magic != LZ_CACHE_MAGIC ||
-        h.text_len != rd->text_len || h.fw_key != cache_fw_key() ||
+        h.text_len != rd->text_len || h.text_crc != rd->text_crc || h.fw_key != cache_fw_key() ||
         h.chapter_count > READER_CHAPTERS_MAX) {
         fclose(f);
         return;
@@ -930,13 +935,18 @@ esp_err_t reader_open(reader_t *rd, const char *id, char *title, size_t title_le
     ESP_LOGI(TAG, "load_book %s: EBK1 text_len=%u offset=%u chapters=%u file=%s", id,
              (unsigned)info.text_len, (unsigned)info.text_offset, (unsigned)info.chapter_cnt,
              path);
-    if (info.text_len == 0 || info.text_len > READER_TEXT_STREAM_MAX) {
+    if (info.text_len == 0) {
         fclose(f);
-        log_load_book_fail(id, path, ESP_ERR_INVALID_SIZE, &info,
-                           info.text_len == 0 ? "empty body" : "exceeds READER_TEXT_STREAM_MAX");
+        log_load_book_fail(id, path, READER_ERR_EMPTY, &info, "empty body");
+        return READER_ERR_EMPTY;
+    }
+    if (info.text_len > READER_TEXT_STREAM_MAX) {
+        fclose(f);
+        log_load_book_fail(id, path, ESP_ERR_INVALID_SIZE, &info, "exceeds READER_TEXT_STREAM_MAX");
         return ESP_ERR_INVALID_SIZE;
     }
     rd->text_len = info.text_len;
+    rd->text_crc = info.text_crc;
     rd->text_streaming = info.text_len > READER_TEXT_RAM_MAX;
     snprintf(rd->text_path, sizeof(rd->text_path), "%s", path);
     rd->text_file_off = info.text_offset;

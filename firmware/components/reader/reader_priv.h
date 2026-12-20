@@ -16,6 +16,7 @@ typedef struct {
     uint32_t text_len;
     uint32_t chapter_cnt;
     uint32_t toc_offset;
+    uint32_t text_crc; /* CRC-32 of the body as the 传书 page wrote it */
 } ebk_info_t;
 
 /* reader_layout.c */

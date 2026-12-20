@@ -202,6 +202,29 @@ async function checkBookIds(rt) {
   check(!r.includes("___-00000000"), "id already on the reader is not reused");
 }
 
+/* Empty and over-16 MB books are turned away on the confirm screen with a reason,
+ * instead of failing on the reader ("正文过大" for an empty book, "begin_failed"). */
+async function checkDraftLimits(rt) {
+  const r = await rt.evaluate(async () => {
+    /* File-like objects: jsdom's File has no arrayBuffer() */
+    const file = (name, text) => ({ name, arrayBuffer: async () => new TextEncoder().encode(text).buffer });
+    const big = "字".repeat(6 * 1024 * 1024); /* 18 MB of UTF-8 */
+    const files = [
+      file("empty.txt", ""),
+      file("blank.txt", "  \n\n　　\n"),
+      file("huge.txt", big),
+      file("ok.txt", "第一章 开始\n正文。\n"),
+    ];
+    const drafts = await prepareDrafts(files);
+    return { ok: drafts.map((d) => d.fileName), failed: drafts.failed };
+  });
+  check(JSON.stringify(r.ok) === JSON.stringify(["ok.txt"]), "only the real book is kept: " + r.ok.join(","));
+  const why = (n) => (r.failed.find((f) => f.name === n) || {}).reason || "";
+  check(/空/.test(why("empty.txt")), "empty TXT gets a reason: " + why("empty.txt"));
+  check(/空/.test(why("blank.txt")), "whitespace-only TXT gets a reason: " + why("blank.txt"));
+  check(/16 MB/.test(why("huge.txt")), "over-16 MB TXT gets a reason: " + why("huge.txt"));
+}
+
 async function checkTxtChapters(rt) {
   const r = await rt.evaluate(([t]) => detectChapters(t).titles, [
     "序章 风起\n正文。\n楔子\n正文。\n第一章 开始\n尾声渐渐消失在远处，这是一句很长的正文而不是标题，所以不应该被当成章节。\n" +
@@ -249,6 +272,7 @@ for (const f of files) {
 }
 await checkTxtChapters(rt);
 await checkBookIds(rt);
+await checkDraftLimits(rt);
 if (rt.kind === "chromium") await checkConfirmScreen(rt);
 else console.log("confirm-screen test skipped (needs Chromium)");
 await rt.close();

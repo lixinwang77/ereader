@@ -67,6 +67,7 @@ typedef struct {
     uint32_t bookmarks[STORAGE_BOOKMARKS_MAX];
     size_t bookmark_count;
     int bookmark_cursor;
+    int bookmark_armed; /* row waiting for a second long press to delete; <= 0 none */
 
     /* Menus */
     int menu_cursor;

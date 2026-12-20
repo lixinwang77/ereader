@@ -33,7 +33,17 @@ MENU_DEPS := $(MENU_SRCS) $(wildcard ../*.h stubs/*.h $(COMPONENTS)/font/include
              $(COMPONENTS)/gfx/include/*.h)
 MENU_WRAP := -Wl,--wrap=font_draw_text -Wl,--wrap=font_draw_text_right
 
+BM_SRCS := test_bookmarks.c ../ui_bookmarks.c
+FONT_RESET_SRCS := test_font_reset.c $(COMPONENTS)/font/font.c $(COMPONENTS)/font/font_data.c \
+                   $(COMPONENTS)/gfx/gfx.c stubs/qrcode_host.c stubs/epd_host.c
+
 all: run
+
+test_bookmarks: $(BM_SRCS) ../ui_bookmarks.h
+	$(CC) $(CFLAGS) $(SAN) -I.. -o $@ $(BM_SRCS)
+
+test_font_reset: $(FONT_RESET_SRCS) $(COMPONENTS)/font/include/font.h
+	$(CC) $(CFLAGS) $(SAN) $(DEFS) $(INCLUDES) -o $@ $(FONT_RESET_SRCS)
 
 test_transfer: $(DEPS)
 	$(CC) $(CFLAGS) $(SAN) $(DEFS) $(INCLUDES) -o $@ $(SRCS) $(WRAP)
@@ -41,13 +51,15 @@ test_transfer: $(DEPS)
 test_menu: $(MENU_DEPS)
 	$(CC) $(CFLAGS) $(SAN) $(DEFS) $(INCLUDES) -o $@ $(MENU_SRCS) $(MENU_WRAP)
 
-run: test_transfer test_menu
+run: test_transfer test_menu test_bookmarks test_font_reset
+	./test_bookmarks
+	./test_font_reset
 	./test_transfer block
 	./test_transfer fallback
 	./test_menu block
 	./test_menu fallback
 
 clean:
-	rm -f test_transfer test_menu
+	rm -f test_transfer test_menu test_bookmarks test_font_reset
 
 .PHONY: all run clean

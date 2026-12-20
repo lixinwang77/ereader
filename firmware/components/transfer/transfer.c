@@ -645,6 +645,7 @@ static esp_err_t handle_book_meta(httpd_req_t *req, const char *id)
         return send_err(req, 400, "bad_ebk", id);
     }
     if (title_len > tn) {
+        title[storage_utf8_fit(title, tn)] = '\0'; /* no half character at the cut */
         fseek(f, (long)(title_len - tn), SEEK_CUR);
     }
     if (fread(&author_len, 2, 1, f) != 1) {
@@ -766,6 +767,9 @@ static esp_err_t handle_book_progress(httpd_req_t *req, const char *id)
     }
     err = storage_save_progress(id, offset);
     xSemaphoreGive(s_lock);
+    if (err == ESP_ERR_NOT_FOUND) {
+        return send_err(req, 404, "not_found", id);
+    }
     if (err != ESP_OK) {
         return send_err(req, 500, "progress_failed", esp_err_to_name(err));
     }
@@ -823,6 +827,9 @@ static esp_err_t handle_begin(httpd_req_t *req, const char *id)
     }
     if (err == ESP_ERR_INVALID_STATE) {
         return send_err(req, 409, "id_exists", "a book with this id is already on the reader");
+    }
+    if (err == ESP_ERR_INVALID_SIZE) {
+        return send_err(req, 413, "too_large", "books up to 16 MB");
     }
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "begin_failed id=%s err=%s", id, esp_err_to_name(err));

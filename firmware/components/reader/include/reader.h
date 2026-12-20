@@ -31,6 +31,8 @@ extern "C" {
 #define READER_TEXT_WIN_SIZE   (256u * 1024u)
 /* reader_soft_break(): the newline is a real line break. */
 #define READER_NO_BREAK UINT32_MAX
+/** reader_open(): the book has no text at all (an empty TXT turned into a book). */
+#define READER_ERR_EMPTY ESP_ERR_INVALID_RESPONSE
 
 typedef struct {
     uint32_t text_pos;
@@ -58,6 +60,7 @@ typedef struct {
 
     uint8_t *text; /* full UTF-8 body in PSRAM when text_len <= READER_TEXT_RAM_MAX */
     size_t text_len;
+    uint32_t text_crc; /* body CRC from the .ebk header: page caches must match it */
     /* File-backed body for larger books: sliding window in text_win for layout/reader. */
     bool text_streaming;
     char text_path[160];

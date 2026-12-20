@@ -13,6 +13,26 @@ extern "C" {
 #define STORAGE_BOOK_ID_MAX 64
 #define STORAGE_TITLE_MAX   128
 
+/**
+ * Length of the first `n` bytes of `s` without a cut UTF-8 character at the end (a
+ * title read into a fixed buffer must not end in half a character).
+ */
+static inline size_t storage_utf8_fit(const char *s, size_t n)
+{
+    size_t i = n;
+    size_t back = 0;
+    while (i > 0 && back < 4 && ((unsigned char)s[i - 1] & 0xC0) == 0x80) {
+        i--;
+        back++;
+    }
+    if (i == 0) {
+        return n; /* not UTF-8 anyway: leave it */
+    }
+    unsigned char lead = (unsigned char)s[i - 1];
+    size_t need = lead < 0x80 ? 1 : (lead >= 0xF0 ? 4 : (lead >= 0xE0 ? 3 : (lead >= 0xC0 ? 2 : 1)));
+    return (back + 1 >= need) ? n : i - 1;
+}
+
 typedef struct {
     char id[STORAGE_BOOK_ID_MAX];
     char title[STORAGE_TITLE_MAX];
