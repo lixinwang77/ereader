@@ -56,9 +56,14 @@ static void ext_close(void)
     memset(&s_ext, 0, sizeof(s_ext));
 }
 
+/* Folders searched for f<px>.bin; host tests point this at their own folder. */
+#ifndef FONT_EXT_ROOTS
+#define FONT_EXT_ROOTS "/storage/fonts", "/sdcard/fonts"
+#endif
+
 static FILE *ext_open_file(int px)
 {
-    static const char *const roots[] = {"/storage/fonts", "/sdcard/fonts"};
+    static const char *const roots[] = {FONT_EXT_ROOTS};
     char path[48];
     for (size_t i = 0; i < sizeof(roots) / sizeof(roots[0]); i++) {
         snprintf(path, sizeof(path), "%s/f%d.bin", roots[i], px);
