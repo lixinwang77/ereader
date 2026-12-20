@@ -147,6 +147,13 @@ uint32_t reader_next_cp(reader_t *rd, uint32_t off, uint32_t *cp);
  */
 uint32_t reader_soft_break(reader_t *rd, uint32_t nl_off);
 
+/**
+ * Indent in px for a displayed line starting at `off`: two full-width cells at the start of a
+ * paragraph in a book whose paragraphs carry no indent of their own (EPUB imports), else 0.
+ * Pagination and drawing both start every line with it so they wrap the same way.
+ */
+int reader_para_indent(reader_t *rd, uint32_t off, int scale);
+
 /** Closing punctuation that may hang past the right margin. */
 bool reader_is_hanging_punct(uint32_t cp);
 

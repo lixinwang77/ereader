@@ -51,6 +51,7 @@ static void text_body_close(reader_t *rd)
     }
     rd_pin_end();
     lz_reset();
+    rd_book_reset();
     free(rd->text);
     rd->text = NULL;
     free(rd->text_win);
@@ -161,9 +162,10 @@ static uint32_t cache_fw_key(void)
 static uint32_t cache_layout_key(const reader_t *rd)
 {
     /* Last entry: layout rules version (2 = reflow of hard-wrapped lines, 3 = last line without
-     * bottom spacing, 4 = the book's first line can join the next). */
+     * bottom spacing, 4 = the book's first line can join the next, 5 = only hard-wrapped books
+     * join lines, unindented paragraphs get an indent). */
     const reader_layout_t *l = &rd->layout;
-    int32_t v[6] = {l->font_scale, l->line_extra, l->lines, l->width, l->margin_x, 4};
+    int32_t v[6] = {l->font_scale, l->line_extra, l->lines, l->width, l->margin_x, 5};
     return fnv1a(2166136261u, v, sizeof(v));
 }
 
@@ -951,6 +953,7 @@ esp_err_t reader_open(reader_t *rd, const char *id, char *title, size_t title_le
         rd->text[info.text_len] = '\0';
     }
     rd_line_cache_reset();
+    rd_book_scan(rd);
 
     bool toc_cached = false, pages_cached = false;
     if (rd->text_streaming) {

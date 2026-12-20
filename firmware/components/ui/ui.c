@@ -720,7 +720,7 @@ static void render_reading_body(ui_state_t *ui)
     int lh = read_line_h(ui);
     int lines = read_lines(ui);
     for (int line = 0; line < lines && p < page_end; line++) {
-        int x = READ_MARGIN_X;
+        int x = READ_MARGIN_X + reader_para_indent(&ui->rd, p, body.scale);
         while (p < page_end) {
             uint32_t cp = 0;
             uint32_t next = reader_next_cp(&ui->rd, p, &cp);
