@@ -5,6 +5,7 @@
 #include "transfer.h"
 
 #include <ctype.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -21,9 +22,13 @@
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
+#include "freertos/task.h"
 #include "lwip/ip4_addr.h"
+#include "lwip/sockets.h"
 #include "dhcpserver/dhcpserver.h"
 #include "storage.h"
+
+#include "captive.h"
 
 static const char *TAG = "transfer";
 
@@ -45,6 +50,15 @@ static SemaphoreHandle_t s_lock;
 static int s_sta_count;
 static int64_t s_last_activity_ms;
 static bool s_wifi_events_registered;
+
+/* Captive portal (see captive.h): DNS task answering every name with the AP address,
+ * and the phones that pressed "去浏览器传书" (their probes then read "online"). */
+static TaskHandle_t s_dns_task;
+static int s_dns_sock = -1;
+static volatile bool s_dns_run;
+static SemaphoreHandle_t s_dns_exited;
+static captive_clients_t s_portal_released;
+static portMUX_TYPE s_portal_mux = portMUX_INITIALIZER_UNLOCKED;
 
 static int64_t transfer_now_ms(void)
 {
@@ -99,6 +113,12 @@ static void on_wifi_event(void *arg, esp_event_base_t event_base, int32_t event_
         }
         transfer_touch_activity();
         ESP_LOGI(TAG, "STA leave aid=%u count=%d", (unsigned)e->aid, s_sta_count);
+        if (s_sta_count == 0) {
+            /* Nobody left: a phone that joins again gets the sign-in window again. */
+            portENTER_CRITICAL(&s_portal_mux);
+            captive_clients_clear(&s_portal_released);
+            portEXIT_CRITICAL(&s_portal_mux);
+        }
         /* Phone gone → TCP sessions are dead; purge so new joins can open :80. */
         close_httpd_client_sessions();
         notify_sta_change();
@@ -128,7 +148,11 @@ static esp_err_t softap_set_ip(esp_netif_t *ap_netif)
                                                &lease, sizeof(lease)),
                         TAG, "dhcp lease pool");
 
-    /* Advertise AP IP as DNS + captive-portal URI so phones open the transfer page. */
+    /* Advertise AP IP as DNS (answered by dns_task, every name -> 192.168.7.1) and the
+     * captive-portal URI (DHCP option 114). Option 114 is meant to name an HTTPS
+     * JSON API (RFC 8910 / 8908), which a reader without a certificate cannot serve,
+     * so iOS and recent Android ignore it and find the portal with their HTTP probes
+     * (see handle_captive); a client that does open it as a page lands on /portal. */
     uint8_t offer_dns = 1;
     ESP_RETURN_ON_ERROR(esp_netif_dhcps_option(ap_netif, ESP_NETIF_OP_SET, ESP_NETIF_DOMAIN_NAME_SERVER,
                                                &offer_dns, sizeof(offer_dns)),
@@ -138,7 +162,7 @@ static esp_err_t softap_set_ip(esp_netif_t *ap_netif)
     dns.ip.type = ESP_IPADDR_TYPE_V4;
     ESP_RETURN_ON_ERROR(esp_netif_set_dns_info(ap_netif, ESP_NETIF_DNS_MAIN, &dns), TAG, "ap dns");
 
-    static char captive_uri[] = "http://192.168.7.1/";
+    static char captive_uri[] = "http://" TRANSFER_AP_IP "/portal";
     esp_err_t cap_err = esp_netif_dhcps_option(ap_netif, ESP_NETIF_OP_SET, ESP_NETIF_CAPTIVEPORTAL_URI,
                                                captive_uri, strlen(captive_uri));
     if (cap_err != ESP_OK) {
@@ -222,6 +246,105 @@ static esp_err_t wifi_softap_start(void)
     transfer_touch_activity();
     ESP_LOGI(TAG, "SoftAP SSID=%s password=%s URL=http://%s/", s_ssid, s_password, TRANSFER_AP_IP);
     return ESP_OK;
+}
+
+/* ---- Captive portal DNS ---- */
+
+/* Answers every DNS question with the AP address (captive_dns_reply), so the
+ * phones' connectivity probes reach handle_captive. One task, one UDP socket; it
+ * polls s_dns_run every 250 ms so dns_stop() can end it without closing the
+ * socket under it. */
+static void dns_task(void *arg)
+{
+    const int sock = (int)(intptr_t)arg;
+    uint8_t req[CAPTIVE_DNS_MAX];
+    uint8_t resp[CAPTIVE_DNS_MAX];
+    static const uint8_t ip[4] = {192, 168, 7, 1}; /* TRANSFER_AP_IP, as softap_set_ip */
+    unsigned answered = 0;
+    while (s_dns_run && s_dns_sock == sock) {
+        struct sockaddr_in from;
+        socklen_t from_len = sizeof(from);
+        int n = recvfrom(sock, req, sizeof(req), 0, (struct sockaddr *)&from, &from_len);
+        if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
+            vTaskDelay(pdMS_TO_TICKS(100)); /* real error: do not spin */
+        }
+        if (n <= 0) {
+            continue; /* timeout: check s_dns_run */
+        }
+        size_t len = captive_dns_reply(req, (size_t)n, resp, sizeof(resp), ip);
+        if (len > 0) {
+            (void)sendto(sock, resp, len, 0, (struct sockaddr *)&from, from_len);
+            answered++;
+        }
+    }
+    ESP_LOGI(TAG, "DNS stopped after %u answers", answered);
+    xSemaphoreGive(s_dns_exited);
+    vTaskDelete(NULL);
+}
+
+/* Failure is logged and ignored: 传书 still works by typing the address. */
+static void dns_start(void)
+{
+    if (s_dns_task) {
+        return;
+    }
+    if (!s_dns_exited) {
+        s_dns_exited = xSemaphoreCreateBinary();
+        if (!s_dns_exited) {
+            ESP_LOGW(TAG, "DNS: no memory for semaphore");
+            return;
+        }
+    }
+    int sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (sock < 0) {
+        ESP_LOGW(TAG, "DNS: socket failed (%d)", errno);
+        return;
+    }
+    struct sockaddr_in addr = {
+        .sin_family = AF_INET,
+        .sin_port = htons(53),
+        .sin_addr.s_addr = htonl(INADDR_ANY),
+    };
+    struct timeval tv = {.tv_sec = 0, .tv_usec = 250 * 1000};
+    if (bind(sock, (struct sockaddr *)&addr, sizeof(addr)) != 0 ||
+        setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv)) != 0) {
+        ESP_LOGW(TAG, "DNS: bind :53 failed (%d)", errno);
+        close(sock);
+        return;
+    }
+    s_dns_sock = sock;
+    s_dns_run = true;
+    (void)xSemaphoreTake(s_dns_exited, 0); /* clear a stale give */
+    if (xTaskCreate(dns_task, "captive_dns", 4096, (void *)(intptr_t)sock, 5, &s_dns_task) != pdPASS) {
+        ESP_LOGW(TAG, "DNS: task create failed");
+        s_dns_run = false;
+        s_dns_task = NULL;
+        close(sock);
+        s_dns_sock = -1;
+        return;
+    }
+    ESP_LOGI(TAG, "DNS :53 answers every name with %s (captive portal)", TRANSFER_AP_IP);
+}
+
+static void dns_stop(void)
+{
+    if (!s_dns_task) {
+        return;
+    }
+    s_dns_run = false;
+    /* recvfrom wakes within 250 ms; allow for a busy CPU. */
+    if (xSemaphoreTake(s_dns_exited, pdMS_TO_TICKS(2000)) != pdTRUE) {
+        /* Should not happen. Leave the socket open rather than close it under a task
+         * that may still be in recvfrom (not safe in lwIP); with s_dns_sock changed the
+         * task exits on its next wake-up, even if DNS is started again meanwhile. */
+        ESP_LOGW(TAG, "DNS task did not stop in time");
+        s_dns_task = NULL;
+        s_dns_sock = -1;
+        return;
+    }
+    s_dns_task = NULL;
+    close(s_dns_sock);
+    s_dns_sock = -1;
 }
 
 /* ---- JSON helpers ---- */
@@ -465,11 +588,182 @@ static const char *mime_for(const char *path)
     return "application/octet-stream";
 }
 
+/* ---- Captive portal (HTTP side) ----
+ *
+ * The DNS task sends every name to the reader, so the phone's "am I online?" probe
+ * arrives here with a foreign Host header. Answering it with a redirect makes the
+ * system open its sign-in window on /portal. That window cannot pick files on
+ * Android (CaptivePortalLogin has no file chooser) and is a cut-down browser on
+ * iOS / macOS, so /portal explains how to continue in the real browser. Its button
+ * (/portal/done) marks the phone as released: its probes then read "online", so
+ * iOS shows 完成 and keeps the Wi-Fi instead of dropping it when the window is
+ * closed, and Android closes the window by itself. Windows and Firefox open their
+ * probe redirect in the real browser, so they go straight to the 传书 page.
+ */
+
+static const char k_portal_html[] =
+    "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">"
+    "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+    "<title>EReader 传书</title><style>"
+    "body{font:17px/1.6 -apple-system,system-ui,sans-serif;margin:0 auto;padding:20px;"
+    "max-width:460px;color:#111;background:#fff}"
+    "h1{font-size:22px;margin:4px 0 10px}"
+    ".url{font-size:30px;font-weight:700;text-align:center;padding:10px;margin:14px 0;"
+    "border:2px solid #111;border-radius:10px;-webkit-user-select:all;user-select:all}"
+    "ol{padding-left:22px;margin:8px 0}"
+    ".btn{display:block;text-align:center;background:#111;color:#fff;padding:14px;"
+    "border-radius:10px;text-decoration:none;font-size:18px;margin:18px 0 14px}"
+    ".small{font-size:14px;color:#555}.small a{color:#555}"
+    "</style></head><body>"
+    "<h1>已连上阅读器</h1>"
+    "<p>这个自动弹出的小窗口通常选不了文件，传书请到浏览器（Safari、Chrome 等）里打开：</p>"
+    "<div class=\"url\">" TRANSFER_AP_IP "</div>"
+    "<ol><li>点下面的按钮</li>"
+    "<li>小窗口自己关掉，或右上角变成「完成」时点「完成」</li>"
+    "<li>打开浏览器，在地址栏输入上面的地址</li></ol>"
+    "<a class=\"btn\" href=\"/portal/done\">好，去浏览器传书</a>"
+    "<p class=\"small\">传书期间请一直连着 " TRANSFER_AP_SSID "。"
+    "也可以<a href=\"/\">在这个小窗口里打开传书页</a>试试，选不了文件就按上面的步骤来。</p>"
+    "</body></html>";
+
+static const char k_portal_done_html[] =
+    "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">"
+    "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+    "<title>EReader 传书</title><style>"
+    "body{font:17px/1.6 -apple-system,system-ui,sans-serif;margin:0 auto;padding:20px;"
+    "max-width:460px;color:#111;background:#fff}"
+    "h1{font-size:22px;margin:4px 0 10px}"
+    ".url{font-size:30px;font-weight:700;text-align:center;padding:10px;margin:14px 0;"
+    "border:2px solid #111;border-radius:10px;-webkit-user-select:all;user-select:all}"
+    ".small{font-size:14px;color:#555}"
+    "</style></head><body>"
+    "<h1>好了</h1>"
+    "<p>关掉这个小窗口（iPhone 点右上角「完成」），然后打开浏览器，输入：</p>"
+    "<div class=\"url\">" TRANSFER_AP_IP "</div>"
+    "<p class=\"small\">连着阅读器时手机上不了网，退出传书后就恢复。</p>"
+    "</body></html>";
+
+/* What Apple's probe expects from captive.apple.com/hotspot-detect.html online. */
+static const char k_apple_success[] =
+    "<HTML><HEAD><TITLE>Success</TITLE></HEAD><BODY>Success</BODY></HTML>";
+
+/* Path part of the URI (before '?') equals @p path. */
+static bool uri_path_is(const char *uri, const char *path)
+{
+    size_t n = strcspn(uri, "?#");
+    return n == strlen(path) && strncmp(uri, path, n) == 0;
+}
+
+/* Client IPv4 in network byte order, 0 if unknown. httpd listens on an IPv6 socket
+ * when lwIP has IPv6, so an IPv4 phone shows up as ::ffff:a.b.c.d. */
+static uint32_t req_client_ipv4(httpd_req_t *req)
+{
+    int fd = httpd_req_to_sockfd(req);
+    struct sockaddr_storage ss;
+    socklen_t len = sizeof(ss);
+    if (fd < 0 || getpeername(fd, (struct sockaddr *)&ss, &len) != 0) {
+        return 0;
+    }
+    if (ss.ss_family == AF_INET) {
+        return ((struct sockaddr_in *)&ss)->sin_addr.s_addr;
+    }
+#if CONFIG_LWIP_IPV6
+    if (ss.ss_family == AF_INET6) {
+        const uint8_t *b = ((struct sockaddr_in6 *)&ss)->sin6_addr.s6_addr;
+        static const uint8_t mapped[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff};
+        if (memcmp(b, mapped, sizeof(mapped)) == 0) {
+            uint32_t v4;
+            memcpy(&v4, b + 12, 4);
+            return v4;
+        }
+    }
+#endif
+    return 0;
+}
+
+static bool portal_is_released(uint32_t ip)
+{
+    portENTER_CRITICAL(&s_portal_mux);
+    bool r = captive_clients_has(&s_portal_released, ip);
+    portEXIT_CRITICAL(&s_portal_mux);
+    return r;
+}
+
+static esp_err_t send_html_nostore(httpd_req_t *req, const char *html)
+{
+    httpd_resp_set_type(req, "text/html; charset=utf-8");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    return httpd_resp_send(req, html, HTTPD_RESP_USE_STRLEN);
+}
+
+static esp_err_t send_redirect(httpd_req_t *req, const char *location)
+{
+    httpd_resp_set_status(req, "302 Found");
+    httpd_resp_set_hdr(req, "Location", location);
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    httpd_resp_set_type(req, "text/html; charset=utf-8");
+    return httpd_resp_sendstr(req, "<a href=\"http://" TRANSFER_AP_IP "/\">EReader 传书</a>");
+}
+
+/* A request for a name other than the reader's address (only possible through the
+ * captive DNS). Returns true and sets *out when it was answered here. Does not count
+ * as activity: phones keep probing, which must not hold off the idle auto-close. */
+static bool handle_captive(httpd_req_t *req, esp_err_t *out)
+{
+    char host[96];
+    const char *h = NULL;
+    size_t host_len = httpd_req_get_hdr_value_len(req, "Host");
+    if (host_len >= sizeof(host)) {
+        h = "too-long.invalid";
+    } else if (host_len > 0 &&
+               httpd_req_get_hdr_value_str(req, "Host", host, sizeof(host)) == ESP_OK) {
+        h = host;
+    }
+    const captive_kind_t kind = captive_classify(h, req->uri, TRANSFER_AP_IP);
+    if (kind == CAPTIVE_OURS) {
+        return false;
+    }
+    const bool released = portal_is_released(req_client_ipv4(req));
+    if (kind == CAPTIVE_PROBE_APPLE && released) {
+        ESP_LOGD(TAG, "captive: %s%s -> Success", h, req->uri);
+        *out = send_html_nostore(req, k_apple_success);
+    } else if (kind == CAPTIVE_PROBE_ANDROID && released) {
+        ESP_LOGD(TAG, "captive: %s%s -> 204", h, req->uri);
+        httpd_resp_set_status(req, "204 No Content");
+        httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+        *out = httpd_resp_send(req, NULL, 0);
+    } else if (kind == CAPTIVE_PROBE_APPLE || kind == CAPTIVE_PROBE_ANDROID) {
+        ESP_LOGI(TAG, "captive: %s%s -> /portal", h, req->uri);
+        *out = send_redirect(req, "http://" TRANSFER_AP_IP "/portal");
+    } else {
+        /* Windows / Firefox open this in the real browser; any other name was typed
+         * or clicked in one. */
+        ESP_LOGI(TAG, "captive: %s%s -> /", h, req->uri);
+        *out = send_redirect(req, "http://" TRANSFER_AP_IP "/");
+    }
+    return true;
+}
+
 static esp_err_t handle_static(httpd_req_t *req)
 {
+    esp_err_t captive_err;
+    if (handle_captive(req, &captive_err)) {
+        return captive_err;
+    }
     transfer_touch_activity();
     const char *uri = req->uri;
     ESP_LOGI(TAG, "HTTP method=%d %s", (int)req->method, uri);
+    if (uri_path_is(uri, "/portal")) {
+        return send_html_nostore(req, k_portal_html);
+    }
+    if (uri_path_is(uri, "/portal/done")) {
+        uint32_t ip = req_client_ipv4(req);
+        portENTER_CRITICAL(&s_portal_mux);
+        captive_clients_add(&s_portal_released, ip);
+        portEXIT_CRITICAL(&s_portal_mux);
+        ESP_LOGI(TAG, "captive: released " IPSTR, IP2STR((esp_ip4_addr_t *)&ip));
+        return send_html_nostore(req, k_portal_done_html);
+    }
     const bool want_index = (!strcmp(uri, "/") || !strcmp(uri, "/index.html"));
     char rel[96];
     if (want_index) {
@@ -1398,6 +1692,10 @@ esp_err_t transfer_start(const transfer_config_t *cfg)
         transfer_stop(); /* unwind half-started Wi-Fi so the next attempt can succeed */
         return err;
     }
+    portENTER_CRITICAL(&s_portal_mux);
+    captive_clients_clear(&s_portal_released);
+    portEXIT_CRITICAL(&s_portal_mux);
+    dns_start();
     if (!start_httpd()) {
         ESP_LOGE(TAG, "httpd_start failed");
         transfer_stop();
@@ -1411,6 +1709,7 @@ esp_err_t transfer_stop(void)
 {
     ESP_LOGI(TAG, "transfer_stop wifi_inited=%d netif=%p", (int)s_wifi_inited,
              (void *)s_ap_netif);
+    dns_stop();
     if (s_httpd) {
         httpd_stop(s_httpd);
         s_httpd = NULL;

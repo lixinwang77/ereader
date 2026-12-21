@@ -42,7 +42,7 @@ On the 合宙 dev board the serial port is the QinHeng CH343/CH9102 ACM device (
 1. Flash and open serial monitor. Note lines like:
    - `SoftAP SSID=EReader-DBG password=33355555 URL=http://192.168.7.1/`
 2. On phone/laptop: join **EReader-DBG** / **33355555** (WPA2). Keep using this Wi-Fi (do not fall back to cellular).
-3. Browser: open **http://192.168.7.1/**
+3. Browser: open **http://192.168.7.1/**. Phones usually pop up their captive-portal window on their own (see "Captive portal" below); Windows opens the 传书 page in the browser.
 4. Optional curl checks (from a host on the SoftAP):
 
 ```bash
@@ -57,11 +57,26 @@ curl http://192.168.7.1/api/fonts
 
 5. Panel (if e-ink init OK): **传书** screen in two steps: ① Wi-Fi name and password, ② page address with its QR code (no Wi-Fi join QR), status badge in the header (`等待连接` black frame, `已连接` white on black; black and white only, the fast refresh shows no yellow; a status change redraws the whole screen with the fast refresh), “此网络无法上网” tip (layout in `components/ui/ui_transfer.c`; host test `make -C firmware/components/ui/test_host` checks every line stays inside the margins, with and without font files); any key exits; 5 min idle (no keys / SoftAP / HTTP) auto-closes SoftAP.
 
+### Captive portal (docs §6)
+
+While 传书 runs, a DNS task (`dns_task` in `components/transfer/transfer.c`, UDP :53) answers every A query with `192.168.7.1` (AAAA and other types: no answer; logic in `components/transfer/captive.c`, host tests `make -C firmware/components/transfer/test_host`). DHCP hands out the reader as DNS. The phones' connectivity probes therefore reach the web server with a foreign `Host`:
+
+| Probe | Before「去浏览器传书」 | After (this phone released) |
+|-------|------------------------|-----------------------------|
+| Apple: `captive.apple.com`, `*.apple.com`, … | 302 → `/portal` | 200 `Success` page |
+| Android / Chinese ROMs: `/generate_204`, `/gen_204` on any host | 302 → `/portal` | 204 |
+| Windows (`msftconnecttest.com`, `msftncsi.com`), Firefox (`detectportal.firefox.com`), any other name | 302 → `/` | same |
+
+`/portal` says the pop-up window cannot pick files and shows the address; its button opens `/portal/done`, which releases the phone (by IPv4, until every phone has left the AP or 传书 ends). Released probes read "online", so iOS shows 完成 and keeps the Wi-Fi, and Android closes its sign-in window. Probe requests and DNS queries do not count as activity for the 5-minute auto-close. Serial: `DNS :53 answers every name …`, `captive: <host><path> -> /portal`, `captive: released a.b.c.d`, `DNS stopped after N answers`.
+
+Quick check from a laptop on the AP: `dig @192.168.7.1 example.com` → `192.168.7.1`; `curl -i -H 'Host: captive.apple.com' http://192.168.7.1/hotspot-detect.html` → `302` to `/portal`.
+
 ### API (docs §6)
 
 | Method | Path | Purpose |
 |--------|------|---------|
 | GET | `/` | 传书 page embedded in the app image (`web/index.html`, gzipped, ETag). Other paths are looked up in the `web` LittleFS partition, which is empty now |
+| GET | `/portal`, `/portal/done` | Captive-portal pages (above): how to go on in the browser / release this phone |
 | GET | `/api/info` | `protocol_version`, free space, storage backend |
 | GET | `/api/books` | Book list: `id`, `title`, `size`, `progress` (%), `progress_offset` |
 | POST | `/api/books/{id}/begin` | JSON `{size,crc32,title}`. 409 `id_exists` if `{id}.ebk` is already there (a book is never overwritten), 413 `too_large` over 16 MB, 507 `insufficient_space` |
