@@ -73,3 +73,4 @@ app/                 空目录（不做手机 App）
 - [`docs/字体.md`](docs/字体.md)：字库生成、安装和排版规则
 - [`docs/刷新波形.md`](docs/刷新波形.md)：刷新方式、快刷波形实测、串口调试台
 - [`firmware-selftest/README.md`](firmware-selftest/README.md)：主板上电测试
+- [`promo-video/README.md`](promo-video/README.md)：产品介绍片（Remotion，1920×1080）
