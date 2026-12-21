@@ -85,6 +85,15 @@ jobs:
       - name: Text stays inside the margins and readable, with and without font files
         run: make -C firmware/components/ui/test_host
 
+  transfer-tests:
+    name: Captive portal unit tests (host)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: DNS replies, probe classification and released phones
+        run: make -C firmware/components/transfer/test_host
+
   web:
     name: Transfer page checks
     runs-on: ubuntu-latest

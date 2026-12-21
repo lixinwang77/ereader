@@ -1,9 +1,10 @@
 idf_component_register(
-    SRCS "transfer.c"
+    SRCS "transfer.c" "captive.c"
     INCLUDE_DIRS "include"
     REQUIRES
         esp_wifi
         esp_netif
+        lwip
         esp_event
         esp_http_server
         esp_timer
