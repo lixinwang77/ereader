@@ -73,3 +73,14 @@ app/                 空目录（不做手机 App）
 - [`docs/字体.md`](docs/字体.md)：字库生成、安装和排版规则
 - [`docs/刷新波形.md`](docs/刷新波形.md)：刷新方式、快刷波形实测、串口调试台
 - [`firmware-selftest/README.md`](firmware-selftest/README.md)：主板上电测试
+
+## 许可
+
+本仓库自己的代码、文档和硬件设计以 MIT 许可发布，见根目录 [`LICENSE`](LICENSE)（Copyright 2026–2027 lixinwang77）。
+
+第三方材料仍用各自原来的许可，本仓库不重新授权：
+
+- **字体**：思源黑体 / Noto Sans CJK，SIL Open Font License 1.1。仓库不放 TTF/OTF；内置 16 px 点阵（`firmware/components/font/font_data.c`）和用 `tools/gen_font_bin.py` 生成的 `f*.bin` 由该字体转成，仍属 OFL。见 [`docs/字体.md`](docs/字体.md)。
+- **样例书**：`tools/sample_books/` 正文来自 Project Gutenberg 公版书（已去掉 PG 页眉页脚）。
+- **硬件参考**：四色升压拓扑参考 [flamj0 开源 FPC 板](https://oshwhub.com/flamj0/mo-shui-ping-fpc-zhuan-jie-ban)（立创开源，GPL 3.0）；本仓库主板是自绘原理图/PCB，未收录对方工程文件。
+- **屏驱动**：`epd_driver` 为自写 ESP-IDF 组件。协议/初始化思路参考社区实现（MoInk、InkSight、Natsuki jd79665aa-driver 等），未整份拷贝其源码。快刷 LUT 为本项目实测；原厂 OTP 波形在屏内，仓库不含厂商波形文件。
